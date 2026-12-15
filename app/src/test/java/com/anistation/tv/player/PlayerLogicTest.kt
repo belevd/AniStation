@@ -1,8 +1,10 @@
 package com.anistation.tv.player
 
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.FillerGuide
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -359,6 +361,246 @@ class PlayerLogicTest {
                 endingEndSec = 1200,
             ),
         )
+    }
+
+    // endregion
+
+    // region FillerGuide
+
+    @Test
+    fun fillerGuide_onePiece_matchesRussianAndEnglishTitlesAndRanges() {
+        assertTrue(FillerGuide.hasFillerData("Ван-Пис"))
+        assertTrue(FillerGuide.hasFillerData("Ван Пис"))
+        assertTrue(FillerGuide.hasFillerData("One Piece"))
+        assertTrue(FillerGuide.hasFillerData("Большой куш", otherTitles = listOf("One Piece")))
+
+        // Canon episodes
+        for (ep in listOf(1.0, 53.0, 61.0, 195.0, 207.0, 1000.0, 1028.0, 1031.0, 1082.0)) {
+            assertFalse("Expected One Piece ep $ep to be canon", FillerGuide.isFiller("Ван-Пис", episodeNumber = ep))
+            assertFalse("Expected One Piece ep $ep to be canon", FillerGuide.isFiller("One Piece", episodeNumber = ep))
+        }
+
+        // Warship Island (54..60), G-8 (196..206), Uta's Past (1029..1030), single-episode fillers
+        for (ep in (54..60) + (196..206) + (1029..1030) + listOf(102, 303, 492, 542, 590, 907)) {
+            assertTrue("Expected One Piece ep $ep to be filler", FillerGuide.isFiller("Ван-Пис", episodeNumber = ep.toDouble()))
+            assertTrue("Expected One Piece ep $ep to be filler", FillerGuide.isFiller("One Piece", episodeNumber = ep.toDouble()))
+        }
+
+        // Fractional / non-positive episodes are never marked as filler
+        assertFalse(FillerGuide.isFiller("One Piece", episodeNumber = 0.0))
+        assertFalse(FillerGuide.isFiller("One Piece", episodeNumber = -54.0))
+        assertFalse(FillerGuide.isFiller("One Piece", episodeNumber = 54.5))
+        assertFalse(FillerGuide.isFiller("One Piece", episodeNumber = 196.5))
+        assertFalse(FillerGuide.isFiller("One Piece", episodeNumber = Double.NaN))
+    }
+
+    @Test
+    fun fillerGuide_onePiece_excludesMoviesAndSpecials() {
+        val movieTitles = listOf(
+            "Ван-Пис: Фильм 1",
+            "One Piece Movie: Red",
+            "Ван-Пис Спешл",
+            "One Piece Special: 3D2Y",
+        )
+        for (movieTitle in movieTitles) {
+            assertFalse("Expected no filler data for $movieTitle", FillerGuide.hasFillerData(movieTitle))
+            assertFalse("Expected ep 54 not filler for $movieTitle", FillerGuide.isFiller(movieTitle, episodeNumber = 54.0))
+        }
+        // Movie marker in otherTitles also excludes
+        assertFalse(FillerGuide.hasFillerData("Ван-Пис: Золото", otherTitles = listOf("One Piece Film: Gold Movie")))
+    }
+
+    @Test
+    fun fillerGuide_narutoAndShippuden_distinguishesSeriesAccurately() {
+        assertTrue(FillerGuide.hasFillerData("Наруто"))
+        assertTrue(FillerGuide.hasFillerData("Naruto"))
+
+        // Original Naruto fillers vs canon
+        assertTrue(FillerGuide.isFiller("Наруто", episodeNumber = 26.0))
+        assertTrue(FillerGuide.isFiller("Naruto", episodeNumber = 101.0))
+        assertTrue(FillerGuide.isFiller("Naruto", episodeNumber = 143.0))
+        assertTrue(FillerGuide.isFiller("Naruto", episodeNumber = 219.0))
+        assertFalse(FillerGuide.isFiller("Naruto", episodeNumber = 1.0))
+        assertFalse(FillerGuide.isFiller("Naruto", episodeNumber = 57.0)) // Shippuden filler, original canon
+        assertFalse(FillerGuide.isFiller("Naruto", episodeNumber = 142.0))
+        assertFalse(FillerGuide.isFiller("Naruto", episodeNumber = 220.0))
+
+        // Naruto Shippuden (both Russian and English, even when otherTitles includes "Naruto")
+        assertTrue(FillerGuide.hasFillerData("Наруто: Ураганные хроники"))
+        assertTrue(FillerGuide.hasFillerData("Naruto Shippuden"))
+        assertTrue(FillerGuide.hasFillerData("Naruto: Shippuuden", otherTitles = listOf("Naruto")))
+
+        assertTrue(FillerGuide.isFiller("Наруто: Ураганные хроники", episodeNumber = 57.0))
+        assertTrue(FillerGuide.isFiller("Naruto Shippuden", episodeNumber = 100.0))
+        assertTrue(FillerGuide.isFiller("Naruto: Shippuuden", otherTitles = listOf("Naruto"), episodeNumber = 271.0))
+        assertTrue(FillerGuide.isFiller("Naruto Shippuden", episodeNumber = 483.0))
+        assertFalse(FillerGuide.isFiller("Naruto Shippuden", episodeNumber = 26.0)) // Original Naruto filler, Shippuden canon
+        assertFalse(FillerGuide.isFiller("Naruto Shippuden", episodeNumber = 56.0))
+        assertFalse(FillerGuide.isFiller("Naruto Shippuden", episodeNumber = 500.0))
+    }
+
+    @Test
+    fun fillerGuide_bleach_matchesOriginalAndExcludesTybw() {
+        assertTrue(FillerGuide.hasFillerData("Блич"))
+        assertTrue(FillerGuide.hasFillerData("Bleach"))
+
+        assertTrue(FillerGuide.isFiller("Блич", episodeNumber = 33.0))
+        assertTrue(FillerGuide.isFiller("Bleach", episodeNumber = 64.0))
+        assertTrue(FillerGuide.isFiller("Bleach", episodeNumber = 108.0))
+        assertTrue(FillerGuide.isFiller("Bleach", episodeNumber = 227.0))
+        assertTrue(FillerGuide.isFiller("Блич", episodeNumber = 355.0))
+        assertFalse(FillerGuide.isFiller("Bleach", episodeNumber = 1.0))
+        assertFalse(FillerGuide.isFiller("Bleach", episodeNumber = 63.0))
+        assertFalse(FillerGuide.isFiller("Bleach", episodeNumber = 109.0))
+        assertFalse(FillerGuide.isFiller("Bleach", episodeNumber = 366.0))
+
+        // TYBW has no filler ranges
+        assertFalse(FillerGuide.hasFillerData("Блич: Тысячелетняя кровавая война"))
+        assertFalse(FillerGuide.hasFillerData("Bleach: Thousand-Year Blood War"))
+        assertFalse(FillerGuide.isFiller("Bleach: Thousand-Year Blood War", episodeNumber = 33.0))
+    }
+
+    @Test
+    fun fillerGuide_unknownAnime_returnsFalse() {
+        assertFalse(FillerGuide.hasFillerData("Атака титанов", otherTitles = listOf("Attack on Titan")))
+        assertFalse(FillerGuide.isFiller("Attack on Titan", episodeNumber = 54.0))
+        assertFalse(FillerGuide.hasFillerData(""))
+        assertFalse(FillerGuide.isFiller("", episodeNumber = 1.0))
+    }
+
+    // endregion
+
+    // region computeAcceleratedSeekStepSec
+
+    @Test
+    fun computeAcceleratedSeekStepSec_scalesAcrossBurstCounts() {
+        assertEquals(85, PlayerLogic.MANUAL_OPENING_SKIP_SEC)
+        assertEquals(900L, PlayerLogic.SEEK_BURST_WINDOW_MS)
+
+        assertEquals(10, PlayerLogic.computeAcceleratedSeekStepSec(0))
+        assertEquals(10, PlayerLogic.computeAcceleratedSeekStepSec(1))
+        assertEquals(10, PlayerLogic.computeAcceleratedSeekStepSec(2))
+        assertEquals(30, PlayerLogic.computeAcceleratedSeekStepSec(3))
+        assertEquals(30, PlayerLogic.computeAcceleratedSeekStepSec(5))
+        assertEquals(60, PlayerLogic.computeAcceleratedSeekStepSec(6))
+        assertEquals(60, PlayerLogic.computeAcceleratedSeekStepSec(10))
+    }
+
+    // endregion
+
+    // region findNextPlayableEpisodeIndex
+
+    @Test
+    fun findNextPlayableEpisodeIndex_skipFillersDisabled_advancesToImmediateNext() {
+        val episodes = listOf(
+            episode(195.0, "195"),
+            episode(196.0, "196"), // filler
+            episode(197.0, "197"), // filler
+            episode(207.0, "207"), // canon
+        )
+
+        val next = PlayerLogic.findNextPlayableEpisodeIndex(
+            episodes = episodes,
+            currentIndex = 0,
+            skipFillers = false,
+        ) { FillerGuide.isFiller("One Piece", episodeNumber = it.numberSort) }
+
+        assertEquals(1, next)
+    }
+
+    @Test
+    fun findNextPlayableEpisodeIndex_skipFillersEnabled_skipsMultiEpisodeFillerBlock() {
+        val episodes = listOf(
+            episode(195.0, "195"), // canon
+            episode(196.0, "196"), // G-8 filler
+            episode(197.0, "197"), // G-8 filler
+            episode(206.0, "206"), // G-8 filler
+            episode(207.0, "207"), // canon
+        )
+
+        val next = PlayerLogic.findNextPlayableEpisodeIndex(
+            episodes = episodes,
+            currentIndex = 0,
+            skipFillers = true,
+        ) { FillerGuide.isFiller("One Piece", episodeNumber = it.numberSort) }
+
+        assertEquals(4, next)
+    }
+
+    @Test
+    fun findNextPlayableEpisodeIndex_allRemainingFillers_returnsNull() {
+        val episodes = listOf(
+            episode(195.0, "195"), // canon
+            episode(196.0, "196"), // filler
+            episode(197.0, "197"), // filler
+            episode(198.0, "198"), // filler
+        )
+
+        val next = PlayerLogic.findNextPlayableEpisodeIndex(
+            episodes = episodes,
+            currentIndex = 0,
+            skipFillers = true,
+        ) { FillerGuide.isFiller("One Piece", episodeNumber = it.numberSort) }
+
+        assertNull(next)
+    }
+
+    @Test
+    fun findNextPlayableEpisodeIndex_lastEpisodeOrEmpty_returnsNull() {
+        val episodes = listOf(
+            episode(1.0, "1"),
+            episode(2.0, "2"),
+        )
+
+        assertNull(
+            PlayerLogic.findNextPlayableEpisodeIndex(
+                episodes = episodes,
+                currentIndex = 1,
+                skipFillers = false,
+            ) { false },
+        )
+        assertNull(
+            PlayerLogic.findNextPlayableEpisodeIndex(
+                episodes = episodes,
+                currentIndex = 1,
+                skipFillers = true,
+            ) { false },
+        )
+        assertNull(
+            PlayerLogic.findNextPlayableEpisodeIndex(
+                episodes = emptyList(),
+                currentIndex = 0,
+                skipFillers = true,
+            ) { false },
+        )
+    }
+
+    // endregion
+
+    // region SubtitleSizePreset & SubtitleBgPreset
+
+    @Test
+    fun subtitleSizePreset_fromSp_mapsKnownValuesAndFallsBackToMedium() {
+        assertEquals(SubtitleSizePreset.SMALL, SubtitleSizePreset.fromSp(18))
+        assertEquals(SubtitleSizePreset.MEDIUM, SubtitleSizePreset.fromSp(22))
+        assertEquals(SubtitleSizePreset.LARGE, SubtitleSizePreset.fromSp(28))
+        assertEquals(SubtitleSizePreset.XLARGE, SubtitleSizePreset.fromSp(34))
+
+        assertEquals(SubtitleSizePreset.MEDIUM, SubtitleSizePreset.fromSp(0))
+        assertEquals(SubtitleSizePreset.MEDIUM, SubtitleSizePreset.fromSp(-1))
+        assertEquals(SubtitleSizePreset.MEDIUM, SubtitleSizePreset.fromSp(24))
+        assertEquals(SubtitleSizePreset.MEDIUM, SubtitleSizePreset.fromSp(99))
+    }
+
+    @Test
+    fun subtitleBgPreset_fromOpacity_mapsKnownValuesAndFallsBackToSemi() {
+        assertEquals(SubtitleBgPreset.NONE, SubtitleBgPreset.fromOpacity(0))
+        assertEquals(SubtitleBgPreset.SEMI, SubtitleBgPreset.fromOpacity(65))
+        assertEquals(SubtitleBgPreset.SOLID, SubtitleBgPreset.fromOpacity(90))
+
+        assertEquals(SubtitleBgPreset.SEMI, SubtitleBgPreset.fromOpacity(-1))
+        assertEquals(SubtitleBgPreset.SEMI, SubtitleBgPreset.fromOpacity(50))
+        assertEquals(SubtitleBgPreset.SEMI, SubtitleBgPreset.fromOpacity(100))
     }
 
     // endregion

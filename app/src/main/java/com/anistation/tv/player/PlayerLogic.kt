@@ -9,10 +9,58 @@ import kotlin.math.abs
 object PlayerLogic {
 
     /**
+     * Standard anime opening length (in seconds) used for manual opening skip when no timestamps exist.
+     */
+    const val MANUAL_OPENING_SKIP_SEC = 85
+
+    /**
+     * Maximum elapsed time (in milliseconds) between consecutive seek presses to count as a burst.
+     */
+    const val SEEK_BURST_WINDOW_MS = 900L
+
+    /**
      * Grace window (in seconds) before [durationSec] where an ending timestamp is extended
      * through the end of the episode so the skip prompt does not flicker off in the final seconds.
      */
     private const val END_OF_EPISODE_GRACE_SEC = 5
+
+    /**
+     * Computes the accelerated seek step (in seconds) based on consecutive D-pad press [burstCount]:
+     * - `<= 2` presses: 10s
+     * - `3..5` presses: 30s
+     * - `>= 6` presses: 60s
+     */
+    fun computeAcceleratedSeekStepSec(burstCount: Int): Int = when {
+        burstCount <= 2 -> 10
+        burstCount <= 5 -> 30
+        else -> 60
+    }
+
+    /**
+     * Finds the next playable episode index after [currentIndex].
+     *
+     * - Returns `null` if there are no episodes after [currentIndex].
+     * - When [skipFillers] is `false`, returns `currentIndex + 1`.
+     * - When [skipFillers] is `true`, scans forward from `currentIndex + 1` and returns the first
+     *   index where [isFiller] returns `false`, or `null` if all remaining episodes are fillers.
+     */
+    fun findNextPlayableEpisodeIndex(
+        episodes: List<EpisodeSource>,
+        currentIndex: Int,
+        skipFillers: Boolean,
+        isFiller: (EpisodeSource) -> Boolean,
+    ): Int? {
+        val nextIndex = currentIndex + 1
+        if (nextIndex < 0 || nextIndex >= episodes.size) return null
+        if (!skipFillers) return nextIndex
+
+        for (index in nextIndex..episodes.lastIndex) {
+            if (!isFiller(episodes[index])) {
+                return index
+            }
+        }
+        return null
+    }
 
     /**
      * Returns `true` when [positionSec] is inside the episode's ending window.

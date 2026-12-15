@@ -11,6 +11,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.anistation.tv.domain.model.YummyAccount
+import com.anistation.tv.player.SubtitleBgPreset
+import com.anistation.tv.player.SubtitleSizePreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -23,6 +25,9 @@ data class AppSettings(
     val autoSkipOpening: Boolean = false,
     val autoPlayNextEpisode: Boolean = true,
     val aspectRatioMode: Int = 0,
+    val skipFillers: Boolean = false,
+    val subtitleSizeSp: Int = SubtitleSizePreset.MEDIUM.sp,
+    val subtitleBgOpacity: Int = SubtitleBgPreset.SEMI.opacityPercent,
     val yummyAppToken: String = "",
     val yummyUserToken: String = "",
     val yummyUserId: Long = 0L,
@@ -46,6 +51,9 @@ class SettingsStore(private val context: Context) {
         val AUTO_SKIP_OPENING = booleanPreferencesKey("auto_skip_opening")
         val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
         val ASPECT_RATIO_MODE = intPreferencesKey("aspect_ratio_mode")
+        val SKIP_FILLERS = booleanPreferencesKey("skip_fillers")
+        val SUBTITLE_SIZE_SP = intPreferencesKey("subtitle_size_sp")
+        val SUBTITLE_BG_OPACITY = intPreferencesKey("subtitle_bg_opacity")
         val YUMMY_APP_TOKEN = stringPreferencesKey("yummy_app_token")
         val YUMMY_USER_TOKEN = stringPreferencesKey("yummy_user_token")
         val YUMMY_USER_ID = longPreferencesKey("yummy_user_id")
@@ -60,6 +68,9 @@ class SettingsStore(private val context: Context) {
             autoSkipOpening = prefs[Keys.AUTO_SKIP_OPENING] ?: false,
             autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
             aspectRatioMode = prefs[Keys.ASPECT_RATIO_MODE] ?: 0,
+            skipFillers = prefs[Keys.SKIP_FILLERS] ?: false,
+            subtitleSizeSp = prefs[Keys.SUBTITLE_SIZE_SP] ?: SubtitleSizePreset.MEDIUM.sp,
+            subtitleBgOpacity = prefs[Keys.SUBTITLE_BG_OPACITY] ?: SubtitleBgPreset.SEMI.opacityPercent,
             yummyAppToken = prefs[Keys.YUMMY_APP_TOKEN].orEmpty(),
             yummyUserToken = prefs[Keys.YUMMY_USER_TOKEN].orEmpty(),
             yummyUserId = prefs[Keys.YUMMY_USER_ID] ?: 0L,
@@ -96,6 +107,18 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAspectRatioMode(mode: Int) {
         context.dataStore.edit { it[Keys.ASPECT_RATIO_MODE] = mode }
+    }
+
+    suspend fun setSkipFillers(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SKIP_FILLERS] = enabled }
+    }
+
+    suspend fun setSubtitleSizeSp(sizeSp: Int) {
+        context.dataStore.edit { it[Keys.SUBTITLE_SIZE_SP] = sizeSp }
+    }
+
+    suspend fun setSubtitleBgOpacity(opacity: Int) {
+        context.dataStore.edit { it[Keys.SUBTITLE_BG_OPACITY] = opacity }
     }
 
     suspend fun saveYummyAppToken(token: String) {
