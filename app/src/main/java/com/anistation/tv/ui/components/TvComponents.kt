@@ -55,12 +55,14 @@ import java.util.Locale
 fun providerBadgeColor(providerId: String): Color = when (providerId) {
     "yummy" -> AniColors.AccentCoral
     "anilibria" -> AniColors.AccentEmerald
+    "shikimori" -> Color(0xFF8B5CF6)
     else -> AniColors.AccentCyan
 }
 
 fun providerShortName(providerId: String): String = when (providerId) {
     "yummy" -> "YUMMY"
     "anilibria" -> "LIBRIA"
+    "shikimori" -> "SHIKI"
     else -> providerId.uppercase()
 }
 
@@ -392,23 +394,47 @@ fun ContinueWatchingCard(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0xCC090B12))
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                val label = if (entry.isCompleted) {
-                    "Серия ${entry.lastEpisodeNumber} • Досмотрено"
-                } else {
-                    "Серия ${entry.lastEpisodeNumber} • ${formatTimeMs(entry.positionMs)}"
+                if (entry.newEpisodesCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(AniColors.AccentEmerald)
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    ) {
+                        Text(
+                            text = "+${entry.newEpisodesCount} нов.",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = AniColors.BgObsidian,
+                            maxLines = 1,
+                        )
+                    }
                 }
-                Text(
-                    text = label,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = AniColors.AccentGold,
-                )
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xCC090B12))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                ) {
+                    val label = if (entry.isCompleted) {
+                        "Серия ${entry.lastEpisodeNumber} • Досмотрено"
+                    } else {
+                        "Серия ${entry.lastEpisodeNumber} • ${formatTimeMs(entry.positionMs)}"
+                    }
+                    Text(
+                        text = label,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = AniColors.AccentGold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 

@@ -4,7 +4,9 @@ import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.CatalogFilter
 import com.anistation.tv.domain.model.CatalogSection
+import com.anistation.tv.domain.model.CatalogType
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.ScheduleEntry
 import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.VideoStream
 import com.anistation.tv.domain.provider.AnimeProvider
@@ -12,6 +14,7 @@ import com.anistation.tv.domain.provider.ProviderRegistry
 import com.anistation.tv.player.pickPreferredStream
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,6 +24,10 @@ class ProviderRegistryTest {
         override val id: String,
         override val displayName: String,
         private val items: List<AnimeItem>,
+        private val scheduleEntries: List<ScheduleEntry> = emptyList(),
+        private val externalMatcher: ((Int?, String?, String) -> AnimeItem?)? = null,
+        private val throwOnSchedule: Boolean = false,
+        private val throwOnExternalLookup: Boolean = false,
     ) : AnimeProvider {
         override val shortBadge: String = id.uppercase()
         override val description: String = "Test"
@@ -38,6 +45,20 @@ class ProviderRegistryTest {
 
         override suspend fun resolveStream(episode: EpisodeSource): StreamResolution =
             StreamResolution.Error("test")
+
+        override suspend fun getSchedule(): List<ScheduleEntry> {
+            if (throwOnSchedule) error("schedule failed for $id")
+            return scheduleEntries
+        }
+
+        override suspend fun findByExternalIds(
+            shikimoriId: Int?,
+            anilibriaAlias: String?,
+            title: String,
+        ): AnimeItem? {
+            if (throwOnExternalLookup) error("lookup failed for $id")
+            return externalMatcher?.invoke(shikimoriId, anilibriaAlias, title)
+        }
     }
 
     @Test
@@ -87,5 +108,147 @@ class ProviderRegistryTest {
         assertEquals(720, pickPreferredStream(streams.drop(1), 1080)?.qualityRank)
         // Preferred lower than all available -> falls back to lowest available (480)
         assertEquals(480, pickPreferredStream(streams, 360)?.qualityRank)
+    }
+
+    @Test
+    fun loadsMergedScheduleByDayAndDeduplicates() = runTest {
+        val mondayYummy = AnimeItem("yummy", "1", "Ван-Пис")
+        val mondayLibria = AnimeItem("anilibria", "10", "Магическая битва")
+        val fridayShiki = AnimeItem("shikimori", "50", "Фрирен")
+
+        val p1 = FakeProvider(
+            id = "yummy",
+            displayName = "YummyAnime",
+            items = listOf(mondayYummy),
+            scheduleEntries = listOf(
+                ScheduleEntry(dayOfWeek = 1, item = mondayYummy, nextEpisodeNumber = 1120),
+                // Duplicate compositeKey on same day should be deduplicated
+                ScheduleEntry(dayOfWeek = 1, item = mondayYummy, nextEpisodeNumber = 1120),
+            ),
+        )
+        val p2 = FakeProvider(
+            id = "anilibria",
+            displayName = "AniLibria",
+            items = listOf(mondayLibria),
+            scheduleEntries = listOf(
+                ScheduleEntry(dayOfWeek = 1, item = mondayLibria, nextEpisodeNumber = 24),
+            ),
+        )
+        val p3 = FakeProvider(
+            id = "shikimori",
+            displayName = "Shikimori",
+            items = listOf(fridayShiki),
+            scheduleEntries = listOf(
+                ScheduleEntry(dayOfWeek = 5, item = fridayShiki, nextEpisodeNumber = 28),
+            ),
+        )
+        val failingProvider = FakeProvider(
+            id = "broken",
+            displayName = "Broken",
+            items = emptyList(),
+            throwOnSchedule = true,
+        )
+
+        val registry = ProviderRegistry(listOf(p1, p2, p3, failingProvider))
+        val schedule = registry.loadMergedSchedule(setOf("yummy", "anilibria", "broken"))
+
+        // Always contains days 1..7
+        assertEquals((1..7).toSet(), schedule.keys)
+        // Monday has merged entries from yummy (deduplicated) + anilibria
+        assertEquals(2, schedule[1]?.size)
+        assertEquals(
+            setOf("yummy:1", "anilibria:10"),
+            schedule[1]?.map { it.item.compositeKey }?.toSet(),
+        )
+        // Disabled provider (shikimori) is excluded
+        assertTrue(schedule[5].orEmpty().isEmpty())
+        // Days without releases are empty lists
+        assertTrue(schedule[7].orEmpty().isEmpty())
+    }
+
+    @Test
+    fun findsAlternativeSourcesExcludingOriginAndHandlingErrors() = runTest {
+        val sourceItem = AnimeItem(
+            providerId = "yummy",
+            id = "1512",
+            title = "Ван-Пис",
+            shikimoriId = 21,
+            anilibriaAlias = "one-piece",
+        )
+        val libriaMatch = AnimeItem("anilibria", "99", "Ван-Пис", anilibriaAlias = "one-piece")
+        val shikiMatch = AnimeItem("shikimori", "21", "One Piece", shikimoriId = 21)
+
+        var sourceCalled = false
+        val yummy = FakeProvider(
+            id = "yummy",
+            displayName = "YummyAnime",
+            items = listOf(sourceItem),
+            externalMatcher = { _, _, _ ->
+                sourceCalled = true
+                sourceItem
+            },
+        )
+        val anilibria = FakeProvider(
+            id = "anilibria",
+            displayName = "AniLibria",
+            items = listOf(libriaMatch),
+            externalMatcher = { _, alias, _ -> if (alias == "one-piece") libriaMatch else null },
+        )
+        val shikimori = FakeProvider(
+            id = "shikimori",
+            displayName = "Shikimori",
+            items = listOf(shikiMatch),
+            externalMatcher = { shikiId, _, _ -> if (shikiId == 21) shikiMatch else null },
+        )
+        val failing = FakeProvider(
+            id = "broken",
+            displayName = "Broken",
+            items = emptyList(),
+            throwOnExternalLookup = true,
+        )
+
+        val registry = ProviderRegistry(listOf(yummy, anilibria, shikimori, failing))
+        val results = registry.findInOtherProviders(
+            item = sourceItem,
+            enabledIds = setOf("yummy", "anilibria", "broken"),
+        )
+
+        // Source provider must be excluded
+        assertTrue(!sourceCalled)
+        // Only enabled non-failing provider with match is returned (shikimori disabled, broken failed gracefully)
+        assertEquals(1, results.size)
+        assertEquals(anilibria, results.first().first)
+        assertEquals(libriaMatch, results.first().second)
+
+        // When shikimori is also enabled, both alternative sources are returned
+        val allResults = registry.findInOtherProviders(
+            item = sourceItem,
+            enabledIds = setOf("yummy", "anilibria", "shikimori", "broken"),
+        )
+        assertEquals(2, allResults.size)
+        assertEquals(setOf("anilibria", "shikimori"), allResults.map { it.first.id }.toSet())
+    }
+
+    @Test
+    fun mapsCatalogTypeParametersPerProvider() {
+        assertNull(CatalogType.ALL.yummyParam)
+        assertNull(CatalogType.ALL.libriaParam)
+        assertNull(CatalogType.ALL.shikiParam)
+
+        assertEquals("tv", CatalogType.TV.yummyParam)
+        assertEquals("TV", CatalogType.TV.libriaParam)
+        assertEquals("tv", CatalogType.TV.shikiParam)
+
+        assertEquals("movie", CatalogType.MOVIE.yummyParam)
+        assertEquals("MOVIE", CatalogType.MOVIE.libriaParam)
+        assertEquals("movie", CatalogType.MOVIE.shikiParam)
+
+        assertEquals("ova", CatalogType.OVA.yummyParam)
+        assertEquals("OVA", CatalogType.OVA.libriaParam)
+        assertEquals("ova", CatalogType.OVA.shikiParam)
+
+        assertEquals("special", CatalogType.SPECIAL.yummyParam)
+        assertEquals("SPECIAL", CatalogType.SPECIAL.libriaParam)
+        assertEquals("special", CatalogType.SPECIAL.shikiParam)
     }
 }

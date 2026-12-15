@@ -2,6 +2,7 @@ package com.anistation.tv.domain.provider
 
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.CatalogSection
+import com.anistation.tv.domain.model.ScheduleEntry
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -49,5 +50,38 @@ class ProviderRegistry(
                 provider to items
             }
         }.awaitAll().toMap()
+    }
+
+    suspend fun loadMergedSchedule(enabledIds: Set<String>): Map<Int, List<ScheduleEntry>> = coroutineScope {
+        val entries = activeProviders(enabledIds).map { provider ->
+            async {
+                runCatching { provider.getSchedule() }.getOrElse { emptyList() }
+            }
+        }.awaitAll().flatten()
+
+        (1..7).associateWith { day ->
+            entries.filter { it.dayOfWeek == day }
+                .distinctBy { it.item.compositeKey }
+        }
+    }
+
+    suspend fun findInOtherProviders(
+        item: AnimeItem,
+        enabledIds: Set<String>,
+    ): List<Pair<AnimeProvider, AnimeItem>> = coroutineScope {
+        activeProviders(enabledIds)
+            .filter { it.id != item.providerId }
+            .map { provider ->
+                async {
+                    val match = runCatching {
+                        provider.findByExternalIds(
+                            shikimoriId = item.shikimoriId,
+                            anilibriaAlias = item.anilibriaAlias,
+                            title = item.title,
+                        )
+                    }.getOrNull()
+                    match?.let { provider to it }
+                }
+            }.awaitAll().filterNotNull()
     }
 }

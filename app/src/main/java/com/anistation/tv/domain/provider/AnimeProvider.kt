@@ -5,7 +5,9 @@ import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.CatalogFilter
 import com.anistation.tv.domain.model.CatalogSection
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.GenreOption
 import com.anistation.tv.domain.model.RemoteWatchEntry
+import com.anistation.tv.domain.model.ScheduleEntry
 import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.model.YummyAccount
@@ -28,6 +30,17 @@ interface AnimeProvider {
     suspend fun search(query: String, page: Int = 0): List<AnimeItem>
     suspend fun getAnimeDetails(animeId: String): AnimeDetails
     suspend fun resolveStream(episode: EpisodeSource): StreamResolution
+
+    // Optional rich capabilities (default empty/null so minimal providers remain concise)
+    suspend fun getSchedule(): List<ScheduleEntry> = emptyList()
+    suspend fun getGenres(): List<GenreOption> = emptyList()
+    suspend fun getRecommendations(animeId: String): List<AnimeItem> = emptyList()
+    suspend fun getLatestEpisodeCount(animeId: String): Int? = null
+    suspend fun findByExternalIds(
+        shikimoriId: Int?,
+        anilibriaAlias: String?,
+        title: String,
+    ): AnimeItem? = null
 }
 
 /**

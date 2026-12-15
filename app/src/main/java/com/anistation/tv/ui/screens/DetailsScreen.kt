@@ -1,6 +1,8 @@
 package com.anistation.tv.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -68,11 +71,15 @@ import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.EpisodeProgressEntity
 import com.anistation.tv.domain.model.AnimeDetails
+import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.FillerGuide
+import com.anistation.tv.domain.model.RelatedAnimeItem
 import com.anistation.tv.domain.model.WatchListType
+import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.player.PlayerLogic
+import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.components.formatTimeMs
@@ -92,6 +99,7 @@ fun DetailsScreen(
     repository: AnimeRepository,
     onBack: () -> Unit,
     onPlay: (PlaybackRequest) -> Unit,
+    onOpenAnime: (providerId: String, animeId: String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
@@ -103,16 +111,19 @@ fun DetailsScreen(
         episodeProgressList.associateBy { it.episodeNumber }
     }
 
-    var details by remember { mutableStateOf<AnimeDetails?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var selectedGroupIndex by remember { mutableIntStateOf(0) }
-    var selectedChunkIndex by remember { mutableIntStateOf(0) }
+    var details by remember(providerId, animeId) { mutableStateOf<AnimeDetails?>(null) }
+    var isLoading by remember(providerId, animeId) { mutableStateOf(true) }
+    var errorMsg by remember(providerId, animeId) { mutableStateOf<String?>(null) }
+    var selectedGroupIndex by remember(providerId, animeId) { mutableIntStateOf(0) }
+    var selectedChunkIndex by remember(providerId, animeId) { mutableIntStateOf(0) }
     var restoredFromWatchState by remember(providerId, animeId) { mutableStateOf(false) }
-    var showListPicker by remember { mutableStateOf(false) }
-    var showQualityPicker by remember { mutableStateOf(false) }
+    var showListPicker by remember(providerId, animeId) { mutableStateOf(false) }
+    var showQualityPicker by remember(providerId, animeId) { mutableStateOf(false) }
     var showJumpDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var jumpInput by remember(providerId, animeId) { mutableStateOf("") }
+    var alternativeSources by remember(providerId, animeId) {
+        mutableStateOf<List<Pair<AnimeProvider, AnimeItem>>>(emptyList())
+    }
 
     BackHandler(enabled = !showJumpDialog, onBack = onBack)
 
@@ -133,6 +144,13 @@ fun DetailsScreen(
 
     LaunchedEffect(providerId, animeId) {
         loadDetails()
+    }
+
+    LaunchedEffect(details) {
+        val loadedItem = details?.item ?: return@LaunchedEffect
+        alternativeSources = runCatching {
+            repository.findAlternativeSources(loadedItem)
+        }.getOrDefault(emptyList())
     }
 
     // Restore user's last watched translation/player group & episode chunk even if Room emits watchState after details
@@ -435,6 +453,34 @@ fun DetailsScreen(
                             )
                         }
 
+                        // Cross-source switcher ("Также доступно в: ...")
+                        if (alternativeSources.isNotEmpty()) {
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = "Также доступно в:",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AniColors.TextSecondary,
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(
+                                        items = alternativeSources,
+                                        key = { (provider, matched) -> "${provider.id}:${matched.id}" },
+                                    ) { (provider, matchedItem) ->
+                                        TvChip(
+                                            text = "Открыть в ${provider.displayName}",
+                                            selected = true,
+                                            accentColor = Color(provider.accentColorHex),
+                                            onClick = { onOpenAnime(provider.id, matchedItem.id) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // Inline Quality Selector before playback
                         if (showQualityPicker) {
                             Spacer(Modifier.height(12.dp))
@@ -626,6 +672,54 @@ fun DetailsScreen(
                         style = MaterialTheme.typography.bodyLarge,
                         color = AniColors.TextSecondary,
                     )
+                }
+            }
+
+            // Viewing Order & Related Anime
+            val relatedItems = currentDetails.relatedAnime.distinctBy { "${it.providerId}:${it.id}" }
+            if (relatedItems.isNotEmpty()) {
+                item(key = "related_anime") {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text(
+                            text = "Порядок просмотра и связанные",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            items(
+                                items = relatedItems,
+                                key = { rel -> "${rel.providerId}:${rel.id}" },
+                            ) { rel ->
+                                RelatedAnimeCard(
+                                    item = rel,
+                                    onClick = { onOpenAnime(rel.providerId, rel.id) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Similar / Recommended Anime
+            val recommendedItems = currentDetails.recommendations.distinctBy { it.compositeKey }
+            if (recommendedItems.isNotEmpty()) {
+                item(key = "recommendations") {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Text(
+                            text = "Похожие аниме",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            items(
+                                items = recommendedItems,
+                                key = { rec -> rec.compositeKey },
+                            ) { rec ->
+                                AnimePosterCard(
+                                    item = rec,
+                                    onClick = { onOpenAnime(rec.providerId, rec.id) },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1007,5 +1101,103 @@ private fun EpisodeGridCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun RelatedAnimeCard(
+    item: RelatedAnimeItem,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (focused) 1.07f else 1f, tween(150), label = "relatedScale")
+
+    Column(
+        modifier = modifier
+            .width(156.dp)
+            .scale(scale)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .focusable(interactionSource = interactionSource),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.70f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(AniColors.BgCard)
+                .border(
+                    width = if (focused) 2.5.dp else 1.dp,
+                    color = if (focused) Color.White else AniColors.BorderSubtle,
+                    shape = RoundedCornerShape(14.dp),
+                ),
+        ) {
+            AsyncImage(
+                model = item.posterUrl,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color(0xCC090B12)),
+                        ),
+                    ),
+            )
+
+            if (item.relationLabel.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(AniColors.AccentCyan.copy(alpha = 0.92f))
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = item.relationLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = AniColors.BgObsidian,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            val bottomMeta = listOfNotNull(
+                item.year?.toString(),
+                item.status?.takeIf { it.isNotBlank() },
+            ).joinToString(" • ")
+            if (bottomMeta.isNotBlank()) {
+                Text(
+                    text = bottomMeta,
+                    fontSize = 10.sp,
+                    color = Color(0xFFE2E8F0),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (focused) Color.White else AniColors.TextPrimary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            lineHeight = 17.sp,
+        )
     }
 }

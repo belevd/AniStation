@@ -95,6 +95,10 @@ fun HomeScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        runCatching { repository.checkForNewEpisodes() }
+    }
+
     LaunchedEffect(selectedProviderFilter, settings.enabledProviders) {
         reload()
     }

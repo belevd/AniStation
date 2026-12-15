@@ -8,6 +8,8 @@ import com.anistation.tv.domain.model.CatalogSort
 import com.anistation.tv.domain.model.CatalogStatus
 import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.GenreOption
+import com.anistation.tv.domain.model.ScheduleEntry
 import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.VideoStream
 import com.anistation.tv.domain.provider.AnimeProvider
@@ -37,6 +39,9 @@ class AniLibriaProvider : AnimeProvider {
     override val shortBadge: String = "LIBRIA"
     override val description: String = "Прямые потоки HLS 1080p без прослоек, фирменная озвучка и таймкоды опенингов"
     override val accentColorHex: Long = 0xFF22C55E
+
+    @Volatile
+    private var cachedGenres: List<GenreOption>? = null
 
     private suspend fun getJson(path: String): JsonElement {
         val (code, elem) = NetworkHelper.requestJson(
@@ -90,6 +95,12 @@ class AniLibriaProvider : AnimeProvider {
                 CatalogStatus.RELEASED -> add("f[publish_statuses]=IS_NOT_ONGOING")
                 CatalogStatus.ALL -> Unit
             }
+            filter.genre?.takeIf { it.isNotBlank() }?.let {
+                add("f[genres]=${URLEncoder.encode(it, "UTF-8")}")
+            }
+            filter.type.libriaParam?.let { add("f[types]=$it") }
+            filter.yearFrom?.let { add("f[years][from_year]=$it") }
+            filter.yearTo?.let { add("f[years][to_year]=$it") }
         }
         val root = getJson("/anime/catalog/releases?${params.joinToString("&")}")
         val arr = (root as? JsonObject)?.get("data") ?: root
@@ -189,6 +200,74 @@ class AniLibriaProvider : AnimeProvider {
         }
     }
 
+    override suspend fun getSchedule(): List<ScheduleEntry> {
+        val elem = getJson("/anime/schedule/week")
+        val arr = elem as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { entry ->
+            val entryObj = entry as? JsonObject ?: return@mapNotNull null
+            val releaseObj = (entryObj["release"] as? JsonObject) ?: entryObj
+            val publishDay = (releaseObj["publish_day"] as? JsonObject)?.get("value")?.asIntOrNull()
+                ?: (entryObj["publish_day"] as? JsonObject)?.get("value")?.asIntOrNull()
+                ?: return@mapNotNull null
+            if (publishDay !in 1..7) return@mapNotNull null
+            val item = runCatching { parseReleaseObject(releaseObj) }.getOrNull() ?: return@mapNotNull null
+            val nextEp = entryObj["next_release_episode_number"]?.asIntOrNull()
+                ?: (releaseObj["latest_episode"] as? JsonObject)?.get("ordinal")?.asIntOrNull()?.plus(1)
+            ScheduleEntry(
+                dayOfWeek = publishDay,
+                item = item,
+                nextEpisodeNumber = nextEp,
+            )
+        }
+    }
+
+    override suspend fun getGenres(): List<GenreOption> {
+        cachedGenres?.let { return it }
+        val elem = getJson("/anime/catalog/references/genres")
+        val arr = elem as? JsonArray ?: return emptyList()
+        val parsed = arr.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val id = obj["id"]?.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val name = obj["name"]?.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            GenreOption(id = id, name = name)
+        }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
+        if (parsed.isNotEmpty()) {
+            cachedGenres = parsed
+        }
+        return parsed
+    }
+
+    override suspend fun findByExternalIds(
+        shikimoriId: Int?,
+        anilibriaAlias: String?,
+        title: String,
+    ): AnimeItem? {
+        if (!anilibriaAlias.isNullOrBlank()) {
+            val encodedAlias = URLEncoder.encode(anilibriaAlias.trim(), "UTF-8")
+            val byAlias = runCatching {
+                val obj = getJson("/anime/releases/$encodedAlias").jsonObject
+                parseReleaseObject(obj)
+            }.getOrNull()
+            if (byAlias != null) return byAlias
+        }
+
+        val trimmedTitle = title.trim()
+        if (trimmedTitle.isBlank()) return null
+        val results = runCatching { search(trimmedTitle, page = 0) }.getOrElse { emptyList() }
+        if (results.isEmpty()) return null
+
+        if (shikimoriId != null && shikimoriId > 0) {
+            results.firstOrNull { it.shikimoriId == shikimoriId }?.let { return it }
+        }
+        val normTarget = normalizeTitle(trimmedTitle)
+        return results.firstOrNull {
+            it.title.equals(trimmedTitle, ignoreCase = true) ||
+                it.originalTitle.equals(trimmedTitle, ignoreCase = true) ||
+                normalizeTitle(it.title) == normTarget ||
+                (it.originalTitle != null && normalizeTitle(it.originalTitle) == normTarget)
+        }
+    }
+
     private fun parseReleaseArray(element: JsonElement): List<AnimeItem> {
         val arr = element as? JsonArray ?: return emptyList()
         return arr.mapNotNull { elem ->
@@ -219,6 +298,9 @@ class AniLibriaProvider : AnimeProvider {
 
         val isOngoing = obj["is_ongoing"]?.asBooleanOrNull() ?: false
         val type = (obj["type"] as? JsonObject)?.get("description")?.asStringOrNull()
+        val shikimoriId = (obj["shikimori"] as? JsonObject)?.get("id")?.asIntOrNull()?.takeIf { it > 0 }
+            ?: obj["shikimori"]?.asIntOrNull()?.takeIf { it > 0 }
+        val alias = obj["alias"]?.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() }
 
         return AnimeItem(
             providerId = ID,
@@ -234,6 +316,8 @@ class AniLibriaProvider : AnimeProvider {
             type = type,
             genres = genres,
             description = obj["description"]?.asStringOrNull().orEmpty(),
+            shikimoriId = shikimoriId,
+            anilibriaAlias = alias,
         )
     }
 }

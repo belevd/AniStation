@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -38,6 +39,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,6 +61,7 @@ import com.anistation.tv.ui.screens.CatalogScreen
 import com.anistation.tv.ui.screens.DetailsScreen
 import com.anistation.tv.ui.screens.HomeScreen
 import com.anistation.tv.ui.screens.LibraryScreen
+import com.anistation.tv.ui.screens.ScheduleScreen
 import com.anistation.tv.ui.screens.SearchScreen
 import com.anistation.tv.ui.theme.AniColors
 import com.anistation.tv.ui.theme.AniStationTheme
@@ -67,6 +71,7 @@ private enum class NavSection(val label: String, val icon: ImageVector) {
     SEARCH("Поиск", Icons.Rounded.Search),
     LIBRARY("Моё", Icons.Rounded.Bookmark),
     CATALOG("Каталог", Icons.Rounded.Explore),
+    SCHEDULE("Расписание", Icons.Rounded.CalendarMonth),
     SETTINGS("Аккаунт", Icons.Rounded.Settings),
 }
 
@@ -90,8 +95,24 @@ private fun AniStationRoot(repository: AnimeRepository) {
 
     var activeNav by remember { mutableStateOf(NavSection.HOME) }
     var pendingSearchQuery by remember { mutableStateOf("") }
-    var activeAnime by remember { mutableStateOf<AnimeRoute?>(null) }
+    val animeBackStack = remember { mutableStateListOf<AnimeRoute>() }
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
+
+    fun openAnime(providerId: String, animeId: String) {
+        val next = AnimeRoute(providerId, animeId)
+        if (animeBackStack.lastOrNull() == next) return
+        animeBackStack.remove(next)
+        if (animeBackStack.size >= 20) {
+            animeBackStack.removeAt(0)
+        }
+        animeBackStack.add(next)
+    }
+
+    fun popAnime() {
+        if (animeBackStack.isNotEmpty()) {
+            animeBackStack.removeAt(animeBackStack.lastIndex)
+        }
+    }
 
     // Layer 3: Fullscreen Cinema Video Player
     val playback = activePlayback
@@ -104,16 +125,19 @@ private fun AniStationRoot(repository: AnimeRepository) {
         return
     }
 
-    // Layer 2: Fullscreen Anime Details & Episodes
-    val animeRoute = activeAnime
+    // Layer 2: Fullscreen Anime Details & Episodes (with back-stack for related/similar/source switching)
+    val animeRoute = animeBackStack.lastOrNull()
     if (animeRoute != null) {
-        DetailsScreen(
-            providerId = animeRoute.providerId,
-            animeId = animeRoute.animeId,
-            repository = repository,
-            onBack = { activeAnime = null },
-            onPlay = { req -> activePlayback = req },
-        )
+        key(animeRoute) {
+            DetailsScreen(
+                providerId = animeRoute.providerId,
+                animeId = animeRoute.animeId,
+                repository = repository,
+                onBack = ::popAnime,
+                onPlay = { req -> activePlayback = req },
+                onOpenAnime = ::openAnime,
+            )
+        }
         return
     }
 
@@ -143,7 +167,7 @@ private fun AniStationRoot(repository: AnimeRepository) {
             when (activeNav) {
                 NavSection.HOME -> HomeScreen(
                     repository = repository,
-                    onOpenAnime = { pid, aid -> activeAnime = AnimeRoute(pid, aid) },
+                    onOpenAnime = ::openAnime,
                     onQuickSearchOnePiece = {
                         pendingSearchQuery = "One Piece"
                         activeNav = NavSection.SEARCH
@@ -153,17 +177,22 @@ private fun AniStationRoot(repository: AnimeRepository) {
                 NavSection.SEARCH -> SearchScreen(
                     repository = repository,
                     initialQuery = pendingSearchQuery,
-                    onOpenAnime = { pid, aid -> activeAnime = AnimeRoute(pid, aid) },
+                    onOpenAnime = ::openAnime,
                 )
 
                 NavSection.LIBRARY -> LibraryScreen(
                     repository = repository,
-                    onOpenAnime = { pid, aid -> activeAnime = AnimeRoute(pid, aid) },
+                    onOpenAnime = ::openAnime,
                 )
 
                 NavSection.CATALOG -> CatalogScreen(
                     repository = repository,
-                    onOpenAnime = { pid, aid -> activeAnime = AnimeRoute(pid, aid) },
+                    onOpenAnime = ::openAnime,
+                )
+
+                NavSection.SCHEDULE -> ScheduleScreen(
+                    repository = repository,
+                    onOpenAnime = ::openAnime,
                 )
 
                 NavSection.SETTINGS -> AccountSettingsScreen(repository = repository)

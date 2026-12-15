@@ -5,6 +5,7 @@ import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppDatabase
 import com.anistation.tv.data.local.SettingsStore
 import com.anistation.tv.data.remote.AniLibriaProvider
+import com.anistation.tv.data.remote.ShikimoriProvider
 import com.anistation.tv.data.remote.YummyAnimeProvider
 import com.anistation.tv.domain.provider.ProviderRegistry
 
@@ -20,10 +21,14 @@ class AniStationApp : Application() {
 
         // Register all anime catalog providers here.
         // Adding a new website is as simple as implementing AnimeProvider and adding it to this list.
+        val yummyProvider = YummyAnimeProvider(settingsStore)
+        val aniLibriaProvider = AniLibriaProvider()
+        val shikimoriProvider = ShikimoriProvider(yummyProvider)
         val registry = ProviderRegistry(
             providers = listOf(
-                YummyAnimeProvider(settingsStore),
-                AniLibriaProvider(),
+                yummyProvider,
+                aniLibriaProvider,
+                shikimoriProvider,
             ),
         )
 

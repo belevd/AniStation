@@ -1,0 +1,425 @@
+package com.anistation.tv.data.remote
+
+import com.anistation.tv.domain.model.AnimeDetails
+import com.anistation.tv.domain.model.AnimeItem
+import com.anistation.tv.domain.model.CatalogFilter
+import com.anistation.tv.domain.model.CatalogSection
+import com.anistation.tv.domain.model.CatalogSort
+import com.anistation.tv.domain.model.CatalogStatus
+import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.GenreOption
+import com.anistation.tv.domain.model.RelatedAnimeItem
+import com.anistation.tv.domain.model.StreamResolution
+import com.anistation.tv.domain.provider.AnimeProvider
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.Calendar
+
+/**
+ * Shikimori (shikimori.io/api) metadata, catalog, related & recommendations provider.
+ * Resolves playable episode streams via YummyAnime / Kodik matching by Shikimori ID or title.
+ */
+class ShikimoriProvider(
+    private val yummyProvider: YummyAnimeProvider,
+) : AnimeProvider {
+
+    companion object {
+        const val ID = "shikimori"
+        private const val BASE_URL = "https://shikimori.io/api"
+        private const val HOST_URL = "https://shikimori.io"
+        private const val USER_AGENT = "AniStationTV/1.2"
+        private val BBCODE_TAG_REGEX = Regex("""\[/?[a-zA-Z0-9_]+(?:=[^\]]*)?\]""")
+    }
+
+    override val id: String = ID
+    override val displayName: String = "Shikimori"
+    override val shortBadge: String = "SHIKI"
+    override val description: String =
+        "Крупнейшая база аниме с рейтингами, связями и рекомендациями; воспроизведение через YummyAnime / Kodik"
+    override val accentColorHex: Long = 0xFF8B5CF6
+
+    @Volatile
+    private var cachedGenres: List<GenreOption>? = null
+
+    private val rateLimitMutex = Mutex()
+    private var lastRequestTs: Long = 0L
+
+    private suspend fun getJson(path: String): JsonElement {
+        repeat(2) { attempt ->
+            rateLimitMutex.withLock {
+                val now = System.currentTimeMillis()
+                val waitMs = 320L - (now - lastRequestTs)
+                if (waitMs > 0L) delay(waitMs)
+                lastRequestTs = System.currentTimeMillis()
+            }
+            val (code, elem) = NetworkHelper.requestJson(
+                method = "GET",
+                url = "$BASE_URL$path",
+                headers = mapOf(
+                    "User-Agent" to USER_AGENT,
+                    "Accept" to "application/json",
+                ),
+            )
+            if (code == 429 && attempt == 0) {
+                delay(1_200L)
+                return@repeat
+            }
+            if (code !in 200..299 || elem == null) {
+                throw IOException("Shikimori API HTTP $code")
+            }
+            return elem
+        }
+        throw IOException("Shikimori API HTTP 429")
+    }
+
+    override suspend fun getHomeSections(): List<CatalogSection> = coroutineScope {
+        val popularDeferred = async {
+            runCatching {
+                parseAnimeArray(getJson("/animes?limit=18&order=popularity"))
+            }.getOrElse { emptyList() }
+        }
+        val ongoingDeferred = async {
+            runCatching {
+                parseAnimeArray(getJson("/animes?limit=18&status=ongoing&order=popularity"))
+            }.getOrElse { emptyList() }
+        }
+        val topDeferred = async {
+            runCatching {
+                parseAnimeArray(getJson("/animes?limit=18&order=ranked"))
+            }.getOrElse { emptyList() }
+        }
+
+        buildList {
+            popularDeferred.await().takeIf { it.isNotEmpty() }?.let {
+                add(CatalogSection("shiki_popular", "Популярное на Shikimori", "Самые популярные тайтлы", ID, it))
+            }
+            ongoingDeferred.await().takeIf { it.isNotEmpty() }?.let {
+                add(CatalogSection("shiki_ongoing", "Онгоинги Shikimori", "Текущий сезон", ID, it))
+            }
+            topDeferred.await().takeIf { it.isNotEmpty() }?.let {
+                add(CatalogSection("shiki_top", "Топ рейтинга Shikimori", "Лучшее по оценкам сообщества", ID, it))
+            }
+        }
+    }
+
+    override suspend fun getCatalog(page: Int, filter: CatalogFilter): List<AnimeItem> {
+        val orderParam = when (filter.sort) {
+            CatalogSort.POPULAR -> "popularity"
+            CatalogSort.RATING -> "ranked"
+            CatalogSort.NEWEST -> "aired_on"
+            CatalogSort.UPDATED -> "aired_on"
+        }
+        val params = buildList {
+            add("limit=24")
+            add("page=${page + 1}")
+            add("order=$orderParam")
+            when (filter.status) {
+                CatalogStatus.ONGOING -> add("status=ongoing")
+                CatalogStatus.RELEASED -> add("status=released")
+                CatalogStatus.ALL -> Unit
+            }
+            filter.genre?.takeIf { it.isNotBlank() }?.let {
+                add("genre=${URLEncoder.encode(it, "UTF-8")}")
+            }
+            filter.type.shikiParam?.let { add("kind=$it") }
+            if (filter.yearFrom != null || filter.yearTo != null) {
+                val currentYear = Calendar.getInstance().get(Calendar.YEAR)
+                val from = filter.yearFrom ?: 1960
+                val to = filter.yearTo ?: (currentYear + 1)
+                add("season=${from}_${to}")
+            }
+        }
+        return parseAnimeArray(getJson("/animes?${params.joinToString("&")}"))
+    }
+
+    override suspend fun search(query: String, page: Int): List<AnimeItem> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+        return parseAnimeArray(getJson("/animes?search=$encoded&limit=24&page=${page + 1}"))
+    }
+
+    override suspend fun getGenres(): List<GenreOption> {
+        cachedGenres?.let { return it }
+        val elem = getJson("/genres")
+        val arr = elem as? JsonArray ?: return emptyList()
+        val parsed = arr.mapNotNull { entry ->
+            val obj = entry as? JsonObject ?: return@mapNotNull null
+            val entryType = obj["entry_type"]?.asStringOrNull() ?: obj["kind"]?.asStringOrNull()
+            if (!entryType.equals("anime", ignoreCase = true)) return@mapNotNull null
+            val id = obj["id"]?.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val russian = obj["russian"]?.asStringOrNull()?.trim().orEmpty()
+            val name = obj["name"]?.asStringOrNull()?.trim().orEmpty()
+            val label = russian.ifBlank { name }.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            GenreOption(id = id, name = label)
+        }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
+
+        if (parsed.isNotEmpty()) {
+            cachedGenres = parsed
+        }
+        return parsed
+    }
+
+    override suspend fun getRecommendations(animeId: String): List<AnimeItem> {
+        val elem = getJson("/animes/$animeId/similar")
+        return parseAnimeArray(elem).take(12)
+    }
+
+    override suspend fun getLatestEpisodeCount(animeId: String): Int? {
+        val obj = getJson("/animes/$animeId").jsonObject
+        val aired = obj["episodes_aired"]?.asIntOrNull()?.takeIf { it > 0 }
+        val total = obj["episodes"]?.asIntOrNull()?.takeIf { it > 0 }
+        return aired ?: total
+    }
+
+    override suspend fun getAnimeDetails(animeId: String): AnimeDetails = coroutineScope {
+        val detailDeferred = async { getJson("/animes/$animeId").jsonObject }
+        val relatedDeferred = async {
+            runCatching { parseRelatedArray(getJson("/animes/$animeId/related")) }.getOrElse { emptyList() }
+        }
+        val similarDeferred = async {
+            runCatching { getRecommendations(animeId) }.getOrElse { emptyList() }
+        }
+
+        val detailObj = detailDeferred.await()
+        val baseItem = parseAnimeObject(detailObj)
+
+        val otherTitles = buildList {
+            detailObj["name"]?.asStringOrNull()?.takeIf { it.isNotBlank() && it != baseItem.title }?.let { add(it) }
+            (detailObj["english"] as? JsonArray)?.mapNotNull { it.asStringOrNull()?.takeIf(String::isNotBlank) }?.let { addAll(it) }
+            (detailObj["japanese"] as? JsonArray)?.mapNotNull { it.asStringOrNull()?.takeIf(String::isNotBlank) }?.let { addAll(it) }
+            (detailObj["synonyms"] as? JsonArray)?.mapNotNull { it.asStringOrNull()?.takeIf(String::isNotBlank) }?.let { addAll(it) }
+        }.distinct()
+
+        val studios = (detailObj["studios"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.get("name")?.asStringOrNull()?.takeIf(String::isNotBlank) }
+            ?.distinct()
+            ?: emptyList()
+
+        val ageRating = mapAgeRating(detailObj["rating"]?.asStringOrNull())
+
+        // Resolve playable episodes through YummyAnime / Kodik using Shikimori ID or title
+        val yummyMatch = runCatching {
+            val shikiId = baseItem.shikimoriId
+            yummyProvider.findByExternalIds(
+                shikimoriId = shikiId,
+                anilibriaAlias = null,
+                title = baseItem.title,
+            ) ?: baseItem.originalTitle?.let { orig ->
+                yummyProvider.findByExternalIds(
+                    shikimoriId = shikiId,
+                    anilibriaAlias = null,
+                    title = orig,
+                )
+            }
+        }.getOrNull()
+
+        val episodeGroups = if (yummyMatch != null) {
+            runCatching { yummyProvider.getAnimeDetails(yummyMatch.id).episodeGroups }.getOrElse { emptyList() }
+        } else {
+            emptyList()
+        }
+
+        val enrichedItem = if (yummyMatch?.anilibriaAlias != null && baseItem.anilibriaAlias == null) {
+            baseItem.copy(anilibriaAlias = yummyMatch.anilibriaAlias)
+        } else {
+            baseItem
+        }
+
+        AnimeDetails(
+            item = enrichedItem,
+            otherTitles = otherTitles,
+            studios = studios,
+            ageRating = ageRating,
+            episodeGroups = episodeGroups,
+            relatedAnime = relatedDeferred.await(),
+            recommendations = similarDeferred.await(),
+        )
+    }
+
+    override suspend fun resolveStream(episode: EpisodeSource): StreamResolution =
+        yummyProvider.resolveStream(episode)
+
+    override suspend fun findByExternalIds(
+        shikimoriId: Int?,
+        anilibriaAlias: String?,
+        title: String,
+    ): AnimeItem? {
+        if (shikimoriId != null && shikimoriId > 0) {
+            val direct = runCatching {
+                val obj = getJson("/animes/$shikimoriId").jsonObject
+                parseAnimeObject(obj)
+            }.getOrNull()
+            if (direct != null) return direct
+        }
+
+        val trimmedTitle = title.trim()
+        if (trimmedTitle.isBlank()) return null
+        val results = runCatching { search(trimmedTitle, page = 0) }.getOrElse { emptyList() }
+        if (results.isEmpty()) return null
+
+        val normTarget = normalizeTitle(trimmedTitle)
+        results.firstOrNull {
+            normalizeTitle(it.title) == normTarget ||
+                (it.originalTitle != null && normalizeTitle(it.originalTitle) == normTarget)
+        }?.let { return it }
+
+        if (normTarget.length >= 4) {
+            results.firstOrNull {
+                val nt = normalizeTitle(it.title)
+                val no = it.originalTitle?.let(::normalizeTitle)
+                nt.contains(normTarget) || normTarget.contains(nt) ||
+                    (no != null && (no.contains(normTarget) || normTarget.contains(no)))
+            }?.let { return it }
+        }
+
+        return null
+    }
+
+    // --- Parsing Helpers ---
+
+    private fun parseAnimeArray(element: JsonElement): List<AnimeItem> {
+        val arr = element as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            runCatching { parseAnimeObject(obj) }.getOrNull()
+        }
+    }
+
+    private fun parseAnimeObject(obj: JsonObject): AnimeItem {
+        val shikiId = obj["id"]?.asIntOrNull()
+        val id = shikiId?.toString() ?: "0"
+        val russian = obj["russian"]?.asStringOrNull()?.trim().orEmpty()
+        val origName = obj["name"]?.asStringOrNull()?.trim().orEmpty()
+        val title = russian.ifBlank { origName }.ifBlank { "Аниме #$id" }
+        val originalTitle = origName.takeIf { it.isNotBlank() && it != title }
+
+        val posterUrl = extractPosterUrl(obj["image"])
+        val backdropUrl = (obj["screenshots"] as? JsonArray)
+            ?.firstOrNull()
+            ?.let { elem ->
+                (elem as? JsonObject)?.let { s ->
+                    s["original"]?.asStringOrNull() ?: s["preview"]?.asStringOrNull()
+                }
+            }
+            ?.let { NetworkHelper.normalizeUrl(it, HOST_URL) }
+            ?: posterUrl
+
+        val rawStatus = obj["status"]?.asStringOrNull()
+        val episodesTotal = obj["episodes"]?.asIntOrNull()?.takeIf { it > 0 }
+        val episodesAired = obj["episodes_aired"]?.asIntOrNull()?.takeIf { it > 0 }
+            ?: if (rawStatus.equals("released", ignoreCase = true)) episodesTotal else null
+
+        val genres = (obj["genres"] as? JsonArray)
+            ?.mapNotNull { g ->
+                val gObj = g as? JsonObject ?: return@mapNotNull null
+                gObj["russian"]?.asStringOrNull()?.takeIf(String::isNotBlank)
+                    ?: gObj["name"]?.asStringOrNull()?.takeIf(String::isNotBlank)
+            }
+            ?: emptyList()
+
+        val rawDescription = obj["description"]?.asStringOrNull().orEmpty()
+        val cleanDescription = stripBbCode(rawDescription)
+
+        return AnimeItem(
+            providerId = ID,
+            id = id,
+            title = title,
+            originalTitle = originalTitle,
+            posterUrl = posterUrl,
+            backdropUrl = backdropUrl,
+            year = extractYear(obj),
+            rating = obj["score"]?.asDoubleOrNull()?.takeIf { it > 0.0 },
+            episodesAired = episodesAired,
+            episodesTotal = episodesTotal,
+            status = mapStatus(rawStatus),
+            type = mapKind(obj["kind"]?.asStringOrNull()),
+            genres = genres,
+            description = cleanDescription,
+            shikimoriId = shikiId?.takeIf { it > 0 },
+        )
+    }
+
+    private fun parseRelatedArray(element: JsonElement): List<RelatedAnimeItem> {
+        val arr = element as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { entry ->
+            val entryObj = entry as? JsonObject ?: return@mapNotNull null
+            val animeObj = entryObj["anime"] as? JsonObject ?: return@mapNotNull null
+            val relId = animeObj["id"]?.asIntOrNull()?.toString() ?: return@mapNotNull null
+            val russian = animeObj["russian"]?.asStringOrNull()?.trim().orEmpty()
+            val name = animeObj["name"]?.asStringOrNull()?.trim().orEmpty()
+            val title = russian.ifBlank { name }.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val relLabel = entryObj["relation_russian"]?.asStringOrNull()?.takeIf(String::isNotBlank)
+                ?: entryObj["relation"]?.asStringOrNull().orEmpty()
+            RelatedAnimeItem(
+                providerId = ID,
+                id = relId,
+                title = title,
+                relationLabel = relLabel,
+                posterUrl = extractPosterUrl(animeObj["image"]),
+                year = extractYear(animeObj),
+                status = mapStatus(animeObj["status"]?.asStringOrNull()),
+            )
+        }.distinctBy { it.id }
+    }
+
+    private fun extractPosterUrl(imageElem: JsonElement?): String {
+        val obj = imageElem as? JsonObject ?: return ""
+        val path = obj["original"]?.asStringOrNull()
+            ?: obj["preview"]?.asStringOrNull()
+            ?: obj["x96"]?.asStringOrNull()
+        return NetworkHelper.normalizeUrl(path, HOST_URL)
+    }
+
+    private fun extractYear(obj: JsonObject): Int? {
+        val dateStr = obj["aired_on"]?.asStringOrNull()
+            ?: obj["released_on"]?.asStringOrNull()
+            ?: return null
+        return dateStr.take(4).toIntOrNull()?.takeIf { it > 1900 }
+    }
+
+    private fun mapStatus(raw: String?): String? = when (raw?.lowercase()) {
+        "ongoing" -> "Онгоинг"
+        "released" -> "Вышел"
+        "anons" -> "Анонс"
+        else -> raw
+    }
+
+    private fun mapKind(raw: String?): String? = when (raw?.lowercase()) {
+        "tv" -> "ТВ-сериал"
+        "movie" -> "Фильм"
+        "ova" -> "OVA"
+        "ona" -> "ONA"
+        "special" -> "Спешл"
+        "tv_special" -> "ТВ-спешл"
+        "music" -> "Клип"
+        "pv" -> "Промо"
+        "cm" -> "Реклама"
+        else -> raw?.uppercase()
+    }
+
+    private fun mapAgeRating(raw: String?): String? = when (raw?.lowercase()) {
+        "g" -> "0+"
+        "pg" -> "6+"
+        "pg_13" -> "13+"
+        "r" -> "17+"
+        "r_plus" -> "18+"
+        "rx" -> "18+"
+        "none", null, "" -> null
+        else -> raw.uppercase()
+    }
+
+    private fun stripBbCode(raw: String): String {
+        if (raw.isBlank()) return ""
+        return BBCODE_TAG_REGEX.replace(raw, "").trim()
+    }
+}
