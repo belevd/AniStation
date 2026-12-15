@@ -22,6 +22,7 @@ data class AppSettings(
     val preferredQuality: Int = 1080,
     val autoSkipOpening: Boolean = false,
     val autoPlayNextEpisode: Boolean = true,
+    val aspectRatioMode: Int = 0,
     val yummyAppToken: String = "",
     val yummyUserToken: String = "",
     val yummyUserId: Long = 0L,
@@ -44,6 +45,7 @@ class SettingsStore(private val context: Context) {
         val PREFERRED_QUALITY = intPreferencesKey("preferred_quality")
         val AUTO_SKIP_OPENING = booleanPreferencesKey("auto_skip_opening")
         val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
+        val ASPECT_RATIO_MODE = intPreferencesKey("aspect_ratio_mode")
         val YUMMY_APP_TOKEN = stringPreferencesKey("yummy_app_token")
         val YUMMY_USER_TOKEN = stringPreferencesKey("yummy_user_token")
         val YUMMY_USER_ID = longPreferencesKey("yummy_user_id")
@@ -57,6 +59,7 @@ class SettingsStore(private val context: Context) {
             preferredQuality = prefs[Keys.PREFERRED_QUALITY] ?: 1080,
             autoSkipOpening = prefs[Keys.AUTO_SKIP_OPENING] ?: false,
             autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
+            aspectRatioMode = prefs[Keys.ASPECT_RATIO_MODE] ?: 0,
             yummyAppToken = prefs[Keys.YUMMY_APP_TOKEN].orEmpty(),
             yummyUserToken = prefs[Keys.YUMMY_USER_TOKEN].orEmpty(),
             yummyUserId = prefs[Keys.YUMMY_USER_ID] ?: 0L,
@@ -89,6 +92,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAutoPlayNext(enabled: Boolean) {
         context.dataStore.edit { it[Keys.AUTO_PLAY_NEXT] = enabled }
+    }
+
+    suspend fun setAspectRatioMode(mode: Int) {
+        context.dataStore.edit { it[Keys.ASPECT_RATIO_MODE] = mode }
     }
 
     suspend fun saveYummyAppToken(token: String) {

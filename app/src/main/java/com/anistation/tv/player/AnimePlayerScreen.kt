@@ -33,17 +33,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.HighQuality
-import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
@@ -56,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -64,6 +68,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,9 +101,8 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.anistation.tv.data.AnimeRepository
+import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.remote.NetworkHelper
-import com.anistation.tv.domain.model.AnimeItem
-import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.VideoStream
 import com.anistation.tv.ui.components.TvActionButton
@@ -106,12 +110,6 @@ import com.anistation.tv.ui.components.formatTimeMs
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-data class PlaybackRequest(
-    val anime: AnimeItem,
-    val episodes: List<EpisodeSource>,
-    val startIndex: Int,
-)
 
 private sealed interface PlayerQualityOption {
     val id: String
@@ -183,12 +181,41 @@ fun AnimePlayerScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val settings by repository.settingsFlow.collectAsState(initial = com.anistation.tv.data.local.AppSettings())
+    val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
 
-    var currentIndex by remember { mutableIntStateOf(request.startIndex.coerceIn(0, (request.episodes.size - 1).coerceAtLeast(0))) }
-    val currentEpisode = request.episodes.getOrNull(currentIndex)
+    val aspectMode = VideoAspectMode.fromStored(settings.aspectRatioMode)
+    val resizeModeInt = when (aspectMode) {
+        VideoAspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        VideoAspectMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        VideoAspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+    }
+
+    var activeGroupIndex by remember(request) {
+        mutableIntStateOf(
+            if (request.episodeGroups.isNotEmpty()) {
+                request.initialGroupIndex.coerceIn(0, request.episodeGroups.lastIndex)
+            } else {
+                0
+            },
+        )
+    }
+    val activeEpisodes by remember(request) {
+        derivedStateOf {
+            request.episodeGroups.getOrNull(activeGroupIndex)?.episodes ?: request.episodes
+        }
+    }
+    var currentIndex by remember(request) {
+        mutableIntStateOf(request.startIndex.coerceIn(0, (activeEpisodes.size - 1).coerceAtLeast(0)))
+    }
+    val currentEpisode by remember(request) {
+        derivedStateOf {
+            activeEpisodes.getOrNull(currentIndex)
+        }
+    }
+    val hasNextEpisode = currentIndex + 1 < activeEpisodes.size
 
     var isResolving by remember { mutableStateOf(true) }
+    var loadedEpisodeId by remember { mutableStateOf<String?>(null) }
     var resolveStatus by remember { mutableStateOf("Подготовка потока...") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -202,21 +229,30 @@ fun AnimePlayerScreen(
 
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
+    var isPlaybackEnded by remember { mutableStateOf(false) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var pendingSeekMs by remember { mutableStateOf<Long?>(null) }
 
     var showControls by remember { mutableStateOf(true) }
     var showEpisodeDrawer by remember { mutableStateOf(false) }
+    var showDubbingDrawer by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
     var lastInteractionTs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var resumeToast by remember { mutableStateOf<String?>(null) }
     var nextEpisodeCountdown by remember { mutableIntStateOf(-1) }
     var openingSkippedForEpisode by remember { mutableStateOf(false) }
+    var endingDismissedForEpisode by remember { mutableStateOf(false) }
+    var endingAutoCountdownStarted by remember { mutableStateOf(false) }
 
     val playPauseFocus = remember { FocusRequester() }
+    val topBarBackFocus = remember { FocusRequester() }
     val rootFocus = remember { FocusRequester() }
     val qualityMenuFocus = remember { FocusRequester() }
+    val dubbingDrawerFocus = remember { FocusRequester() }
+    val episodeDrawerFocus = remember { FocusRequester() }
+    val errorPrimaryFocus = remember { FocusRequester() }
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -229,20 +265,25 @@ fun AnimePlayerScreen(
         lastInteractionTs = System.currentTimeMillis()
     }
 
-    fun persistProgressNow(pushCloud: Boolean) {
+    fun persistProgressNow(pushCloud: Boolean, markCompleted: Boolean = false) {
         val ep = currentEpisode ?: return
-        val pos = if (useWebViewFallback) positionMs else exoPlayer.currentPosition.coerceAtLeast(0L)
-        val dur = if (useWebViewFallback) durationMs else exoPlayer.duration.coerceAtLeast(0L)
-        if (pos > 3_000L || dur > 0L) {
-            scope.launch {
-                repository.saveWatchProgress(
-                    anime = request.anime,
-                    episode = ep,
-                    positionMs = pos,
-                    durationMs = dur,
-                    pushCloud = pushCloud,
-                )
-            }
+        if (!markCompleted && (isResolving || loadedEpisodeId != ep.id)) return
+        val rawPos = if (useWebViewFallback) positionMs else exoPlayer.currentPosition.coerceAtLeast(0L)
+        val rawDur = if (useWebViewFallback) durationMs else exoPlayer.duration.coerceAtLeast(0L)
+        val effectiveDur = rawDur.takeIf { it > 0L } ?: ((ep.durationSec ?: 0) * 1000L)
+        val effectivePos = if (markCompleted) {
+            PlayerLogic.completedPositionMsForSkip(effectiveDur, rawPos)
+        } else {
+            rawPos
+        }
+        if (effectivePos > 3_000L || effectiveDur > 0L) {
+            repository.saveWatchProgressAsync(
+                anime = request.anime,
+                episode = ep,
+                positionMs = effectivePos,
+                durationMs = effectiveDur,
+                pushCloud = pushCloud,
+            )
         }
     }
 
@@ -278,6 +319,7 @@ fun AnimePlayerScreen(
         val mediaSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(stream.url))
 
         exoPlayer.stop()
+        isPlaybackEnded = false
         hlsTrackOptions = emptyList()
         activeVideoHeight = 0
         if (resetTrackConstraint) {
@@ -306,20 +348,24 @@ fun AnimePlayerScreen(
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                if (!playing) {
+                if (!playing && !isResolving && loadedEpisodeId == currentEpisode?.id) {
                     persistProgressNow(pushCloud = true)
                 }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
+                isPlaybackEnded = playbackState == Player.STATE_ENDED
+                if (playbackState == Player.STATE_READY && !isResolving && loadedEpisodeId == currentEpisode?.id) {
                     durationMs = exoPlayer.duration.coerceAtLeast(0L)
                 }
-                if (playbackState == Player.STATE_ENDED) {
-                    persistProgressNow(pushCloud = true)
-                    if (currentIndex + 1 < request.episodes.size && settings.autoPlayNextEpisode) {
-                        nextEpisodeCountdown = 5
+                if (playbackState == Player.STATE_ENDED && !isResolving && loadedEpisodeId == currentEpisode?.id) {
+                    persistProgressNow(pushCloud = true, markCompleted = true)
+                    if (currentIndex + 1 < activeEpisodes.size && settings.autoPlayNextEpisode) {
+                        if (nextEpisodeCountdown < 0) {
+                            endingAutoCountdownStarted = true
+                            nextEpisodeCountdown = 5
+                        }
                     } else {
                         showControls = true
                     }
@@ -357,10 +403,18 @@ fun AnimePlayerScreen(
         }
     }
 
-    // Resolve stream whenever currentIndex changes
-    LaunchedEffect(currentIndex) {
+    // Resolve stream whenever activeGroupIndex or currentIndex changes
+    LaunchedEffect(activeGroupIndex, currentIndex) {
         val ep = currentEpisode ?: return@LaunchedEffect
+        val preservedSeek = pendingSeekMs
+        pendingSeekMs = null
+
+        loadedEpisodeId = null
         isResolving = true
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        isPlaying = false
+        isPlaybackEnded = false
         errorMessage = null
         useWebViewFallback = false
         availableStreams = emptyList()
@@ -368,13 +422,21 @@ fun AnimePlayerScreen(
         fallbackIframeUrl = ep.iframeUrl?.let { NetworkHelper.normalizeUrl(it) }
         nextEpisodeCountdown = -1
         openingSkippedForEpisode = false
+        endingDismissedForEpisode = false
+        endingAutoCountdownStarted = false
+        positionMs = preservedSeek ?: 0L
+        durationMs = 0L
         resolveStatus = "Загрузка серии ${ep.numberLabel}..."
 
-        val savedProgress = repository.getEpisodeProgress(request.anime.providerId, request.anime.id, ep.numberLabel)
-        val resumeMs = if (savedProgress != null && !savedProgress.isWatched && savedProgress.positionMs > 10_000L) {
-            savedProgress.positionMs
+        val resumeMs = if (preservedSeek != null) {
+            preservedSeek
         } else {
-            0L
+            val savedProgress = repository.getEpisodeProgress(request.anime.providerId, request.anime.id, ep.numberLabel)
+            if (savedProgress != null && !savedProgress.isWatched && savedProgress.positionMs > 10_000L) {
+                savedProgress.positionMs
+            } else {
+                0L
+            }
         }
 
         when (val resolution = repository.resolveStream(request.anime.providerId, ep)) {
@@ -384,8 +446,9 @@ fun AnimePlayerScreen(
                 val chosen = pickPreferredStream(resolution.streams, settings.preferredQuality)
                 selectedStream = chosen
                 if (chosen != null) {
+                    loadedEpisodeId = ep.id
                     startStreamInExoPlayer(chosen, resumeMs)
-                    if (resumeMs > 10_000L) {
+                    if (preservedSeek == null && resumeMs > 10_000L) {
                         resumeToast = "Продолжено с ${formatTimeMs(resumeMs)}"
                     }
                 } else {
@@ -407,13 +470,15 @@ fun AnimePlayerScreen(
                     val chosen = pickPreferredStream(sniffed, settings.preferredQuality)
                     selectedStream = chosen
                     if (chosen != null) {
+                        loadedEpisodeId = ep.id
                         startStreamInExoPlayer(chosen, resumeMs)
-                        if (resumeMs > 10_000L) {
+                        if (preservedSeek == null && resumeMs > 10_000L) {
                             resumeToast = "Продолжено с ${formatTimeMs(resumeMs)}"
                         }
                     }
                 } else {
                     // Seamless fallback to interactive embedded player
+                    loadedEpisodeId = ep.id
                     useWebViewFallback = true
                 }
                 isResolving = false
@@ -435,11 +500,11 @@ fun AnimePlayerScreen(
     }
 
     // Poll position, auto-hide controls, periodic save, and auto-skip opening
-    LaunchedEffect(useWebViewFallback, currentIndex) {
+    LaunchedEffect(useWebViewFallback, activeGroupIndex, currentIndex) {
         var tick = 0
         while (true) {
             delay(500)
-            if (!useWebViewFallback) {
+            if (!useWebViewFallback && !isResolving && loadedEpisodeId == currentEpisode?.id) {
                 positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val dur = exoPlayer.duration
                 if (dur > 0L) durationMs = dur
@@ -470,6 +535,7 @@ fun AnimePlayerScreen(
             if (
                 showControls &&
                 !showEpisodeDrawer &&
+                !showDubbingDrawer &&
                 !showQualityMenu &&
                 isPlaying &&
                 errorMessage == null &&
@@ -480,14 +546,73 @@ fun AnimePlayerScreen(
         }
     }
 
-    // Next episode countdown timer
-    LaunchedEffect(nextEpisodeCountdown) {
+    val currentPosSec = (positionMs / 1000L).toInt()
+    val activeEp = currentEpisode
+    val inOpeningWindow = !isResolving &&
+        loadedEpisodeId == activeEp?.id &&
+        errorMessage == null &&
+        activeEp?.openingStartSec != null &&
+        activeEp.openingEndSec != null &&
+        currentPosSec in activeEp.openingStartSec until activeEp.openingEndSec
+    val inEndingWindow = !isResolving &&
+        loadedEpisodeId == activeEp?.id &&
+        errorMessage == null &&
+        PlayerLogic.isInEndingWindow(
+            positionSec = currentPosSec,
+            durationSec = (durationMs / 1000L).toInt(),
+            endingStartSec = activeEp?.endingStartSec,
+            endingEndSec = activeEp?.endingEndSec,
+        )
+
+    // Auto-start next episode countdown when entering the ending window while actively playing
+    LaunchedEffect(
+        inEndingWindow,
+        endingDismissedForEpisode,
+        endingAutoCountdownStarted,
+        settings.autoPlayNextEpisode,
+        useWebViewFallback,
+        hasNextEpisode,
+        isPlaying,
+    ) {
+        if (
+            inEndingWindow &&
+            !endingDismissedForEpisode &&
+            !useWebViewFallback &&
+            hasNextEpisode &&
+            isPlaying &&
+            settings.autoPlayNextEpisode &&
+            !endingAutoCountdownStarted
+        ) {
+            endingAutoCountdownStarted = true
+            nextEpisodeCountdown = 5
+        }
+    }
+
+    // Next episode countdown timer (pauses when drawer/menu open or paused; cancels if rewound out of ending)
+    val isAnyOverlayOpen = showDubbingDrawer || showEpisodeDrawer || showQualityMenu
+    LaunchedEffect(
+        nextEpisodeCountdown,
+        inEndingWindow,
+        isPlaybackEnded,
+        isPlaying,
+        isAnyOverlayOpen,
+    ) {
+        if (nextEpisodeCountdown < 0) return@LaunchedEffect
+        val playbackEnded = isPlaybackEnded || exoPlayer.playbackState == Player.STATE_ENDED
+        if (!inEndingWindow && !playbackEnded) {
+            nextEpisodeCountdown = -1
+            endingAutoCountdownStarted = false
+            return@LaunchedEffect
+        }
+        if (isAnyOverlayOpen || (!isPlaying && !playbackEnded)) {
+            return@LaunchedEffect
+        }
         if (nextEpisodeCountdown > 0) {
             delay(1000)
             nextEpisodeCountdown -= 1
         } else if (nextEpisodeCountdown == 0) {
-            if (currentIndex + 1 < request.episodes.size) {
-                persistProgressNow(pushCloud = true)
+            if (currentIndex + 1 < activeEpisodes.size) {
+                persistProgressNow(pushCloud = true, markCompleted = true)
                 currentIndex += 1
             }
             nextEpisodeCountdown = -1
@@ -496,9 +621,25 @@ fun AnimePlayerScreen(
 
     BackHandler {
         when {
-            showEpisodeDrawer -> showEpisodeDrawer = false
-            showQualityMenu -> showQualityMenu = false
-            nextEpisodeCountdown >= 0 -> nextEpisodeCountdown = -1
+            showDubbingDrawer -> {
+                showDubbingDrawer = false
+                touchControls()
+            }
+            showEpisodeDrawer -> {
+                showEpisodeDrawer = false
+                touchControls()
+            }
+            showQualityMenu -> {
+                showQualityMenu = false
+                touchControls()
+            }
+            nextEpisodeCountdown >= 0 -> {
+                nextEpisodeCountdown = -1
+                endingDismissedForEpisode = true
+            }
+            inEndingWindow && !endingDismissedForEpisode && !showControls && !useWebViewFallback -> {
+                endingDismissedForEpisode = true
+            }
             showControls && !isResolving && errorMessage == null && !useWebViewFallback -> showControls = false
             else -> {
                 persistProgressNow(pushCloud = true)
@@ -507,13 +648,26 @@ fun AnimePlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, showQualityMenu) {
-        if (showQualityMenu) {
-            runCatching { qualityMenuFocus.requestFocus() }
-        } else if (showControls && !showEpisodeDrawer) {
-            runCatching { playPauseFocus.requestFocus() }
-        } else if (!showControls) {
-            runCatching { rootFocus.requestFocus() }
+    LaunchedEffect(showControls, showQualityMenu, showDubbingDrawer, showEpisodeDrawer, errorMessage, useWebViewFallback) {
+        when {
+            showQualityMenu -> {
+                withFrameNanos {}
+                runCatching { qualityMenuFocus.requestFocus() }
+            }
+            showDubbingDrawer || showEpisodeDrawer -> Unit // Focused inside drawer after LazyColumn composes
+            errorMessage != null -> {
+                withFrameNanos {}
+                runCatching { errorPrimaryFocus.requestFocus() }
+            }
+            showControls && useWebViewFallback -> {
+                withFrameNanos {}
+                runCatching { topBarBackFocus.requestFocus() }
+            }
+            showControls -> {
+                withFrameNanos {}
+                runCatching { playPauseFocus.requestFocus() }
+            }
+            else -> runCatching { rootFocus.requestFocus() }
         }
     }
 
@@ -543,11 +697,6 @@ fun AnimePlayerScreen(
         }
     }
 
-    val currentPosSec = (positionMs / 1000L).toInt()
-    val inOpeningWindow = currentEpisode?.openingStartSec != null &&
-        currentEpisode.openingEndSec != null &&
-        currentPosSec in currentEpisode.openingStartSec until currentEpisode.openingEndSec
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -558,7 +707,7 @@ fun AnimePlayerScreen(
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val code = event.nativeKeyEvent.keyCode
 
-                if (!showControls && !showEpisodeDrawer && !showQualityMenu && !useWebViewFallback) {
+                if (!showControls && !showEpisodeDrawer && !showDubbingDrawer && !showQualityMenu && !useWebViewFallback && errorMessage == null) {
                     when (code) {
                         KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                             exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(durationMs.coerceAtLeast(0L)))
@@ -571,11 +720,13 @@ fun AnimePlayerScreen(
                             return@onPreviewKeyEvent true
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE -> {
-                            if (inOpeningWindow && currentEpisode?.openingEndSec != null) {
-                                exoPlayer.seekTo(currentEpisode.openingEndSec * 1000L)
+                            if (inOpeningWindow && activeEp?.openingEndSec != null) {
+                                exoPlayer.seekTo(activeEp.openingEndSec * 1000L)
+                                openingSkippedForEpisode = true
                                 resumeToast = "Опенинг пропущен"
-                            } else if (nextEpisodeCountdown >= 0 && currentIndex + 1 < request.episodes.size) {
+                            } else if ((nextEpisodeCountdown >= 0 || (inEndingWindow && !endingDismissedForEpisode)) && hasNextEpisode) {
                                 nextEpisodeCountdown = -1
+                                persistProgressNow(pushCloud = true, markCompleted = true)
                                 currentIndex += 1
                             } else {
                                 touchControls()
@@ -596,8 +747,8 @@ fun AnimePlayerScreen(
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                        if (currentIndex + 1 < request.episodes.size) {
-                            persistProgressNow(pushCloud = true)
+                        if (hasNextEpisode) {
+                            persistProgressNow(pushCloud = true, markCompleted = inEndingWindow)
                             currentIndex += 1
                         }
                         true
@@ -627,7 +778,7 @@ fun AnimePlayerScreen(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        resizeMode = resizeModeInt
                         keepScreenOn = true
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -639,6 +790,9 @@ fun AnimePlayerScreen(
                 update = { view ->
                     if (view.player !== exoPlayer) {
                         view.player = exoPlayer
+                    }
+                    if (view.resizeMode != resizeModeInt) {
+                        view.resizeMode = resizeModeInt
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
@@ -665,42 +819,7 @@ fun AnimePlayerScreen(
             }
         }
 
-        // 3. Error overlay
-        if (errorMessage != null) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(AniColors.BgSurface)
-                    .border(1.dp, AniColors.AccentCoral, RoundedCornerShape(18.dp))
-                    .padding(28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text("Не удалось воспроизвести", style = MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(8.dp))
-                Text(errorMessage.orEmpty(), style = MaterialTheme.typography.bodyLarge, color = AniColors.TextSecondary)
-                Spacer(Modifier.height(20.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (fallbackIframeUrl != null) {
-                        TvActionButton(
-                            text = "Открыть в WebView плеере",
-                            icon = Icons.Rounded.OpenInBrowser,
-                            primary = true,
-                            onClick = {
-                                errorMessage = null
-                                useWebViewFallback = true
-                            },
-                        )
-                    }
-                    TvActionButton(
-                        text = "Назад",
-                        onClick = onClose,
-                    )
-                }
-            }
-        }
-
-        // 4. Resume toast pill
+        // 3. Resume toast pill
         AnimatedVisibility(
             visible = resumeToast != null,
             enter = fadeIn(),
@@ -720,76 +839,9 @@ fun AnimePlayerScreen(
             }
         }
 
-        // 5. Netflix-style Skip Opening Floating Button
+        // 4. Cinema Player OSD Controls
         AnimatedVisibility(
-            visible = inOpeningWindow && !useWebViewFallback && !showEpisodeDrawer,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 36.dp, bottom = if (showControls) 150.dp else 44.dp),
-        ) {
-            TvActionButton(
-                text = "Пропустить опенинг →",
-                primary = true,
-                onClick = {
-                    currentEpisode?.openingEndSec?.let { endSec ->
-                        exoPlayer.seekTo(endSec * 1000L)
-                        openingSkippedForEpisode = true
-                    }
-                },
-            )
-        }
-
-        // 6. Auto-Play Next Episode Overlay
-        AnimatedVisibility(
-            visible = nextEpisodeCountdown >= 0 && currentIndex + 1 < request.episodes.size,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(end = 36.dp, bottom = 48.dp),
-        ) {
-            val nextEp = request.episodes.getOrNull(currentIndex + 1)
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xEE121624),
-                border = BorderStroke(1.5.dp, AniColors.AccentCoral),
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text(
-                        text = "Следующая серия через $nextEpisodeCountdown сек",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = AniColors.AccentGold,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = "Серия ${nextEp?.numberLabel.orEmpty()}",
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TvActionButton(
-                            text = "Включить сейчас",
-                            primary = true,
-                            onClick = {
-                                nextEpisodeCountdown = -1
-                                persistProgressNow(pushCloud = true)
-                                currentIndex += 1
-                            },
-                        )
-                        TvActionButton(
-                            text = "Отмена",
-                            onClick = { nextEpisodeCountdown = -1 },
-                        )
-                    }
-                }
-            }
-        }
-
-        // 7. Cinema Player OSD Controls
-        AnimatedVisibility(
-            visible = showControls && !showEpisodeDrawer && !showQualityMenu,
+            visible = showControls && !showEpisodeDrawer && !showDubbingDrawer && !showQualityMenu && errorMessage == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
@@ -821,6 +873,7 @@ fun AnimePlayerScreen(
                         PlayerIconButton(
                             icon = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = "Выйти",
+                            modifier = Modifier.focusRequester(topBarBackFocus),
                             onClick = {
                                 persistProgressNow(pushCloud = true)
                                 onClose()
@@ -834,9 +887,11 @@ fun AnimePlayerScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                            val activeGroupLabel = request.episodeGroups.getOrNull(activeGroupIndex)?.displayLabel
+                                ?: activeEp?.translationName
                             val subtitle = buildList {
-                                currentEpisode?.let { add("Серия ${it.numberLabel}") }
-                                currentEpisode?.translationName?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                activeEp?.let { add("Серия ${it.numberLabel}") }
+                                activeGroupLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
                                 if (!useWebViewFallback) add(currentQualityBadge)
                                 if (useWebViewFallback) add("WebView режим")
                             }.joinToString(" • ")
@@ -859,8 +914,15 @@ fun AnimePlayerScreen(
                                 },
                             )
                         }
+                        if (request.episodeGroups.size > 1) {
+                            TvActionButton(
+                                text = "Озвучка",
+                                icon = Icons.Rounded.RecordVoiceOver,
+                                onClick = { showDubbingDrawer = true },
+                            )
+                        }
                         TvActionButton(
-                            text = "Серии (${request.episodes.size})",
+                            text = "Серии (${activeEpisodes.size})",
                             icon = Icons.AutoMirrored.Rounded.List,
                             onClick = { showEpisodeDrawer = true },
                         )
@@ -953,9 +1015,9 @@ fun AnimePlayerScreen(
                                 PlayerIconButton(
                                     icon = Icons.Rounded.SkipNext,
                                     contentDescription = "Следующая серия",
-                                    enabled = currentIndex + 1 < request.episodes.size,
+                                    enabled = hasNextEpisode,
                                     onClick = {
-                                        persistProgressNow(pushCloud = true)
+                                        persistProgressNow(pushCloud = true, markCompleted = inEndingWindow)
                                         currentIndex += 1
                                         touchControls()
                                     },
@@ -979,6 +1041,16 @@ fun AnimePlayerScreen(
                                         touchControls()
                                     },
                                 )
+                                TvActionButton(
+                                    text = "Формат: ${aspectMode.shortLabel}",
+                                    icon = Icons.Rounded.AspectRatio,
+                                    onClick = {
+                                        val nextMode = aspectMode.next()
+                                        scope.launch { repository.settingsStore.setAspectRatioMode(nextMode.storedValue) }
+                                        resumeToast = "Формат кадра: ${nextMode.labelRu}"
+                                        touchControls()
+                                    },
+                                )
                             }
                         }
                     }
@@ -986,7 +1058,165 @@ fun AnimePlayerScreen(
             }
         }
 
-        // 8. Quality Selector Overlay (works for separate streams AND adaptive HLS playlists)
+        // 5. Netflix-style Skip Opening Floating Button (above OSD scrim)
+        AnimatedVisibility(
+            visible = inOpeningWindow && !useWebViewFallback && !showEpisodeDrawer && !showDubbingDrawer && !showQualityMenu,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 36.dp, bottom = if (showControls) 150.dp else 44.dp),
+        ) {
+            TvActionButton(
+                text = "Пропустить опенинг →",
+                primary = true,
+                onClick = {
+                    activeEp?.openingEndSec?.let { endSec ->
+                        exoPlayer.seekTo(endSec * 1000L)
+                        openingSkippedForEpisode = true
+                    }
+                },
+            )
+        }
+
+        // 6. Manual Next Episode Floating Button at Ending (when auto-play countdown is off/inactive)
+        AnimatedVisibility(
+            visible = inEndingWindow &&
+                !endingDismissedForEpisode &&
+                !useWebViewFallback &&
+                !showEpisodeDrawer &&
+                !showDubbingDrawer &&
+                !showQualityMenu &&
+                hasNextEpisode &&
+                nextEpisodeCountdown < 0,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 36.dp, bottom = if (showControls) 150.dp else 44.dp),
+        ) {
+            TvActionButton(
+                text = "Следующая серия →",
+                primary = true,
+                onClick = {
+                    persistProgressNow(pushCloud = true, markCompleted = true)
+                    currentIndex += 1
+                },
+            )
+        }
+
+        // 7. Auto-Play Next Episode Overlay (above OSD scrim)
+        AnimatedVisibility(
+            visible = nextEpisodeCountdown >= 0 &&
+                hasNextEpisode &&
+                !showEpisodeDrawer &&
+                !showDubbingDrawer &&
+                !showQualityMenu,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 36.dp, bottom = if (showControls) 150.dp else 48.dp),
+        ) {
+            val nextEp = activeEpisodes.getOrNull(currentIndex + 1)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xEE121624),
+                border = BorderStroke(1.5.dp, AniColors.AccentCoral),
+            ) {
+                Column(modifier = Modifier.padding(20.dp)) {
+                    Text(
+                        text = "Следующая серия через $nextEpisodeCountdown сек",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AniColors.AccentGold,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Серия ${nextEp?.numberLabel.orEmpty()}",
+                        style = MaterialTheme.typography.headlineSmall,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TvActionButton(
+                            text = "Включить сейчас",
+                            primary = true,
+                            onClick = {
+                                nextEpisodeCountdown = -1
+                                persistProgressNow(pushCloud = true, markCompleted = true)
+                                currentIndex += 1
+                            },
+                        )
+                        TvActionButton(
+                            text = "Отмена",
+                            onClick = {
+                                nextEpisodeCountdown = -1
+                                endingDismissedForEpisode = true
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Назад — отмена",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AniColors.TextSecondary,
+                    )
+                }
+            }
+        }
+
+        // 8. Error overlay
+        if (errorMessage != null && !showDubbingDrawer && !showEpisodeDrawer && !showQualityMenu) {
+            val hasAlternativeGroups = request.episodeGroups.size > 1
+            val hasWebViewFallback = fallbackIframeUrl != null
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.dp, AniColors.AccentCoral, RoundedCornerShape(18.dp))
+                    .padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("Не удалось воспроизвести", style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(8.dp))
+                Text(errorMessage.orEmpty(), style = MaterialTheme.typography.bodyLarge, color = AniColors.TextSecondary)
+                Spacer(Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (hasAlternativeGroups) {
+                        TvActionButton(
+                            text = "Другая озвучка / плеер",
+                            icon = Icons.Rounded.RecordVoiceOver,
+                            primary = true,
+                            modifier = Modifier.focusRequester(errorPrimaryFocus),
+                            onClick = { showDubbingDrawer = true },
+                        )
+                    }
+                    if (hasWebViewFallback) {
+                        TvActionButton(
+                            text = "Открыть в WebView плеере",
+                            icon = Icons.Rounded.OpenInBrowser,
+                            primary = !hasAlternativeGroups,
+                            modifier = if (!hasAlternativeGroups) Modifier.focusRequester(errorPrimaryFocus) else Modifier,
+                            onClick = {
+                                errorMessage = null
+                                loadedEpisodeId = currentEpisode?.id
+                                useWebViewFallback = true
+                            },
+                        )
+                    }
+                    TvActionButton(
+                        text = "Назад",
+                        modifier = if (!hasAlternativeGroups && !hasWebViewFallback) Modifier.focusRequester(errorPrimaryFocus) else Modifier,
+                        onClick = {
+                            persistProgressNow(pushCloud = true)
+                            onClose()
+                        },
+                    )
+                }
+            }
+        }
+
+        // 9. Quality Selector Overlay (works for separate streams AND adaptive HLS playlists)
         if (showQualityMenu) {
             Box(
                 modifier = Modifier
@@ -1065,15 +1295,124 @@ fun AnimePlayerScreen(
                         TvActionButton(
                             text = "Закрыть",
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { showQualityMenu = false },
+                            onClick = {
+                                showQualityMenu = false
+                                touchControls()
+                            },
                         )
                     }
                 }
             }
         }
 
-        // 9. Quick In-Player Episode Drawer
+        // 10. Quick In-Player Dubbing & Player Switcher Drawer
+        if (showDubbingDrawer) {
+            val dubbingListState = rememberLazyListState(
+                initialFirstVisibleItemIndex = activeGroupIndex.coerceAtLeast(0),
+            )
+            LaunchedEffect(activeGroupIndex) {
+                if (request.episodeGroups.isNotEmpty()) {
+                    dubbingListState.scrollToItem(activeGroupIndex.coerceIn(0, request.episodeGroups.lastIndex))
+                }
+                withFrameNanos {}
+                runCatching { dubbingDrawerFocus.requestFocus() }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x99000000)),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(400.dp)
+                        .fillMaxHeight()
+                        .background(AniColors.BgSurface)
+                        .border(1.dp, AniColors.BorderSubtle)
+                        .padding(20.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Озвучка и плеер", style = MaterialTheme.typography.headlineSmall)
+                        TvActionButton(
+                            text = "Закрыть",
+                            onClick = {
+                                showDubbingDrawer = false
+                                touchControls()
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    LazyColumn(
+                        state = dubbingListState,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(request.episodeGroups) { idx, group ->
+                            val isCurrent = idx == activeGroupIndex
+                            TvActionButton(
+                                text = "${group.displayLabel} (${group.episodes.size} сер.)",
+                                selected = isCurrent,
+                                primary = isCurrent,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (isCurrent) Modifier.focusRequester(dubbingDrawerFocus) else Modifier),
+                                onClick = {
+                                    if (group.episodes.isEmpty()) {
+                                        resumeToast = "Нет доступных серий в этой озвучке"
+                                        return@TvActionButton
+                                    }
+                                    if (idx == activeGroupIndex) {
+                                        showDubbingDrawer = false
+                                        touchControls()
+                                    } else {
+                                        val ep = currentEpisode
+                                        val savedPos = if (useWebViewFallback) positionMs else exoPlayer.currentPosition.coerceAtLeast(0L)
+                                        persistProgressNow(pushCloud = true)
+                                        val matchedIndex = if (ep != null) {
+                                            PlayerLogic.findMatchingEpisodeIndex(
+                                                targetEpisodes = group.episodes,
+                                                currentEpisodeNumber = ep.numberLabel,
+                                                currentEpisodeSort = ep.numberSort,
+                                            ).coerceIn(0, group.episodes.lastIndex)
+                                        } else {
+                                            0
+                                        }
+                                        val matchedEp = group.episodes.getOrNull(matchedIndex)
+                                        pendingSeekMs = if (ep != null && matchedEp != null && PlayerLogic.isSameEpisode(ep, matchedEp)) {
+                                            savedPos.takeIf { it > 0L }
+                                        } else {
+                                            null
+                                        }
+                                        activeGroupIndex = idx
+                                        currentIndex = matchedIndex
+                                        showDubbingDrawer = false
+                                        errorMessage = null
+                                        resumeToast = "Озвучка: ${group.displayLabel}"
+                                        touchControls()
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 11. Quick In-Player Episode Drawer
         if (showEpisodeDrawer) {
+            val episodeListState = rememberLazyListState(
+                initialFirstVisibleItemIndex = currentIndex.coerceAtLeast(0),
+            )
+            LaunchedEffect(currentIndex) {
+                if (activeEpisodes.isNotEmpty()) {
+                    episodeListState.scrollToItem(currentIndex.coerceIn(0, activeEpisodes.lastIndex))
+                }
+                withFrameNanos {}
+                runCatching { episodeDrawerFocus.requestFocus() }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1094,11 +1433,20 @@ fun AnimePlayerScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Список серий", style = MaterialTheme.typography.headlineSmall)
-                        TvActionButton(text = "Закрыть", onClick = { showEpisodeDrawer = false })
+                        TvActionButton(
+                            text = "Закрыть",
+                            onClick = {
+                                showEpisodeDrawer = false
+                                touchControls()
+                            },
+                        )
                     }
                     Spacer(Modifier.height(14.dp))
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        itemsIndexed(request.episodes) { idx, ep ->
+                    LazyColumn(
+                        state = episodeListState,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(activeEpisodes) { idx, ep ->
                             val isCurrent = idx == currentIndex
                             TvActionButton(
                                 text = buildString {
@@ -1107,7 +1455,9 @@ fun AnimePlayerScreen(
                                 },
                                 selected = isCurrent,
                                 primary = isCurrent,
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (isCurrent) Modifier.focusRequester(episodeDrawerFocus) else Modifier),
                                 onClick = {
                                     persistProgressNow(pushCloud = true)
                                     currentIndex = idx
