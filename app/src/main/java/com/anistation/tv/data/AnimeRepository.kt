@@ -146,6 +146,28 @@ class AnimeRepository(
         }
     }
 
+    /**
+     * Fire-and-forget persistence bound to the repository's non-cancellable SupervisorJob scope,
+     * safe to call right before leaving the player screen or inside DisposableEffect.onDispose.
+     */
+    fun saveWatchProgressAsync(
+        anime: AnimeItem,
+        episode: EpisodeSource,
+        positionMs: Long,
+        durationMs: Long,
+        pushCloud: Boolean = true,
+    ) {
+        syncScope.launch {
+            saveWatchProgress(
+                anime = anime,
+                episode = episode,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                pushCloud = pushCloud,
+            )
+        }
+    }
+
     suspend fun removeFromContinueWatching(compositeKey: String) {
         db.watchHistoryDao().deleteAnimeWatchState(compositeKey)
     }

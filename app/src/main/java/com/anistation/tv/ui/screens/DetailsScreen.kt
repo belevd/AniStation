@@ -114,9 +114,22 @@ fun DetailsScreen(
                     details = loaded
                     // Restore user's last used translation/player group if available
                     val lastTrans = watchState?.lastTranslationName
+                    val lastPlayer = watchState?.lastPlayerName
                     if (!lastTrans.isNullOrBlank() && loaded.episodeGroups.isNotEmpty()) {
-                        val idx = loaded.episodeGroups.indexOfFirst {
-                            it.translationName.equals(lastTrans, ignoreCase = true)
+                        val exactIdx = if (!lastPlayer.isNullOrBlank()) {
+                            loaded.episodeGroups.indexOfFirst {
+                                it.translationName.equals(lastTrans, ignoreCase = true) &&
+                                    it.playerName.equals(lastPlayer, ignoreCase = true)
+                            }
+                        } else {
+                            -1
+                        }
+                        val idx = if (exactIdx >= 0) {
+                            exactIdx
+                        } else {
+                            loaded.episodeGroups.indexOfFirst {
+                                it.translationName.equals(lastTrans, ignoreCase = true)
+                            }
                         }
                         if (idx >= 0) selectedGroupIndex = idx
                     }
@@ -342,7 +355,18 @@ fun DetailsScreen(
                                 primary = true,
                                 onClick = {
                                     if (episodes.isNotEmpty()) {
-                                        onPlay(PlaybackRequest(item, episodes, resumeIndex))
+                                        onPlay(
+                                            PlaybackRequest(
+                                                anime = item,
+                                                episodes = episodes,
+                                                startIndex = resumeIndex,
+                                                episodeGroups = groups,
+                                                initialGroupIndex = selectedGroupIndex.coerceIn(
+                                                    0,
+                                                    (groups.size - 1).coerceAtLeast(0),
+                                                ),
+                                            ),
+                                        )
                                     }
                                 },
                             )
@@ -494,7 +518,18 @@ fun DetailsScreen(
                                 isLastWatched = watchState?.lastEpisodeNumber == ep.numberLabel,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
-                                    onPlay(PlaybackRequest(item, episodes, absoluteIndex))
+                                    onPlay(
+                                        PlaybackRequest(
+                                            anime = item,
+                                            episodes = episodes,
+                                            startIndex = absoluteIndex,
+                                            episodeGroups = groups,
+                                            initialGroupIndex = selectedGroupIndex.coerceIn(
+                                                0,
+                                                (groups.size - 1).coerceAtLeast(0),
+                                            ),
+                                        ),
+                                    )
                                 },
                             )
                         }
