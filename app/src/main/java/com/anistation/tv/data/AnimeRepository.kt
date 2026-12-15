@@ -21,45 +21,88 @@ import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.domain.provider.ProviderRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AnimeRepository(
     val registry: ProviderRegistry,
     private val db: AppDatabase,
     val settingsStore: SettingsStore,
+    private val onWatchNextUpdate: ((AnimeItem, EpisodeSource, Long, Long, Boolean) -> Unit)? = null,
 ) {
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var lastEpisodeCheckMs: Long = 0L
 
+    @Volatile
+    private var lastEpisodeCheckProfileId: String? = null
+
     val settingsFlow: Flow<AppSettings> = settingsStore.settingsFlow
-    val continueWatchingFlow: Flow<List<AnimeWatchStateEntity>> = db.watchHistoryDao().observeContinueWatching(30)
-    val allLibraryFlow: Flow<List<LibraryAnimeEntity>> = db.libraryDao().observeAll()
-    val favoritesFlow: Flow<List<LibraryAnimeEntity>> = db.libraryDao().observeFavorites()
+
+    private val activeProfileIdFlow: Flow<String> = settingsFlow
+        .map { it.activeProfileId }
+        .distinctUntilChanged()
+
+    private fun scopedKey(profileId: String, providerId: String, animeId: String): String =
+        if (profileId == AppSettings.DEFAULT_PROFILE_ID) "$providerId:$animeId" else "$profileId::$providerId:$animeId"
+
+    val continueWatchingFlow: Flow<List<AnimeWatchStateEntity>> = activeProfileIdFlow.flatMapLatest { profileId ->
+        db.watchHistoryDao().observeContinueWatching(limit = 30, profileId = profileId)
+    }
+
+    val allLibraryFlow: Flow<List<LibraryAnimeEntity>> = activeProfileIdFlow.flatMapLatest { profileId ->
+        db.libraryDao().observeAll(profileId = profileId)
+    }
+
+    val favoritesFlow: Flow<List<LibraryAnimeEntity>> = activeProfileIdFlow.flatMapLatest { profileId ->
+        db.libraryDao().observeFavorites(profileId = profileId)
+    }
 
     fun observeLibraryByList(listType: WatchListType): Flow<List<LibraryAnimeEntity>> =
         if (listType == WatchListType.FAVORITE) favoritesFlow
-        else db.libraryDao().observeByList(listType.name)
+        else activeProfileIdFlow.flatMapLatest { profileId ->
+            db.libraryDao().observeByList(listType = listType.name, profileId = profileId)
+        }
 
     fun observeAnimeWatchState(providerId: String, animeId: String): Flow<AnimeWatchStateEntity?> =
-        db.watchHistoryDao().observeAnimeWatchState("$providerId:$animeId")
+        activeProfileIdFlow.flatMapLatest { profileId ->
+            db.watchHistoryDao().observeAnimeWatchState(scopedKey(profileId, providerId, animeId))
+        }
 
     fun observeEpisodeProgress(providerId: String, animeId: String): Flow<List<EpisodeProgressEntity>> =
-        db.watchHistoryDao().observeEpisodeProgress("$providerId:$animeId")
+        activeProfileIdFlow.flatMapLatest { profileId ->
+            db.watchHistoryDao().observeEpisodeProgress(scopedKey(profileId, providerId, animeId))
+        }
 
     fun observeLibraryEntry(providerId: String, animeId: String): Flow<LibraryAnimeEntity?> =
-        db.libraryDao().observeEntry("$providerId:$animeId")
+        activeProfileIdFlow.flatMapLatest { profileId ->
+            db.libraryDao().observeEntry(scopedKey(profileId, providerId, animeId))
+        }
 
-    suspend fun getEpisodeProgress(providerId: String, animeId: String, episodeNumber: String): EpisodeProgressEntity? =
-        db.watchHistoryDao().getEpisodeProgress("$providerId:$animeId", episodeNumber)
+    suspend fun getEpisodeProgress(providerId: String, animeId: String, episodeNumber: String): EpisodeProgressEntity? {
+        val profileId = settingsStore.current().activeProfileId
+        return db.watchHistoryDao().getEpisodeProgress(scopedKey(profileId, providerId, animeId), episodeNumber)
+    }
+
+    suspend fun deleteLocalProfile(profileId: String) {
+        if (profileId == AppSettings.DEFAULT_PROFILE_ID) return
+        db.watchHistoryDao().deleteWatchStatesForProfile(profileId)
+        db.watchHistoryDao().deleteEpisodeProgressForProfile(profileId)
+        db.libraryDao().deleteLibraryForProfile(profileId)
+        settingsStore.deleteProfile(profileId)
+    }
 
     suspend fun loadHomeSections(providerFilterId: String? = null): List<CatalogSection> {
         val enabled = settingsStore.current().enabledProviders
@@ -99,7 +142,9 @@ class AnimeRepository(
         val provider = registry.get(providerId)
             ?: throw IllegalArgumentException("Unknown provider: $providerId")
         val details = provider.getAnimeDetails(animeId)
-        val localEntry = db.libraryDao().getEntry(details.item.compositeKey)
+        val profileId = settingsStore.current().activeProfileId
+        val key = scopedKey(profileId, details.item.providerId, details.item.id)
+        val localEntry = db.libraryDao().getEntry(key)
 
         val maxEpisodes = maxOf(
             details.episodeGroups.maxOfOrNull { it.episodes.size } ?: 0,
@@ -108,7 +153,7 @@ class AnimeRepository(
         if (maxEpisodes > 0) {
             syncScope.launch {
                 runCatching {
-                    val existing = db.watchHistoryDao().getAnimeWatchState(details.item.compositeKey)
+                    val existing = db.watchHistoryDao().getAnimeWatchState(key)
                     if (existing != null) {
                         val safeLastEp = safeEpisodeInt(existing.lastEpisodeSort)
                         val safeExistingKnown = existing.knownEpisodesCount.takeIf { it in 0..89_999 } ?: 0
@@ -135,11 +180,13 @@ class AnimeRepository(
 
     suspend fun checkForNewEpisodes(force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && now - lastEpisodeCheckMs < EPISODE_CHECK_COOLDOWN_MS) return
+        val profileId = settingsStore.current().activeProfileId
+        if (!force && lastEpisodeCheckProfileId == profileId && now - lastEpisodeCheckMs < EPISODE_CHECK_COOLDOWN_MS) return
 
-        val entries = db.watchHistoryDao().getContinueWatchingSnapshot(10)
+        val entries = db.watchHistoryDao().getContinueWatchingSnapshot(limit = 10, profileId = profileId)
         if (entries.isEmpty()) return
         lastEpisodeCheckMs = now
+        lastEpisodeCheckProfileId = profileId
 
         val semaphore = Semaphore(3)
         coroutineScope {
@@ -208,9 +255,11 @@ class AnimeRepository(
         totalEpisodesHint: Int = anime.episodesAired ?: 0,
     ) {
         val now = System.currentTimeMillis()
+        val profileId = settingsStore.current().activeProfileId
+        val key = scopedKey(profileId, anime.providerId, anime.id)
         val safeDuration = durationMs.takeIf { it > 0L } ?: ((episode.durationSec ?: 0) * 1000L)
         val isCompleted = safeDuration > 0L && positionMs >= (safeDuration * 0.88).toLong()
-        val existing = db.watchHistoryDao().getAnimeWatchState(anime.compositeKey)
+        val existing = db.watchHistoryDao().getAnimeWatchState(key)
         val knownEpisodesCount = maxOf(
             existing?.knownEpisodesCount?.takeIf { it in 0..89_999 } ?: 0,
             safeEpisodeInt(episode.numberSort),
@@ -219,7 +268,7 @@ class AnimeRepository(
 
         db.watchHistoryDao().upsertAnimeWatchState(
             AnimeWatchStateEntity(
-                compositeKey = anime.compositeKey,
+                compositeKey = key,
                 providerId = anime.providerId,
                 animeId = anime.id,
                 title = anime.title,
@@ -236,20 +285,26 @@ class AnimeRepository(
                 updatedAtMs = now,
                 knownEpisodesCount = knownEpisodesCount,
                 newEpisodesCount = 0,
+                profileId = profileId,
             ),
         )
 
         db.watchHistoryDao().upsertEpisodeProgress(
             EpisodeProgressEntity(
-                compositeKey = anime.compositeKey,
+                compositeKey = key,
                 episodeNumber = episode.numberLabel,
                 episodeSort = episode.numberSort,
                 positionMs = positionMs,
                 durationMs = safeDuration,
                 isWatched = isCompleted,
                 updatedAtMs = now,
+                profileId = profileId,
             ),
         )
+
+        runCatching {
+            onWatchNextUpdate?.invoke(anime, episode, positionMs, safeDuration, isCompleted)
+        }
 
         if (pushCloud && anime.providerId == YummyAnimeProvider.ID && episode.remoteVideoId != null) {
             val syncProvider = registry.getAccountSyncProvider(YummyAnimeProvider.ID)
@@ -297,13 +352,15 @@ class AnimeRepository(
     }
 
     suspend fun setAnimeListStatus(anime: AnimeItem, listType: WatchListType?) {
-        val existing = db.libraryDao().getEntry(anime.compositeKey)
+        val profileId = settingsStore.current().activeProfileId
+        val key = scopedKey(profileId, anime.providerId, anime.id)
+        val existing = db.libraryDao().getEntry(key)
         if (listType == null && existing?.isFavorite != true) {
-            db.libraryDao().delete(anime.compositeKey)
+            db.libraryDao().delete(key)
         } else {
             db.libraryDao().upsert(
                 LibraryAnimeEntity(
-                    compositeKey = anime.compositeKey,
+                    compositeKey = key,
                     providerId = anime.providerId,
                     animeId = anime.id,
                     title = anime.title,
@@ -313,6 +370,7 @@ class AnimeRepository(
                     listType = (listType ?: WatchListType.FAVORITE).name,
                     isFavorite = existing?.isFavorite == true || listType == WatchListType.FAVORITE,
                     updatedAtMs = System.currentTimeMillis(),
+                    profileId = profileId,
                 ),
             )
         }
@@ -331,11 +389,13 @@ class AnimeRepository(
     }
 
     suspend fun toggleFavorite(anime: AnimeItem): Boolean {
-        val existing = db.libraryDao().getEntry(anime.compositeKey)
+        val profileId = settingsStore.current().activeProfileId
+        val key = scopedKey(profileId, anime.providerId, anime.id)
+        val existing = db.libraryDao().getEntry(key)
         val newFav = !(existing?.isFavorite == true)
         db.libraryDao().upsert(
             LibraryAnimeEntity(
-                compositeKey = anime.compositeKey,
+                compositeKey = key,
                 providerId = anime.providerId,
                 animeId = anime.id,
                 title = anime.title,
@@ -345,6 +405,7 @@ class AnimeRepository(
                 listType = existing?.listType ?: WatchListType.WATCHING.name,
                 isFavorite = newFav,
                 updatedAtMs = System.currentTimeMillis(),
+                profileId = profileId,
             ),
         )
         if (anime.providerId == YummyAnimeProvider.ID) {
@@ -389,12 +450,13 @@ class AnimeRepository(
             return@runCatching "Аккаунт не подключён"
         }
 
+        val profileId = settingsStore.current().activeProfileId
         var syncedWatches = 0
         var syncedLists = 0
 
         provider.fetchWatchHistory(40).onSuccess { entries ->
             for (entry in entries) {
-                val key = "${entry.providerId}:${entry.animeId}"
+                val key = scopedKey(profileId, entry.providerId, entry.animeId)
                 val existing = db.watchHistoryDao().getAnimeWatchState(key)
                 if (existing == null || entry.updatedAtMs >= existing.updatedAtMs) {
                     val posMs = entry.positionSec * 1000L
@@ -423,6 +485,7 @@ class AnimeRepository(
                             } else {
                                 existing?.newEpisodesCount ?: 0
                             },
+                            profileId = profileId,
                         ),
                     )
                     db.watchHistoryDao().upsertEpisodeProgress(
@@ -434,6 +497,7 @@ class AnimeRepository(
                             durationMs = durMs,
                             isWatched = completed,
                             updatedAtMs = entry.updatedAtMs,
+                            profileId = profileId,
                         ),
                     )
                     syncedWatches++
@@ -452,7 +516,7 @@ class AnimeRepository(
             provider.fetchUserList(account.userId, listType).onSuccess { items ->
                 val entities = items.map { item ->
                     LibraryAnimeEntity(
-                        compositeKey = item.compositeKey,
+                        compositeKey = scopedKey(profileId, item.providerId, item.id),
                         providerId = item.providerId,
                         animeId = item.id,
                         title = item.title,
@@ -462,6 +526,7 @@ class AnimeRepository(
                         listType = listType.name,
                         isFavorite = listType == WatchListType.FAVORITE,
                         updatedAtMs = System.currentTimeMillis(),
+                        profileId = profileId,
                     )
                 }
                 if (entities.isNotEmpty()) {

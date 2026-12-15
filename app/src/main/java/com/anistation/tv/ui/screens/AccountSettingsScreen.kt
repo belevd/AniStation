@@ -3,9 +3,12 @@ package com.anistation.tv.ui.screens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,9 +25,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -44,8 +54,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -53,18 +65,28 @@ import com.anistation.tv.BuildConfig
 import com.anistation.tv.auth.CompanionAuthServer
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
+import com.anistation.tv.data.remote.DohProvider
+import com.anistation.tv.data.remote.EndpointDiagnostic
+import com.anistation.tv.data.remote.GitHubUpdateChecker
+import com.anistation.tv.data.remote.NetworkDiagnostics
+import com.anistation.tv.data.remote.NetworkHelper
+import com.anistation.tv.data.remote.ReleaseUpdateInfo
 import com.anistation.tv.player.SubtitleBgPreset
 import com.anistation.tv.player.SubtitleSizePreset
 import com.anistation.tv.player.VideoAspectMode
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.theme.AniColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccountSettingsScreen(
     repository: AnimeRepository,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val account = settings.yummyAccount
@@ -78,21 +100,51 @@ fun AccountSettingsScreen(
     var authError by remember { mutableStateOf<String?>(null) }
     var isBusy by remember { mutableStateOf(false) }
 
-    val companionServer = remember {
+    // Wi-Fi APK updater & GitHub release check state
+    var showWifiUpdaterQr by remember { mutableStateOf(false) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var updateStatus by remember { mutableStateOf<String?>(null) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+
+    // Local viewer profiles state
+    var newProfileName by remember { mutableStateOf("") }
+    var profileStatus by remember { mutableStateOf<String?>(null) }
+
+    // Network diagnostics state
+    var isRunningDiagnostics by remember { mutableStateOf(false) }
+    var diagnosticsResults by remember { mutableStateOf<List<EndpointDiagnostic>>(emptyList()) }
+
+    val companionServer = remember(context) {
         CompanionAuthServer(
             onCredentialsLogin = { l, p, appTok -> repository.loginYummy(l, p, appTok) },
             onTokenLogin = { bearer, appTok -> repository.loginYummyWithToken(bearer, appTok) },
             onAuthSuccess = { acc ->
-                authStatus = "Аккаунт ${acc.nickname} подключён и синхронизирован!"
-                authError = null
+                scope.launch {
+                    authStatus = "Аккаунт ${acc.nickname} подключён и синхронизирован!"
+                    authError = null
+                }
+            },
+            apkCacheDir = context.cacheDir,
+            onApkUploaded = { file ->
+                scope.launch {
+                    updateError = null
+                    updateStatus = "APK получен по Wi-Fi, запускаем системный установщик..."
+                    CompanionAuthServer.launchApkInstaller(context, file)
+                        .onFailure { err ->
+                            updateStatus = null
+                            updateError = "Не удалось открыть установщик: ${err.message}"
+                        }
+                }
             },
         )
     }
     val serverState by companionServer.state.collectAsState()
 
-    // Start local Wi-Fi QR companion server automatically when user is not logged in
-    DisposableEffect(account.isLoggedIn) {
-        if (!account.isLoggedIn) {
+    // Start local Wi-Fi QR companion server when user is logged out OR explicitly opens the Wi-Fi APK updater
+    val shouldRunCompanionServer = !account.isLoggedIn || showWifiUpdaterQr
+    DisposableEffect(companionServer, shouldRunCompanionServer) {
+        if (shouldRunCompanionServer) {
             companionServer.start()
         } else {
             companionServer.stop()
@@ -103,6 +155,21 @@ fun AccountSettingsScreen(
     val qrBitmap = remember(serverState.url) {
         if (serverState.url.isNotBlank()) CompanionAuthServer.generateQrBitmap(serverState.url, 380) else null
     }
+    val updaterUrl = remember(serverState.url) {
+        if (serverState.url.isNotBlank()) "${serverState.url}/#update" else ""
+    }
+    val updaterQrBitmap = remember(updaterUrl) {
+        if (updaterUrl.isNotBlank()) CompanionAuthServer.generateQrBitmap(updaterUrl, 380) else null
+    }
+
+    val tvFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = AniColors.AccentCoral,
+        unfocusedBorderColor = AniColors.BorderSubtle,
+        focusedContainerColor = AniColors.BgObsidian,
+        unfocusedContainerColor = AniColors.BgObsidian,
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+    )
 
     LazyColumn(
         modifier = Modifier
@@ -280,15 +347,6 @@ fun AccountSettingsScreen(
                                 TvChip("Bearer токен", selected = useTokenMode, onClick = { useTokenMode = true })
                             }
 
-                            val fieldColors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AniColors.AccentCoral,
-                                unfocusedBorderColor = AniColors.BorderSubtle,
-                                focusedContainerColor = AniColors.BgObsidian,
-                                unfocusedContainerColor = AniColors.BgObsidian,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                            )
-
                             if (!useTokenMode) {
                                 OutlinedTextField(
                                     value = manualLogin,
@@ -296,7 +354,7 @@ fun AccountSettingsScreen(
                                     label = { Text("Логин или Email") },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
-                                    colors = fieldColors,
+                                    colors = tvFieldColors,
                                 )
                                 OutlinedTextField(
                                     value = manualPassword,
@@ -305,7 +363,7 @@ fun AccountSettingsScreen(
                                     singleLine = true,
                                     visualTransformation = PasswordVisualTransformation(),
                                     modifier = Modifier.fillMaxWidth(),
-                                    colors = fieldColors,
+                                    colors = tvFieldColors,
                                 )
                             } else {
                                 OutlinedTextField(
@@ -314,7 +372,7 @@ fun AccountSettingsScreen(
                                     label = { Text("Bearer токен пользователя") },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
-                                    colors = fieldColors,
+                                    colors = tvFieldColors,
                                 )
                             }
 
@@ -324,7 +382,7 @@ fun AccountSettingsScreen(
                                 label = { Text("X-Application токен (опционально)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
-                                colors = fieldColors,
+                                colors = tvFieldColors,
                             )
 
                             TvActionButton(
@@ -555,6 +613,454 @@ fun AccountSettingsScreen(
                                 selected = currentSubBg == preset,
                                 onClick = { scope.launch { repository.settingsStore.setSubtitleBgOpacity(preset.opacityPercent) } },
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Local Viewer Profiles Section (#15)
+        item(key = "profiles_settings") {
+            val activeProfile = settings.activeProfile
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Rounded.Group, null, tint = AniColors.AccentCoral)
+                        Text("Профили зрителей", style = MaterialTheme.typography.headlineSmall)
+                    }
+                    Text(
+                        text = "Активен: ${activeProfile.name}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AniColors.AccentCyan,
+                    )
+                }
+
+                Text(
+                    text = "Для каждого профиля хранится своя история просмотров, отметки серий и личная библиотека.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    settings.profiles.forEach { profile ->
+                        TvChip(
+                            text = profile.name,
+                            selected = profile.id == activeProfile.id,
+                            onClick = {
+                                scope.launch {
+                                    repository.settingsStore.setActiveProfileId(profile.id)
+                                    profileStatus = "Активный профиль: ${profile.name}"
+                                }
+                            },
+                        )
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TvActionButton(
+                        text = "+ Детский",
+                        icon = Icons.Rounded.PersonAdd,
+                        onClick = {
+                            scope.launch {
+                                val created = repository.settingsStore.addProfile("Детский")
+                                profileStatus = "Создан и активирован профиль «${created.name}»"
+                            }
+                        },
+                    )
+                    TvActionButton(
+                        text = "+ Второй зритель",
+                        icon = Icons.Rounded.PersonAdd,
+                        onClick = {
+                            scope.launch {
+                                val created = repository.settingsStore.addProfile("Второй зритель")
+                                profileStatus = "Создан и активирован профиль «${created.name}»"
+                            }
+                        },
+                    )
+                    if (activeProfile.id != AppSettings.DEFAULT_PROFILE_ID) {
+                        TvActionButton(
+                            text = "Удалить текущий",
+                            icon = Icons.Rounded.DeleteOutline,
+                            onClick = {
+                                scope.launch {
+                                    val removedName = activeProfile.name
+                                    repository.deleteLocalProfile(activeProfile.id)
+                                    profileStatus = "Профиль «$removedName» удалён"
+                                }
+                            },
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    OutlinedTextField(
+                        value = newProfileName,
+                        onValueChange = { newProfileName = it },
+                        label = { Text("Своё имя профиля") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                        colors = tvFieldColors,
+                    )
+                    TvActionButton(
+                        text = "+ Создать",
+                        primary = true,
+                        onClick = {
+                            val trimmed = newProfileName.trim()
+                            if (trimmed.isNotBlank()) {
+                                scope.launch {
+                                    val created = repository.settingsStore.addProfile(trimmed)
+                                    newProfileName = ""
+                                    profileStatus = "Создан и активирован профиль «${created.name}»"
+                                }
+                            }
+                        },
+                    )
+                }
+
+                profileStatus?.let { status ->
+                    Text(status, color = AniColors.AccentEmerald, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // 5. Wi-Fi APK Updater & GitHub Release Check Section (#13)
+        item(key = "updates_settings") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Rounded.SystemUpdate, null, tint = AniColors.AccentCoral)
+                        Text("Обновление приложения", style = MaterialTheme.typography.headlineSmall)
+                    }
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AniColors.TextSecondary,
+                    )
+                }
+
+                Text(
+                    text = "Отправляйте новый APK прямо с телефона или Mac в локальной Wi-Fi сети без флешек и ADB, либо проверяйте релизы на GitHub.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TvActionButton(
+                        text = if (showWifiUpdaterQr) "Скрыть QR загрузки APK" else "Загрузить APK по Wi-Fi (QR)",
+                        icon = Icons.Rounded.QrCode2,
+                        primary = !showWifiUpdaterQr,
+                        selected = showWifiUpdaterQr,
+                        onClick = { showWifiUpdaterQr = !showWifiUpdaterQr },
+                    )
+                    TvActionButton(
+                        text = if (isCheckingUpdate) "Проверка GitHub..." else "Проверить релиз на GitHub",
+                        icon = Icons.Rounded.CloudDownload,
+                        onClick = {
+                            if (!isCheckingUpdate) {
+                                scope.launch {
+                                    isCheckingUpdate = true
+                                    updateError = null
+                                    updateStatus = null
+                                    updateInfo = null
+                                    GitHubUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+                                        .onSuccess { info ->
+                                            updateInfo = info
+                                            updateStatus = if (info.hasUpdate) {
+                                                "Доступно обновление ${info.latestTag} (текущая v${BuildConfig.VERSION_NAME})"
+                                            } else {
+                                                "Установлена актуальная версия v${BuildConfig.VERSION_NAME} (последний релиз ${info.latestTag})"
+                                            }
+                                        }
+                                        .onFailure { err ->
+                                            updateError = err.message ?: "Не удалось проверить релизы на GitHub"
+                                        }
+                                    isCheckingUpdate = false
+                                }
+                            }
+                        },
+                    )
+                }
+
+                if (showWifiUpdaterQr) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(AniColors.BgCard)
+                            .border(1.dp, AniColors.AccentCoral.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                            .padding(20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (updaterQrBitmap != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White)
+                                    .padding(10.dp),
+                            ) {
+                                Image(
+                                    bitmap = updaterQrBitmap.asImageBitmap(),
+                                    contentDescription = "QR код загрузки APK по Wi-Fi",
+                                    modifier = Modifier.size(168.dp),
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("Загрузка APK с телефона или компьютера", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Отсканируйте QR-код или откройте адрес ниже в браузере в той же Wi-Fi сети и выберите .apk файл — установщик на ТВ откроется автоматически.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            if (updaterUrl.isNotBlank()) {
+                                Text(
+                                    text = updaterUrl,
+                                    color = AniColors.AccentCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                )
+                            } else {
+                                Text(
+                                    text = serverState.error ?: "Запуск локального Wi-Fi сервера...",
+                                    color = AniColors.TextSecondary,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                            if (serverState.statusMessage.isNotBlank()) {
+                                Text(
+                                    text = serverState.statusMessage,
+                                    color = AniColors.AccentGold,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            serverState.error?.let { err ->
+                                Text(
+                                    text = err,
+                                    color = AniColors.AccentCoral,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                updateInfo?.takeIf { it.hasUpdate }?.let { info ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(AniColors.BgCard)
+                            .border(1.dp, AniColors.AccentEmerald.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Новый релиз: ${info.latestTag} (${info.latestVersion})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AniColors.AccentEmerald,
+                        )
+                        Text(
+                            text = info.releaseUrl,
+                            color = AniColors.AccentCyan,
+                            fontSize = 12.sp,
+                        )
+                        if (info.notes.isNotBlank()) {
+                            Text(
+                                text = info.notes.take(280),
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                updateStatus?.let { status ->
+                    Text(status, color = AniColors.AccentEmerald, fontWeight = FontWeight.SemiBold)
+                }
+                updateError?.let { err ->
+                    Text(err, color = AniColors.AccentGold, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // 6. Network, DNS-over-HTTPS & Diagnostics Section (#14)
+        item(key = "network_diagnostics") {
+            val currentDoh = DohProvider.fromId(settings.dohProviderId)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Rounded.Dns, null, tint = AniColors.AccentCoral)
+                    Text("Сеть, DNS-over-HTTPS и диагностика", style = MaterialTheme.typography.headlineSmall)
+                }
+
+                Text(
+                    text = "Если провайдер ограничивает или замедляет DNS-запросы, переключитесь на шифрованный DNS-over-HTTPS — настройка применяется мгновенно.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("DNS-over-HTTPS (DoH)", style = MaterialTheme.typography.titleMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DohProvider.entries.forEach { provider ->
+                            TvChip(
+                                text = provider.labelRu,
+                                selected = currentDoh == provider,
+                                onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            NetworkHelper.configureDoh(provider)
+                                        }
+                                        repository.settingsStore.setDohProviderId(provider.id)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+
+                TvActionButton(
+                    text = if (isRunningDiagnostics) "Проверка серверов..." else "Проверить доступность серверов",
+                    icon = Icons.Rounded.NetworkCheck,
+                    primary = diagnosticsResults.isEmpty(),
+                    onClick = {
+                        if (!isRunningDiagnostics) {
+                            scope.launch {
+                                isRunningDiagnostics = true
+                                diagnosticsResults = NetworkDiagnostics.runDiagnostics()
+                                isRunningDiagnostics = false
+                            }
+                        }
+                    },
+                )
+
+                if (diagnosticsResults.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        diagnosticsResults.forEach { diag ->
+                            val statusColor = if (diag.reachable) AniColors.AccentEmerald else AniColors.AccentCoral
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(AniColors.BgCard)
+                                    .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .focusable()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(statusColor),
+                                    )
+                                    Column {
+                                        Text(diag.name, style = MaterialTheme.typography.titleMedium)
+                                        Text(
+                                            text = if (diag.reachable) {
+                                                diag.host
+                                            } else {
+                                                "${diag.host} • ${diag.error ?: "недоступен"}"
+                                            },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (diag.reachable) AniColors.TextSecondary else AniColors.AccentCoral,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(12.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(statusColor.copy(alpha = 0.16f))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = diag.httpCode?.let { "HTTP $it" } ?: "Ошибка",
+                                            color = statusColor,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Text(
+                                        text = "${diag.latencyMs} мс",
+                                        color = AniColors.TextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

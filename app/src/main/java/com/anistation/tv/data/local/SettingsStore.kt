@@ -19,6 +19,11 @@ import kotlinx.coroutines.flow.map
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "anistation_settings")
 
+data class LocalProfile(
+    val id: String,
+    val name: String,
+)
+
 data class AppSettings(
     val enabledProviders: Set<String> = setOf("yummy", "anilibria", "shikimori"),
     val preferredQuality: Int = 1080,
@@ -28,12 +33,21 @@ data class AppSettings(
     val skipFillers: Boolean = false,
     val subtitleSizeSp: Int = SubtitleSizePreset.MEDIUM.sp,
     val subtitleBgOpacity: Int = SubtitleBgPreset.SEMI.opacityPercent,
+    val dohProviderId: String = "off",
+    val activeProfileId: String = DEFAULT_PROFILE_ID,
+    val profilesSerialized: String = DEFAULT_PROFILES_SERIALIZED,
     val yummyAppToken: String = "",
     val yummyUserToken: String = "",
     val yummyUserId: Long = 0L,
     val yummyNickname: String = "",
     val yummyAvatarUrl: String = "",
 ) {
+    val profiles: List<LocalProfile>
+        get() = parseProfiles(profilesSerialized)
+
+    val activeProfile: LocalProfile
+        get() = profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
+
     val yummyAccount: YummyAccount
         get() = YummyAccount(
             userId = yummyUserId,
@@ -42,6 +56,39 @@ data class AppSettings(
             hasUserToken = yummyUserToken.isNotBlank(),
             hasAppToken = yummyAppToken.isNotBlank(),
         )
+
+    companion object {
+        const val DEFAULT_PROFILE_ID = "default"
+        const val DEFAULT_PROFILES_SERIALIZED = "default:Основной|guest:Гость"
+
+        fun parseProfiles(serialized: String): List<LocalProfile> {
+            val parsed = serialized
+                .split("|")
+                .mapNotNull { token ->
+                    val sep = token.indexOf(':')
+                    if (sep <= 0) return@mapNotNull null
+                    val id = token.substring(0, sep).trim()
+                    val name = token.substring(sep + 1).trim()
+                    if (id.isEmpty() || name.isEmpty()) null else LocalProfile(id, name)
+                }
+                .distinctBy { it.id }
+
+            return if (parsed.any { it.id == DEFAULT_PROFILE_ID }) {
+                parsed
+            } else {
+                listOf(LocalProfile(DEFAULT_PROFILE_ID, "Основной")) + parsed
+            }
+        }
+
+        fun serializeProfiles(profiles: List<LocalProfile>): String {
+            val normalized = if (profiles.any { it.id == DEFAULT_PROFILE_ID }) {
+                profiles
+            } else {
+                listOf(LocalProfile(DEFAULT_PROFILE_ID, "Основной")) + profiles
+            }
+            return normalized.distinctBy { it.id }.joinToString("|") { "${it.id}:${it.name}" }
+        }
+    }
 }
 
 class SettingsStore(private val context: Context) {
@@ -54,6 +101,9 @@ class SettingsStore(private val context: Context) {
         val SKIP_FILLERS = booleanPreferencesKey("skip_fillers")
         val SUBTITLE_SIZE_SP = intPreferencesKey("subtitle_size_sp")
         val SUBTITLE_BG_OPACITY = intPreferencesKey("subtitle_bg_opacity")
+        val DOH_PROVIDER_ID = stringPreferencesKey("doh_provider_id")
+        val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
+        val PROFILES_SERIALIZED = stringPreferencesKey("profiles_serialized")
         val YUMMY_APP_TOKEN = stringPreferencesKey("yummy_app_token")
         val YUMMY_USER_TOKEN = stringPreferencesKey("yummy_user_token")
         val YUMMY_USER_ID = longPreferencesKey("yummy_user_id")
@@ -71,6 +121,11 @@ class SettingsStore(private val context: Context) {
             skipFillers = prefs[Keys.SKIP_FILLERS] ?: false,
             subtitleSizeSp = prefs[Keys.SUBTITLE_SIZE_SP] ?: SubtitleSizePreset.MEDIUM.sp,
             subtitleBgOpacity = prefs[Keys.SUBTITLE_BG_OPACITY] ?: SubtitleBgPreset.SEMI.opacityPercent,
+            dohProviderId = prefs[Keys.DOH_PROVIDER_ID]?.takeIf { it.isNotBlank() } ?: "off",
+            activeProfileId = prefs[Keys.ACTIVE_PROFILE_ID]?.takeIf { it.isNotBlank() }
+                ?: AppSettings.DEFAULT_PROFILE_ID,
+            profilesSerialized = prefs[Keys.PROFILES_SERIALIZED]?.takeIf { it.isNotBlank() }
+                ?: AppSettings.DEFAULT_PROFILES_SERIALIZED,
             yummyAppToken = prefs[Keys.YUMMY_APP_TOKEN].orEmpty(),
             yummyUserToken = prefs[Keys.YUMMY_USER_TOKEN].orEmpty(),
             yummyUserId = prefs[Keys.YUMMY_USER_ID] ?: 0L,
@@ -119,6 +174,62 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setSubtitleBgOpacity(opacity: Int) {
         context.dataStore.edit { it[Keys.SUBTITLE_BG_OPACITY] = opacity }
+    }
+
+    suspend fun setDohProviderId(id: String) {
+        context.dataStore.edit { it[Keys.DOH_PROVIDER_ID] = id.trim().ifEmpty { "off" } }
+    }
+
+    suspend fun setActiveProfileId(id: String) {
+        context.dataStore.edit { prefs ->
+            val currentProfiles = AppSettings.parseProfiles(
+                prefs[Keys.PROFILES_SERIALIZED]?.takeIf { it.isNotBlank() }
+                    ?: AppSettings.DEFAULT_PROFILES_SERIALIZED,
+            )
+            val resolvedId = if (currentProfiles.any { it.id == id }) {
+                id
+            } else {
+                AppSettings.DEFAULT_PROFILE_ID
+            }
+            prefs[Keys.ACTIVE_PROFILE_ID] = resolvedId
+        }
+    }
+
+    suspend fun addProfile(name: String): LocalProfile {
+        val cleanName = name
+            .replace("|", " ")
+            .replace(":", " ")
+            .trim()
+            .ifEmpty { "Профиль" }
+        val newProfile = LocalProfile(
+            id = "p_${System.currentTimeMillis()}",
+            name = cleanName,
+        )
+        context.dataStore.edit { prefs ->
+            val current = AppSettings.parseProfiles(
+                prefs[Keys.PROFILES_SERIALIZED]?.takeIf { it.isNotBlank() }
+                    ?: AppSettings.DEFAULT_PROFILES_SERIALIZED,
+            )
+            prefs[Keys.PROFILES_SERIALIZED] = AppSettings.serializeProfiles(current + newProfile)
+            prefs[Keys.ACTIVE_PROFILE_ID] = newProfile.id
+        }
+        return newProfile
+    }
+
+    suspend fun deleteProfile(id: String) {
+        if (id == AppSettings.DEFAULT_PROFILE_ID) return
+        context.dataStore.edit { prefs ->
+            val current = AppSettings.parseProfiles(
+                prefs[Keys.PROFILES_SERIALIZED]?.takeIf { it.isNotBlank() }
+                    ?: AppSettings.DEFAULT_PROFILES_SERIALIZED,
+            )
+            val remaining = current.filterNot { it.id == id }
+            prefs[Keys.PROFILES_SERIALIZED] = AppSettings.serializeProfiles(remaining)
+            val activeId = prefs[Keys.ACTIVE_PROFILE_ID] ?: AppSettings.DEFAULT_PROFILE_ID
+            if (activeId == id) {
+                prefs[Keys.ACTIVE_PROFILE_ID] = AppSettings.DEFAULT_PROFILE_ID
+            }
+        }
     }
 
     suspend fun saveYummyAppToken(token: String) {

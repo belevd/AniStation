@@ -29,6 +29,7 @@ data class AnimeWatchStateEntity(
     val updatedAtMs: Long,
     val knownEpisodesCount: Int = 0,
     val newEpisodesCount: Int = 0,
+    val profileId: String = "default",
 ) {
     val progressFraction: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
@@ -49,6 +50,7 @@ data class EpisodeProgressEntity(
     val durationMs: Long,
     val isWatched: Boolean,
     val updatedAtMs: Long,
+    val profileId: String = "default",
 ) {
     val progressFraction: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
@@ -72,4 +74,5 @@ data class LibraryAnimeEntity(
     val listType: String, // WatchListType.name
     val isFavorite: Boolean,
     val updatedAtMs: Long,
+    val profileId: String = "default",
 )

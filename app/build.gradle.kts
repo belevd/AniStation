@@ -16,8 +16,8 @@ android {
         applicationId = "com.anistation.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.2.0"
+        versionCode = 6
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -115,7 +115,11 @@ dependencies {
 
     // Networking & Serialization
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+
+    // Android TV Home Screen Channels (Watch Next)
+    implementation("androidx.tvprovider:tvprovider:1.0.0")
 
     // Image loading (Coil 3)
     implementation("io.coil-kt.coil3:coil-compose:3.0.4")
