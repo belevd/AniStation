@@ -9,7 +9,10 @@ import com.anistation.tv.domain.model.CatalogSort
 import com.anistation.tv.domain.model.CatalogStatus
 import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.GenreOption
+import com.anistation.tv.domain.model.RelatedAnimeItem
 import com.anistation.tv.domain.model.RemoteWatchEntry
+import com.anistation.tv.domain.model.ScheduleEntry
 import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.model.YummyAccount
@@ -32,6 +35,7 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.Calendar
 
 /**
  * Full YummyAnime (yummyani.me / api.yani.tv) provider with catalog, search, multi-dub episodes,
@@ -53,6 +57,9 @@ class YummyAnimeProvider(
     override val description: String = "Огромный каталог (включая весь One Piece), десятки озвучек и синхронизация аккаунта yummyani.me"
     override val accentColorHex: Long = 0xFFFF4D6D
     override val supportsAccountSync: Boolean = true
+
+    @Volatile
+    private var cachedGenres: List<GenreOption>? = null
 
     private suspend fun buildHeaders(
         overrideAppToken: String? = null,
@@ -147,6 +154,9 @@ class YummyAnimeProvider(
             filter.genre?.takeIf { it.isNotBlank() }?.let {
                 add("genres=${URLEncoder.encode(it, "UTF-8")}")
             }
+            filter.type.yummyParam?.let { add("types=$it") }
+            filter.yearFrom?.let { add("from_year=$it") }
+            filter.yearTo?.let { add("to_year=$it") }
         }
         val elem = getResponseElement("/anime?${params.joinToString("&")}")
         return parseAnimeList(elem)
@@ -162,8 +172,13 @@ class YummyAnimeProvider(
         return parseAnimeList(elem)
     }
 
-    override suspend fun getAnimeDetails(animeId: String): AnimeDetails {
-        val detailObj = getResponseElement("/anime/$animeId?need_videos=true").jsonObject
+    override suspend fun getAnimeDetails(animeId: String): AnimeDetails = coroutineScope {
+        val detailDeferred = async { getResponseElement("/anime/$animeId?need_videos=true").jsonObject }
+        val recommendationsDeferred = async {
+            runCatching { getRecommendations(animeId) }.getOrElse { emptyList() }
+        }
+
+        val detailObj = detailDeferred.await()
         val baseItem = parseAnimeObject(detailObj)
 
         val otherTitles = (detailObj["other_titles"] as? JsonArray)
@@ -186,8 +201,35 @@ class YummyAnimeProvider(
             }.getOrNull()
         }
 
+        val relatedAnime = (detailObj["viewing_order"] as? JsonArray)
+            ?.mapNotNull { elem ->
+                val relObj = elem as? JsonObject ?: return@mapNotNull null
+                val relId = relObj["anime_id"]?.asLongOrNull()?.toString()
+                    ?: relObj["id"]?.asLongOrNull()?.toString()
+                    ?: return@mapNotNull null
+                if (relId == baseItem.id || relId == animeId) return@mapNotNull null
+                val relTitle = relObj["title"]?.asStringOrNull()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val relLabel = (relObj["data"] as? JsonObject)?.get("text")?.asStringOrNull().orEmpty()
+                val relPoster = extractPosterUrl(relObj["poster"])
+                val relYear = relObj["year"]?.asIntOrNull()?.takeIf { it > 1900 }
+                val relStatus = (relObj["anime_status"] as? JsonObject)?.get("title")?.asStringOrNull()
+                RelatedAnimeItem(
+                    providerId = ID,
+                    id = relId,
+                    title = relTitle,
+                    relationLabel = relLabel,
+                    posterUrl = relPoster,
+                    year = relYear,
+                    status = relStatus,
+                )
+            }
+            ?.distinctBy { it.id }
+            ?: emptyList()
+
         val groups = parseVideoGroups(videosArray)
-        return AnimeDetails(
+        val recommendations = recommendationsDeferred.await()
+
+        AnimeDetails(
             item = baseItem,
             otherTitles = otherTitles,
             studios = studios,
@@ -195,7 +237,105 @@ class YummyAnimeProvider(
             episodeGroups = groups,
             userListStatus = listStatus,
             isFavorite = isFav,
+            relatedAnime = relatedAnime,
+            recommendations = recommendations,
         )
+    }
+
+    override suspend fun getRecommendations(animeId: String): List<AnimeItem> {
+        val elem = getResponseElement("/anime/$animeId/recommendations?limit=12")
+        return parseAnimeList(elem).take(12)
+    }
+
+    override suspend fun getSchedule(): List<ScheduleEntry> {
+        val elem = getResponseElement("/anime/schedule")
+        val arr = elem as? JsonArray ?: return emptyList()
+        val nowSec = System.currentTimeMillis() / 1000L
+        val minSec = nowSec - 24L * 3600L
+        val maxSec = nowSec + 7L * 24L * 3600L
+        val cal = Calendar.getInstance()
+
+        return arr.mapNotNull { entry ->
+            val rawObj = entry as? JsonObject ?: return@mapNotNull null
+            val animeObj = (rawObj["anime"] as? JsonObject) ?: rawObj
+            val episodesObj = (animeObj["episodes"] as? JsonObject) ?: (rawObj["episodes"] as? JsonObject)
+            val nextDate = episodesObj?.get("next_date")?.asLongOrNull()?.takeIf { it > 0L } ?: return@mapNotNull null
+            if (nextDate < minSec || nextDate > maxSec) return@mapNotNull null
+
+            val item = runCatching { parseAnimeObject(animeObj) }.getOrNull() ?: return@mapNotNull null
+            val aired = episodesObj["aired"]?.asIntOrNull() ?: item.episodesAired
+            cal.timeInMillis = nextDate * 1000L
+            val isoDay = when (cal.get(Calendar.DAY_OF_WEEK)) {
+                Calendar.MONDAY -> 1
+                Calendar.TUESDAY -> 2
+                Calendar.WEDNESDAY -> 3
+                Calendar.THURSDAY -> 4
+                Calendar.FRIDAY -> 5
+                Calendar.SATURDAY -> 6
+                Calendar.SUNDAY -> 7
+                else -> 1
+            }
+            ScheduleEntry(
+                dayOfWeek = isoDay,
+                item = item,
+                nextEpisodeNumber = (aired ?: 0) + 1,
+                nextReleaseEpochSec = nextDate,
+            )
+        }.sortedBy { it.nextReleaseEpochSec ?: Long.MAX_VALUE }
+    }
+
+    override suspend fun getGenres(): List<GenreOption> {
+        cachedGenres?.let { return it }
+        val elem = getResponseElement("/anime/genres")
+        val arr = when (elem) {
+            is JsonArray -> elem
+            is JsonObject -> elem["genres"] as? JsonArray
+            else -> null
+        } ?: return emptyList()
+
+        val parsed = arr.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val value = obj["value"]?.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val title = obj["title"]?.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            GenreOption(id = value, name = title)
+        }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
+
+        if (parsed.isNotEmpty()) {
+            cachedGenres = parsed
+        }
+        return parsed
+    }
+
+    override suspend fun getLatestEpisodeCount(animeId: String): Int? {
+        val obj = getResponseElement("/anime/$animeId").jsonObject
+        val episodesObj = obj["episodes"] as? JsonObject
+        val aired = episodesObj?.get("aired")?.asIntOrNull()?.takeIf { it > 0 }
+        val total = episodesObj?.get("count")?.asIntOrNull()?.takeIf { it > 0 }
+        return aired ?: total
+    }
+
+    override suspend fun findByExternalIds(
+        shikimoriId: Int?,
+        anilibriaAlias: String?,
+        title: String,
+    ): AnimeItem? {
+        val trimmedTitle = title.trim()
+        if (trimmedTitle.isBlank()) return null
+        val results = runCatching { search(trimmedTitle, page = 0) }.getOrElse { emptyList() }
+        if (results.isEmpty()) return null
+
+        if (shikimoriId != null && shikimoriId > 0) {
+            results.firstOrNull { it.shikimoriId == shikimoriId }?.let { return it }
+        }
+        if (!anilibriaAlias.isNullOrBlank()) {
+            results.firstOrNull { it.anilibriaAlias.equals(anilibriaAlias.trim(), ignoreCase = true) }?.let { return it }
+        }
+
+        val normTarget = normalizeTitle(trimmedTitle)
+        return results.firstOrNull {
+            normalizeTitle(it.title) == normTarget ||
+                (it.originalTitle != null && normalizeTitle(it.originalTitle) == normTarget)
+        }
     }
 
     override suspend fun resolveStream(episode: EpisodeSource): StreamResolution {
@@ -465,6 +605,10 @@ class YummyAnimeProvider(
                 }
             }?.let { NetworkHelper.normalizeUrl(it) }
 
+        val remoteIdsObj = obj["remote_ids"] as? JsonObject
+        val shikimoriId = remoteIdsObj?.get("shikimori_id")?.asIntOrNull()?.takeIf { it > 0 }
+        val anilibriaAlias = remoteIdsObj?.get("anilibria_alias")?.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() }
+
         return AnimeItem(
             providerId = ID,
             id = animeId,
@@ -479,6 +623,8 @@ class YummyAnimeProvider(
             type = type,
             genres = genres,
             description = obj["description"]?.asStringOrNull().orEmpty(),
+            shikimoriId = shikimoriId,
+            anilibriaAlias = anilibriaAlias,
         )
     }
 
@@ -603,3 +749,9 @@ internal fun JsonElement?.asBooleanOrNull(): Boolean? {
     if (this == null || this is JsonNull) return null
     return runCatching { this.jsonPrimitive.booleanOrNull }.getOrNull()
 }
+
+internal fun normalizeTitle(raw: String): String =
+    raw.lowercase()
+        .replace('ё', 'е')
+        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+        .trim()

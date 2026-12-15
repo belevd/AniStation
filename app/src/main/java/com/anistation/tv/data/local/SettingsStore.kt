@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.map
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "anistation_settings")
 
 data class AppSettings(
-    val enabledProviders: Set<String> = setOf("yummy", "anilibria"),
+    val enabledProviders: Set<String> = setOf("yummy", "anilibria", "shikimori"),
     val preferredQuality: Int = 1080,
     val autoSkipOpening: Boolean = false,
     val autoPlayNextEpisode: Boolean = true,
@@ -63,7 +63,7 @@ class SettingsStore(private val context: Context) {
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
         AppSettings(
-            enabledProviders = prefs[Keys.ENABLED_PROVIDERS] ?: setOf("yummy", "anilibria"),
+            enabledProviders = prefs[Keys.ENABLED_PROVIDERS] ?: setOf("yummy", "anilibria", "shikimori"),
             preferredQuality = prefs[Keys.PREFERRED_QUALITY] ?: 1080,
             autoSkipOpening = prefs[Keys.AUTO_SKIP_OPENING] ?: false,
             autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
@@ -83,7 +83,7 @@ class SettingsStore(private val context: Context) {
 
     suspend fun toggleProvider(providerId: String, enabled: Boolean) {
         context.dataStore.edit { prefs ->
-            val current = (prefs[Keys.ENABLED_PROVIDERS] ?: setOf("yummy", "anilibria")).toMutableSet()
+            val current = (prefs[Keys.ENABLED_PROVIDERS] ?: setOf("yummy", "anilibria", "shikimori")).toMutableSet()
             if (enabled) {
                 current.add(providerId)
             } else if (current.size > 1) {

@@ -11,6 +11,12 @@ interface WatchHistoryDao {
     @Query("SELECT * FROM anime_watch_state ORDER BY updatedAtMs DESC LIMIT :limit")
     fun observeContinueWatching(limit: Int = 30): Flow<List<AnimeWatchStateEntity>>
 
+    @Query("SELECT * FROM anime_watch_state ORDER BY updatedAtMs DESC LIMIT :limit")
+    suspend fun getContinueWatchingSnapshot(limit: Int = 15): List<AnimeWatchStateEntity>
+
+    @Query("UPDATE anime_watch_state SET knownEpisodesCount = :knownCount, newEpisodesCount = :newCount WHERE compositeKey = :compositeKey")
+    suspend fun updateEpisodeCounts(compositeKey: String, knownCount: Int, newCount: Int)
+
     @Query("SELECT * FROM anime_watch_state WHERE compositeKey = :compositeKey LIMIT 1")
     suspend fun getAnimeWatchState(compositeKey: String): AnimeWatchStateEntity?
 

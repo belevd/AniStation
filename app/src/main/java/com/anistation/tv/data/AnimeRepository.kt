@@ -12,6 +12,8 @@ import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.CatalogFilter
 import com.anistation.tv.domain.model.CatalogSection
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.GenreOption
+import com.anistation.tv.domain.model.ScheduleEntry
 import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.model.YummyAccount
@@ -20,8 +22,13 @@ import com.anistation.tv.domain.provider.ProviderRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 class AnimeRepository(
     val registry: ProviderRegistry,
@@ -29,6 +36,9 @@ class AnimeRepository(
     val settingsStore: SettingsStore,
 ) {
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var lastEpisodeCheckMs: Long = 0L
 
     val settingsFlow: Flow<AppSettings> = settingsStore.settingsFlow
     val continueWatchingFlow: Flow<List<AnimeWatchStateEntity>> = db.watchHistoryDao().observeContinueWatching(30)
@@ -71,16 +81,116 @@ class AnimeRepository(
         return registry.searchAcrossProviders(query, enabled)
     }
 
+    suspend fun loadSchedule(): Map<Int, List<ScheduleEntry>> {
+        val enabled = settingsStore.current().enabledProviders
+        return registry.loadMergedSchedule(enabled)
+    }
+
+    suspend fun getGenres(providerId: String): List<GenreOption> {
+        return registry.get(providerId)?.getGenres() ?: emptyList()
+    }
+
+    suspend fun findAlternativeSources(item: AnimeItem): List<Pair<AnimeProvider, AnimeItem>> {
+        val enabled = settingsStore.current().enabledProviders
+        return registry.findInOtherProviders(item, enabled)
+    }
+
     suspend fun getAnimeDetails(providerId: String, animeId: String): AnimeDetails {
         val provider = registry.get(providerId)
             ?: throw IllegalArgumentException("Unknown provider: $providerId")
         val details = provider.getAnimeDetails(animeId)
         val localEntry = db.libraryDao().getEntry(details.item.compositeKey)
+
+        val maxEpisodes = maxOf(
+            details.episodeGroups.maxOfOrNull { it.episodes.size } ?: 0,
+            details.item.episodesAired ?: 0,
+        )
+        if (maxEpisodes > 0) {
+            syncScope.launch {
+                runCatching {
+                    val existing = db.watchHistoryDao().getAnimeWatchState(details.item.compositeKey)
+                    if (existing != null) {
+                        val safeLastEp = safeEpisodeInt(existing.lastEpisodeSort)
+                        val safeExistingKnown = existing.knownEpisodesCount.takeIf { it in 0..89_999 } ?: 0
+                        val updatedKnown = maxOf(safeExistingKnown, safeLastEp, maxEpisodes)
+                        // Opening anime details acknowledges any "+N new" badge cleanly
+                        if (updatedKnown != existing.knownEpisodesCount || existing.newEpisodesCount != 0) {
+                            db.watchHistoryDao().updateEpisodeCounts(
+                                compositeKey = existing.compositeKey,
+                                knownCount = updatedKnown,
+                                newCount = 0,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         return details.copy(
             userListStatus = details.userListStatus
                 ?: localEntry?.listType?.let { runCatching { WatchListType.valueOf(it) }.getOrNull() },
             isFavorite = details.isFavorite || (localEntry?.isFavorite == true),
         )
+    }
+
+    suspend fun checkForNewEpisodes(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastEpisodeCheckMs < EPISODE_CHECK_COOLDOWN_MS) return
+
+        val entries = db.watchHistoryDao().getContinueWatchingSnapshot(10)
+        if (entries.isEmpty()) return
+        lastEpisodeCheckMs = now
+
+        val semaphore = Semaphore(3)
+        coroutineScope {
+            entries.map { entry ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        val provider = registry.get(entry.providerId) ?: return@withPermit
+                        val latestAired = runCatching {
+                            provider.getLatestEpisodeCount(entry.animeId)
+                                ?: provider.getAnimeDetails(entry.animeId).let { d ->
+                                    maxOf(
+                                        d.episodeGroups.maxOfOrNull { it.episodes.size } ?: 0,
+                                        d.item.episodesAired ?: 0,
+                                    )
+                                }
+                        }.getOrNull() ?: return@withPermit
+                        if (latestAired <= 0) return@withPermit
+
+                        val safeKnown = entry.knownEpisodesCount.takeIf { it in 0..89_999 } ?: 0
+                        val safeLastEp = safeEpisodeInt(entry.lastEpisodeSort)
+                        val baseline = maxOf(safeKnown, safeLastEp)
+                        when {
+                            baseline == 0 -> {
+                                db.watchHistoryDao().updateEpisodeCounts(
+                                    compositeKey = entry.compositeKey,
+                                    knownCount = latestAired,
+                                    newCount = 0,
+                                )
+                            }
+                            latestAired > baseline -> {
+                                val newCount = (latestAired - baseline).coerceAtLeast(0)
+                                if (entry.knownEpisodesCount != baseline || entry.newEpisodesCount != newCount) {
+                                    db.watchHistoryDao().updateEpisodeCounts(
+                                        compositeKey = entry.compositeKey,
+                                        knownCount = baseline,
+                                        newCount = newCount,
+                                    )
+                                }
+                            }
+                            entry.newEpisodesCount != 0 -> {
+                                db.watchHistoryDao().updateEpisodeCounts(
+                                    compositeKey = entry.compositeKey,
+                                    knownCount = baseline,
+                                    newCount = 0,
+                                )
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
     }
 
     suspend fun resolveStream(providerId: String, episode: EpisodeSource): StreamResolution {
@@ -95,10 +205,17 @@ class AnimeRepository(
         positionMs: Long,
         durationMs: Long,
         pushCloud: Boolean = true,
+        totalEpisodesHint: Int = anime.episodesAired ?: 0,
     ) {
         val now = System.currentTimeMillis()
         val safeDuration = durationMs.takeIf { it > 0L } ?: ((episode.durationSec ?: 0) * 1000L)
         val isCompleted = safeDuration > 0L && positionMs >= (safeDuration * 0.88).toLong()
+        val existing = db.watchHistoryDao().getAnimeWatchState(anime.compositeKey)
+        val knownEpisodesCount = maxOf(
+            existing?.knownEpisodesCount?.takeIf { it in 0..89_999 } ?: 0,
+            safeEpisodeInt(episode.numberSort),
+            totalEpisodesHint,
+        )
 
         db.watchHistoryDao().upsertAnimeWatchState(
             AnimeWatchStateEntity(
@@ -117,6 +234,8 @@ class AnimeRepository(
                 durationMs = safeDuration,
                 isCompleted = isCompleted,
                 updatedAtMs = now,
+                knownEpisodesCount = knownEpisodesCount,
+                newEpisodesCount = 0,
             ),
         )
 
@@ -156,6 +275,7 @@ class AnimeRepository(
         positionMs: Long,
         durationMs: Long,
         pushCloud: Boolean = true,
+        totalEpisodesHint: Int = anime.episodesAired ?: 0,
     ) {
         syncScope.launch {
             saveWatchProgress(
@@ -164,9 +284,13 @@ class AnimeRepository(
                 positionMs = positionMs,
                 durationMs = durationMs,
                 pushCloud = pushCloud,
+                totalEpisodesHint = totalEpisodesHint,
             )
         }
     }
+
+    private fun safeEpisodeInt(sort: Double): Int =
+        if (sort > 0.0 && sort < 90_000.0) sort.toInt() else 0
 
     suspend fun removeFromContinueWatching(compositeKey: String) {
         db.watchHistoryDao().deleteAnimeWatchState(compositeKey)
@@ -293,6 +417,12 @@ class AnimeRepository(
                             durationMs = durMs,
                             isCompleted = completed,
                             updatedAtMs = entry.updatedAtMs,
+                            knownEpisodesCount = maxOf(existing?.knownEpisodesCount ?: 0, entry.episodeSort.toInt()),
+                            newEpisodesCount = if (entry.episodeSort.toInt() > (existing?.knownEpisodesCount ?: 0)) {
+                                0
+                            } else {
+                                existing?.newEpisodesCount ?: 0
+                            },
                         ),
                     )
                     db.watchHistoryDao().upsertEpisodeProgress(
@@ -342,5 +472,9 @@ class AnimeRepository(
         }
 
         "Синхронизировано: $syncedWatches в истории, $syncedLists в списках"
+    }
+
+    companion object {
+        private const val EPISODE_CHECK_COOLDOWN_MS = 15L * 60L * 1000L
     }
 }

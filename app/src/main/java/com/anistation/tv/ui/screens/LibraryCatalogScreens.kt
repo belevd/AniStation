@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -41,6 +40,8 @@ import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.CatalogFilter
 import com.anistation.tv.domain.model.CatalogSort
 import com.anistation.tv.domain.model.CatalogStatus
+import com.anistation.tv.domain.model.CatalogType
+import com.anistation.tv.domain.model.GenreOption
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.ContinueWatchingCard
@@ -196,6 +197,15 @@ fun LibraryScreen(
     }
 }
 
+private enum class YearPreset(val label: String, val range: Pair<Int?, Int?>) {
+    ALL("Все годы", null to null),
+    Y2026("2026", 2026 to 2026),
+    Y2025("2025", 2025 to 2025),
+    Y2024("2024", 2024 to 2024),
+    Y2020_2023("2020–2023", 2020 to 2023),
+    BEFORE_2020("До 2020", null to 2019),
+}
+
 @Composable
 fun CatalogScreen(
     repository: AnimeRepository,
@@ -210,29 +220,81 @@ fun CatalogScreen(
     var selectedProviderId by remember(providers) { mutableStateOf(providers.firstOrNull()?.id ?: "yummy") }
     var sort by remember { mutableStateOf(CatalogSort.POPULAR) }
     var status by remember { mutableStateOf(CatalogStatus.ALL) }
+    var selectedType by remember { mutableStateOf(CatalogType.ALL) }
+    var selectedYearPreset by remember { mutableStateOf(YearPreset.ALL) }
+    var genres by remember { mutableStateOf<List<GenreOption>>(emptyList()) }
+    var selectedGenre by remember { mutableStateOf<String?>(null) }
     var page by remember { mutableIntStateOf(0) }
     var items by remember { mutableStateOf<List<AnimeItem>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var reloadTick by remember { mutableIntStateOf(0) }
+    var loadMoreJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
-    fun fetchPage(nextPage: Int, reset: Boolean) {
-        scope.launch {
+    fun buildFilter(): CatalogFilter {
+        val yearRange = selectedYearPreset.range
+        return CatalogFilter(
+            sort = sort,
+            status = status,
+            genre = selectedGenre,
+            type = selectedType,
+            yearFrom = yearRange.first,
+            yearTo = yearRange.second,
+        )
+    }
+
+    fun loadNextPage() {
+        val nextPage = page + 1
+        val providerSnapshot = selectedProviderId
+        val filterSnapshot = buildFilter()
+        loadMoreJob?.cancel()
+        loadMoreJob = scope.launch {
             isLoading = true
             errorMsg = null
             runCatching {
-                repository.loadCatalog(selectedProviderId, nextPage, CatalogFilter(sort = sort, status = status))
+                repository.loadCatalog(providerSnapshot, nextPage, filterSnapshot)
             }.onSuccess { loaded ->
-                items = if (reset) loaded else (items + loaded).distinctBy { it.compositeKey }
-                page = nextPage
+                if (selectedProviderId == providerSnapshot) {
+                    items = (items + loaded).distinctBy { it.compositeKey }
+                    page = nextPage
+                }
             }.onFailure { err ->
-                errorMsg = err.message ?: "Ошибка загрузки каталога"
+                if (err !is kotlinx.coroutines.CancellationException) {
+                    errorMsg = err.message ?: "Ошибка загрузки каталога"
+                }
             }
             isLoading = false
         }
     }
 
-    LaunchedEffect(selectedProviderId, sort, status) {
-        fetchPage(0, reset = true)
+    LaunchedEffect(selectedProviderId) {
+        selectedGenre = null
+        genres = emptyList()
+        genres = runCatching { repository.getGenres(selectedProviderId) }.getOrDefault(emptyList())
+    }
+
+    LaunchedEffect(
+        selectedProviderId,
+        sort,
+        status,
+        selectedType,
+        selectedYearPreset,
+        selectedGenre,
+        reloadTick,
+    ) {
+        loadMoreJob?.cancel()
+        isLoading = true
+        errorMsg = null
+        runCatching {
+            repository.loadCatalog(selectedProviderId, 0, buildFilter())
+        }.onSuccess { loaded ->
+            items = loaded.distinctBy { it.compositeKey }
+            page = 0
+        }.onFailure { err ->
+            items = emptyList()
+            errorMsg = err.message ?: "Ошибка загрузки каталога"
+        }
+        isLoading = false
     }
 
     LazyColumn(
@@ -243,7 +305,7 @@ fun CatalogScreen(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         item(key = "cat_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Каталоги и фильтры", style = MaterialTheme.typography.headlineMedium)
 
                 // Provider selector
@@ -253,7 +315,14 @@ fun CatalogScreen(
                             text = provider.displayName,
                             selected = provider.id == selectedProviderId,
                             accentColor = Color(provider.accentColorHex),
-                            onClick = { selectedProviderId = provider.id },
+                            onClick = {
+                                if (selectedProviderId != provider.id) {
+                                    loadMoreJob?.cancel()
+                                    selectedProviderId = provider.id
+                                    selectedGenre = null
+                                    genres = emptyList()
+                                }
+                            },
                         )
                     }
                 }
@@ -277,6 +346,72 @@ fun CatalogScreen(
                         )
                     }
                 }
+
+                // Type filters
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Тип:", style = MaterialTheme.typography.bodyMedium, color = AniColors.TextSecondary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(CatalogType.entries, key = { it.name }) { type ->
+                            TvChip(
+                                text = type.labelRu,
+                                selected = selectedType == type,
+                                accentColor = AniColors.AccentGold,
+                                onClick = { selectedType = type },
+                            )
+                        }
+                    }
+                }
+
+                // Year presets
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Год:", style = MaterialTheme.typography.bodyMedium, color = AniColors.TextSecondary)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(YearPreset.entries, key = { it.name }) { preset ->
+                            TvChip(
+                                text = preset.label,
+                                selected = selectedYearPreset == preset,
+                                accentColor = AniColors.AccentEmerald,
+                                onClick = { selectedYearPreset = preset },
+                            )
+                        }
+                    }
+                }
+
+                // Dynamic genres
+                if (genres.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Жанр:", style = MaterialTheme.typography.bodyMedium, color = AniColors.TextSecondary)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item(key = "genre_all") {
+                                TvChip(
+                                    text = "Все жанры",
+                                    selected = selectedGenre == null,
+                                    accentColor = Color(0xFF8B5CF6),
+                                    onClick = { selectedGenre = null },
+                                )
+                            }
+                            items(genres.distinctBy { it.id }, key = { it.id }) { genre ->
+                                TvChip(
+                                    text = genre.name,
+                                    selected = selectedGenre == genre.id,
+                                    accentColor = Color(0xFF8B5CF6),
+                                    onClick = {
+                                        selectedGenre = if (selectedGenre == genre.id) null else genre.id
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -291,7 +426,34 @@ fun CatalogScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
                     Text(errorMsg.orEmpty(), color = AniColors.AccentCoral)
                     Spacer(Modifier.height(12.dp))
-                    TvActionButton("Повторить", icon = Icons.Rounded.Refresh, primary = true, onClick = { fetchPage(0, true) })
+                    TvActionButton(
+                        text = "Повторить",
+                        icon = Icons.Rounded.Refresh,
+                        primary = true,
+                        onClick = { reloadTick++ },
+                    )
+                }
+            }
+        } else if (items.isEmpty()) {
+            item(key = "cat_empty") {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "По выбранным фильтрам ничего не найдено.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = AniColors.TextSecondary,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    TvActionButton(
+                        text = "Сбросить фильтры",
+                        primary = true,
+                        onClick = {
+                            sort = CatalogSort.POPULAR
+                            status = CatalogStatus.ALL
+                            selectedType = CatalogType.ALL
+                            selectedYearPreset = YearPreset.ALL
+                            selectedGenre = null
+                        },
+                    )
                 }
             }
         } else {
@@ -319,7 +481,7 @@ fun CatalogScreen(
                             TvActionButton(
                                 text = "Загрузить ещё",
                                 primary = true,
-                                onClick = { fetchPage(page + 1, reset = false) },
+                                onClick = { loadNextPage() },
                             )
                         }
                     }

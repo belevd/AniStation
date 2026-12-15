@@ -15,9 +15,33 @@ data class AnimeItem(
     val type: String? = null,
     val genres: List<String> = emptyList(),
     val description: String = "",
+    val shikimoriId: Int? = null,
+    val anilibriaAlias: String? = null,
 ) {
     val compositeKey: String get() = "$providerId:$id"
 }
+
+data class RelatedAnimeItem(
+    val providerId: String,
+    val id: String,
+    val title: String,
+    val relationLabel: String = "",
+    val posterUrl: String = "",
+    val year: Int? = null,
+    val status: String? = null,
+)
+
+data class ScheduleEntry(
+    val dayOfWeek: Int, // 1 = Monday .. 7 = Sunday
+    val item: AnimeItem,
+    val nextEpisodeNumber: Int? = null,
+    val nextReleaseEpochSec: Long? = null,
+)
+
+data class GenreOption(
+    val id: String,
+    val name: String,
+)
 
 data class AnimeDetails(
     val item: AnimeItem,
@@ -27,6 +51,8 @@ data class AnimeDetails(
     val episodeGroups: List<EpisodeGroup> = emptyList(),
     val userListStatus: WatchListType? = null,
     val isFavorite: Boolean = false,
+    val relatedAnime: List<RelatedAnimeItem> = emptyList(),
+    val recommendations: List<AnimeItem> = emptyList(),
 )
 
 data class EpisodeGroup(
@@ -95,7 +121,23 @@ data class CatalogFilter(
     val sort: CatalogSort = CatalogSort.POPULAR,
     val status: CatalogStatus = CatalogStatus.ALL,
     val genre: String? = null,
+    val type: CatalogType = CatalogType.ALL,
+    val yearFrom: Int? = null,
+    val yearTo: Int? = null,
 )
+
+enum class CatalogType(
+    val labelRu: String,
+    val yummyParam: String?,
+    val libriaParam: String?,
+    val shikiParam: String?,
+) {
+    ALL("Все типы", null, null, null),
+    TV("ТВ-сериал", "tv", "TV", "tv"),
+    MOVIE("Фильм", "movie", "MOVIE", "movie"),
+    OVA("OVA", "ova", "OVA", "ova"),
+    SPECIAL("Спешл", "special", "SPECIAL", "special"),
+}
 
 enum class CatalogSort(val labelRu: String) {
     POPULAR("Популярные"),
