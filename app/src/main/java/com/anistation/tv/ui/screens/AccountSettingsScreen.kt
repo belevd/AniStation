@@ -1,0 +1,486 @@
+package com.anistation.tv.ui.screens
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import com.anistation.tv.BuildConfig
+import com.anistation.tv.auth.CompanionAuthServer
+import com.anistation.tv.data.AnimeRepository
+import com.anistation.tv.data.local.AppSettings
+import com.anistation.tv.ui.components.TvActionButton
+import com.anistation.tv.ui.components.TvChip
+import com.anistation.tv.ui.theme.AniColors
+import kotlinx.coroutines.launch
+
+@Composable
+fun AccountSettingsScreen(
+    repository: AnimeRepository,
+) {
+    val scope = rememberCoroutineScope()
+    val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
+    val account = settings.yummyAccount
+
+    var manualLogin by remember { mutableStateOf("") }
+    var manualPassword by remember { mutableStateOf("") }
+    var manualBearer by remember { mutableStateOf("") }
+    var manualAppToken by remember(settings.yummyAppToken) { mutableStateOf(settings.yummyAppToken) }
+    var useTokenMode by remember { mutableStateOf(false) }
+    var authStatus by remember { mutableStateOf<String?>(null) }
+    var authError by remember { mutableStateOf<String?>(null) }
+    var isBusy by remember { mutableStateOf(false) }
+
+    val companionServer = remember {
+        CompanionAuthServer(
+            onCredentialsLogin = { l, p, appTok -> repository.loginYummy(l, p, appTok) },
+            onTokenLogin = { bearer, appTok -> repository.loginYummyWithToken(bearer, appTok) },
+            onAuthSuccess = { acc ->
+                authStatus = "Аккаунт ${acc.nickname} подключён и синхронизирован!"
+                authError = null
+            },
+        )
+    }
+    val serverState by companionServer.state.collectAsState()
+
+    // Start local Wi-Fi QR companion server automatically when user is not logged in
+    DisposableEffect(account.isLoggedIn) {
+        if (!account.isLoggedIn) {
+            companionServer.start()
+        } else {
+            companionServer.stop()
+        }
+        onDispose { companionServer.stop() }
+    }
+
+    val qrBitmap = remember(serverState.url) {
+        if (serverState.url.isNotBlank()) CompanionAuthServer.generateQrBitmap(serverState.url, 380) else null
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AniColors.BgObsidian),
+        contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
+    ) {
+        item(key = "title") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Аккаунт и настройки", style = MaterialTheme.typography.headlineMedium)
+                Text(
+                    text = "AniStation v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AniColors.TextMuted,
+                )
+            }
+        }
+
+        // 1. YummyAnime Account Section
+        item(key = "yummy_account") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Rounded.Person, null, tint = AniColors.AccentCoral)
+                    Text("Аккаунт YummyAnime (yummyani.me)", style = MaterialTheme.typography.headlineSmall)
+                }
+
+                if (account.isLoggedIn) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            if (account.avatarUrl.isNotBlank()) {
+                                AsyncImage(
+                                    model = account.avatarUrl,
+                                    contentDescription = account.nickname,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .border(2.dp, AniColors.AccentCoral, CircleShape),
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .background(AniColors.AccentCoralSoft),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Rounded.Person, null, tint = AniColors.AccentCoral, modifier = Modifier.size(34.dp))
+                                }
+                            }
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(account.nickname, style = MaterialTheme.typography.headlineSmall)
+                                    Icon(Icons.Rounded.CheckCircle, null, tint = AniColors.AccentEmerald, modifier = Modifier.size(20.dp))
+                                }
+                                Text("ID: ${account.userId} • Облачная синхронизация серий и списков активна", style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            TvActionButton(
+                                text = if (isBusy) "Синхронизация..." else "Синхронизировать",
+                                icon = Icons.Rounded.Sync,
+                                primary = true,
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        authError = null
+                                        repository.syncYummyCloudData()
+                                            .onSuccess { authStatus = it }
+                                            .onFailure { authError = it.message }
+                                        isBusy = false
+                                    }
+                                },
+                            )
+                            TvActionButton(
+                                text = "Выйти",
+                                icon = Icons.AutoMirrored.Rounded.Logout,
+                                onClick = {
+                                    scope.launch {
+                                        repository.logoutYummy()
+                                        authStatus = "Вы вышли из аккаунта"
+                                    }
+                                },
+                            )
+                        }
+                    }
+                } else {
+                    // Dual-mode TV login: QR Code Companion (left) + Remote Fallback (right)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        // Left: QR Companion Card
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(AniColors.BgCard)
+                                .border(1.dp, AniColors.AccentCoral.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.QrCode2, null, tint = AniColors.AccentCoral)
+                                Text("Быстрый вход с телефона", style = MaterialTheme.typography.titleMedium)
+                            }
+                            Text(
+                                text = "Наведите камеру телефона на QR-код (в той же Wi-Fi сети) и введите логин или токен с телефона.",
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            if (qrBitmap != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White)
+                                        .padding(10.dp),
+                                ) {
+                                    Image(
+                                        bitmap = qrBitmap.asImageBitmap(),
+                                        contentDescription = "QR код входа",
+                                        modifier = Modifier.size(185.dp),
+                                    )
+                                }
+                                Text(
+                                    text = serverState.url,
+                                    color = AniColors.AccentCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                )
+                            } else {
+                                Text(
+                                    text = serverState.error ?: "Запуск локального сервера входа...",
+                                    color = AniColors.TextSecondary,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                            if (serverState.statusMessage.isNotBlank()) {
+                                Text(serverState.statusMessage, fontSize = 12.sp, color = AniColors.AccentGold)
+                            }
+                        }
+
+                        // Right: Direct Remote Input Fallback
+                        Column(
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(AniColors.BgCard)
+                                .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("Вход с пульта ТВ", style = MaterialTheme.typography.titleMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TvChip("Логин и пароль", selected = !useTokenMode, onClick = { useTokenMode = false })
+                                TvChip("Bearer токен", selected = useTokenMode, onClick = { useTokenMode = true })
+                            }
+
+                            val fieldColors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AniColors.AccentCoral,
+                                unfocusedBorderColor = AniColors.BorderSubtle,
+                                focusedContainerColor = AniColors.BgObsidian,
+                                unfocusedContainerColor = AniColors.BgObsidian,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                            )
+
+                            if (!useTokenMode) {
+                                OutlinedTextField(
+                                    value = manualLogin,
+                                    onValueChange = { manualLogin = it },
+                                    label = { Text("Логин или Email") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = fieldColors,
+                                )
+                                OutlinedTextField(
+                                    value = manualPassword,
+                                    onValueChange = { manualPassword = it },
+                                    label = { Text("Пароль") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = fieldColors,
+                                )
+                            } else {
+                                OutlinedTextField(
+                                    value = manualBearer,
+                                    onValueChange = { manualBearer = it },
+                                    label = { Text("Bearer токен пользователя") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = fieldColors,
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = manualAppToken,
+                                onValueChange = { manualAppToken = it },
+                                label = { Text("X-Application токен (опционально)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = fieldColors,
+                            )
+
+                            TvActionButton(
+                                text = if (isBusy) "Подключение..." else "Войти в YummyAnime",
+                                icon = Icons.AutoMirrored.Rounded.Login,
+                                primary = true,
+                                onClick = {
+                                    if (!isBusy) {
+                                        scope.launch {
+                                            isBusy = true
+                                            authError = null
+                                            authStatus = null
+                                            val res = if (useTokenMode) {
+                                                repository.loginYummyWithToken(manualBearer, manualAppToken.ifBlank { null })
+                                            } else {
+                                                repository.loginYummy(manualLogin, manualPassword, manualAppToken.ifBlank { null })
+                                            }
+                                            res.onSuccess { acc ->
+                                                authStatus = "Добро пожаловать, ${acc.nickname}!"
+                                            }.onFailure { err ->
+                                                authError = err.message ?: "Ошибка входа"
+                                            }
+                                            isBusy = false
+                                        }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+
+                authStatus?.let { Text(it, color = AniColors.AccentEmerald, fontWeight = FontWeight.SemiBold) }
+                authError?.let { Text(it, color = AniColors.AccentCoral, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+
+        // 2. Multi-Source Catalog Providers Section
+        item(key = "providers_settings") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text("Источники каталогов (модульная система)", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    "Включайте нужные каталоги — они объединяются в Главной, Поиске и Истории просмотров.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+
+                repository.registry.allProviders.forEach { provider ->
+                    val enabled = provider.id in settings.enabledProviders
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(AniColors.BgCard)
+                            .border(1.dp, if (enabled) Color(provider.accentColorHex).copy(alpha = 0.6f) else AniColors.BorderSubtle, RoundedCornerShape(14.dp))
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(provider.accentColorHex)),
+                                )
+                                Text(provider.displayName, style = MaterialTheme.typography.titleMedium)
+                                if (provider.supportsAccountSync) {
+                                    Text("• Синхронизация аккаунта", fontSize = 12.sp, color = AniColors.AccentGold)
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(provider.description, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        Spacer(Modifier.width(16.dp))
+                        TvActionButton(
+                            text = if (enabled) "Включён" else "Выключен",
+                            selected = enabled,
+                            primary = enabled,
+                            onClick = {
+                                scope.launch {
+                                    repository.settingsStore.toggleProvider(provider.id, !enabled)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Player Preferences Section
+        item(key = "player_settings") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text("Настройки видеоплеера", style = MaterialTheme.typography.headlineSmall)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Качество видео по умолчанию", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(0 to "Авто", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p").forEach { (q, label) ->
+                            TvChip(
+                                text = label,
+                                selected = settings.preferredQuality == q,
+                                onClick = { scope.launch { repository.settingsStore.setPreferredQuality(q) } },
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text("Автопропуск опенингов", style = MaterialTheme.typography.titleMedium)
+                        Text("Если отключено — в плеере появляется кнопка «Пропустить опенинг»", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    TvActionButton(
+                        text = if (settings.autoSkipOpening) "Включён" else "По кнопке",
+                        selected = settings.autoSkipOpening,
+                        onClick = { scope.launch { repository.settingsStore.setAutoSkipOpening(!settings.autoSkipOpening) } },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text("Автопереход на следующую серию", style = MaterialTheme.typography.titleMedium)
+                        Text("5-секундный таймер в конце серии", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    TvActionButton(
+                        text = if (settings.autoPlayNextEpisode) "Включён" else "Выключен",
+                        selected = settings.autoPlayNextEpisode,
+                        onClick = { scope.launch { repository.settingsStore.setAutoPlayNext(!settings.autoPlayNextEpisode) } },
+                    )
+                }
+            }
+        }
+    }
+}

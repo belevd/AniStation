@@ -1,0 +1,324 @@
+package com.anistation.tv.data
+
+import com.anistation.tv.data.local.AnimeWatchStateEntity
+import com.anistation.tv.data.local.AppDatabase
+import com.anistation.tv.data.local.AppSettings
+import com.anistation.tv.data.local.EpisodeProgressEntity
+import com.anistation.tv.data.local.LibraryAnimeEntity
+import com.anistation.tv.data.local.SettingsStore
+import com.anistation.tv.data.remote.YummyAnimeProvider
+import com.anistation.tv.domain.model.AnimeDetails
+import com.anistation.tv.domain.model.AnimeItem
+import com.anistation.tv.domain.model.CatalogFilter
+import com.anistation.tv.domain.model.CatalogSection
+import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.StreamResolution
+import com.anistation.tv.domain.model.WatchListType
+import com.anistation.tv.domain.model.YummyAccount
+import com.anistation.tv.domain.provider.AnimeProvider
+import com.anistation.tv.domain.provider.ProviderRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+
+class AnimeRepository(
+    val registry: ProviderRegistry,
+    private val db: AppDatabase,
+    val settingsStore: SettingsStore,
+) {
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val settingsFlow: Flow<AppSettings> = settingsStore.settingsFlow
+    val continueWatchingFlow: Flow<List<AnimeWatchStateEntity>> = db.watchHistoryDao().observeContinueWatching(30)
+    val allLibraryFlow: Flow<List<LibraryAnimeEntity>> = db.libraryDao().observeAll()
+    val favoritesFlow: Flow<List<LibraryAnimeEntity>> = db.libraryDao().observeFavorites()
+
+    fun observeLibraryByList(listType: WatchListType): Flow<List<LibraryAnimeEntity>> =
+        if (listType == WatchListType.FAVORITE) favoritesFlow
+        else db.libraryDao().observeByList(listType.name)
+
+    fun observeAnimeWatchState(providerId: String, animeId: String): Flow<AnimeWatchStateEntity?> =
+        db.watchHistoryDao().observeAnimeWatchState("$providerId:$animeId")
+
+    fun observeEpisodeProgress(providerId: String, animeId: String): Flow<List<EpisodeProgressEntity>> =
+        db.watchHistoryDao().observeEpisodeProgress("$providerId:$animeId")
+
+    fun observeLibraryEntry(providerId: String, animeId: String): Flow<LibraryAnimeEntity?> =
+        db.libraryDao().observeEntry("$providerId:$animeId")
+
+    suspend fun getEpisodeProgress(providerId: String, animeId: String, episodeNumber: String): EpisodeProgressEntity? =
+        db.watchHistoryDao().getEpisodeProgress("$providerId:$animeId", episodeNumber)
+
+    suspend fun loadHomeSections(providerFilterId: String? = null): List<CatalogSection> {
+        val enabled = settingsStore.current().enabledProviders
+        return if (providerFilterId != null) {
+            val provider = registry.get(providerFilterId) ?: return emptyList()
+            runCatching { provider.getHomeSections() }.getOrElse { emptyList() }
+        } else {
+            registry.loadMergedHomeSections(enabled)
+        }
+    }
+
+    suspend fun loadCatalog(providerId: String, page: Int, filter: CatalogFilter): List<AnimeItem> {
+        val provider = registry.get(providerId) ?: return emptyList()
+        return provider.getCatalog(page, filter)
+    }
+
+    suspend fun searchAll(query: String): Map<AnimeProvider, List<AnimeItem>> {
+        val enabled = settingsStore.current().enabledProviders
+        return registry.searchAcrossProviders(query, enabled)
+    }
+
+    suspend fun getAnimeDetails(providerId: String, animeId: String): AnimeDetails {
+        val provider = registry.get(providerId)
+            ?: throw IllegalArgumentException("Unknown provider: $providerId")
+        val details = provider.getAnimeDetails(animeId)
+        val localEntry = db.libraryDao().getEntry(details.item.compositeKey)
+        return details.copy(
+            userListStatus = details.userListStatus
+                ?: localEntry?.listType?.let { runCatching { WatchListType.valueOf(it) }.getOrNull() },
+            isFavorite = details.isFavorite || (localEntry?.isFavorite == true),
+        )
+    }
+
+    suspend fun resolveStream(providerId: String, episode: EpisodeSource): StreamResolution {
+        val provider = registry.get(providerId)
+            ?: return StreamResolution.Error("Источник $providerId не найден")
+        return provider.resolveStream(episode)
+    }
+
+    suspend fun saveWatchProgress(
+        anime: AnimeItem,
+        episode: EpisodeSource,
+        positionMs: Long,
+        durationMs: Long,
+        pushCloud: Boolean = true,
+    ) {
+        val now = System.currentTimeMillis()
+        val safeDuration = durationMs.takeIf { it > 0L } ?: ((episode.durationSec ?: 0) * 1000L)
+        val isCompleted = safeDuration > 0L && positionMs >= (safeDuration * 0.88).toLong()
+
+        db.watchHistoryDao().upsertAnimeWatchState(
+            AnimeWatchStateEntity(
+                compositeKey = anime.compositeKey,
+                providerId = anime.providerId,
+                animeId = anime.id,
+                title = anime.title,
+                posterUrl = anime.posterUrl,
+                lastEpisodeId = episode.id,
+                lastEpisodeNumber = episode.numberLabel,
+                lastEpisodeSort = episode.numberSort,
+                lastTranslationName = episode.translationName,
+                lastPlayerName = episode.playerName,
+                lastRemoteVideoId = episode.remoteVideoId,
+                positionMs = positionMs,
+                durationMs = safeDuration,
+                isCompleted = isCompleted,
+                updatedAtMs = now,
+            ),
+        )
+
+        db.watchHistoryDao().upsertEpisodeProgress(
+            EpisodeProgressEntity(
+                compositeKey = anime.compositeKey,
+                episodeNumber = episode.numberLabel,
+                episodeSort = episode.numberSort,
+                positionMs = positionMs,
+                durationMs = safeDuration,
+                isWatched = isCompleted,
+                updatedAtMs = now,
+            ),
+        )
+
+        if (pushCloud && anime.providerId == YummyAnimeProvider.ID && episode.remoteVideoId != null) {
+            val syncProvider = registry.getAccountSyncProvider(YummyAnimeProvider.ID)
+            if (syncProvider != null) {
+                syncScope.launch {
+                    syncProvider.pushEpisodeProgress(
+                        remoteVideoId = episode.remoteVideoId,
+                        positionSec = (positionMs / 1000L).toInt(),
+                        durationSec = (safeDuration / 1000L).toInt(),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun removeFromContinueWatching(compositeKey: String) {
+        db.watchHistoryDao().deleteAnimeWatchState(compositeKey)
+    }
+
+    suspend fun setAnimeListStatus(anime: AnimeItem, listType: WatchListType?) {
+        val existing = db.libraryDao().getEntry(anime.compositeKey)
+        if (listType == null && existing?.isFavorite != true) {
+            db.libraryDao().delete(anime.compositeKey)
+        } else {
+            db.libraryDao().upsert(
+                LibraryAnimeEntity(
+                    compositeKey = anime.compositeKey,
+                    providerId = anime.providerId,
+                    animeId = anime.id,
+                    title = anime.title,
+                    posterUrl = anime.posterUrl,
+                    year = anime.year,
+                    rating = anime.rating,
+                    listType = (listType ?: WatchListType.FAVORITE).name,
+                    isFavorite = existing?.isFavorite == true || listType == WatchListType.FAVORITE,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+
+        if (anime.providerId == YummyAnimeProvider.ID) {
+            registry.getAccountSyncProvider(YummyAnimeProvider.ID)?.let { sync ->
+                syncScope.launch {
+                    if (listType == WatchListType.FAVORITE) {
+                        sync.setFavorite(anime.id, true)
+                    } else {
+                        sync.setAnimeListStatus(anime.id, listType)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun toggleFavorite(anime: AnimeItem): Boolean {
+        val existing = db.libraryDao().getEntry(anime.compositeKey)
+        val newFav = !(existing?.isFavorite == true)
+        db.libraryDao().upsert(
+            LibraryAnimeEntity(
+                compositeKey = anime.compositeKey,
+                providerId = anime.providerId,
+                animeId = anime.id,
+                title = anime.title,
+                posterUrl = anime.posterUrl,
+                year = anime.year,
+                rating = anime.rating,
+                listType = existing?.listType ?: WatchListType.WATCHING.name,
+                isFavorite = newFav,
+                updatedAtMs = System.currentTimeMillis(),
+            ),
+        )
+        if (anime.providerId == YummyAnimeProvider.ID) {
+            registry.getAccountSyncProvider(YummyAnimeProvider.ID)?.let { sync ->
+                syncScope.launch { sync.setFavorite(anime.id, newFav) }
+            }
+        }
+        return newFav
+    }
+
+    // --- YummyAnime Account & Cloud Sync ---
+
+    suspend fun loginYummy(login: String, password: String, appToken: String?): Result<YummyAccount> {
+        val provider = registry.getAccountSyncProvider(YummyAnimeProvider.ID)
+            ?: return Result.failure(IllegalStateException("YummyAnime provider unavailable"))
+        val res = provider.login(login, password, appToken)
+        if (res.isSuccess) {
+            syncScope.launch { syncYummyCloudData() }
+        }
+        return res
+    }
+
+    suspend fun loginYummyWithToken(bearerToken: String, appToken: String?): Result<YummyAccount> {
+        val provider = registry.getAccountSyncProvider(YummyAnimeProvider.ID)
+            ?: return Result.failure(IllegalStateException("YummyAnime provider unavailable"))
+        val res = provider.loginWithBearerToken(bearerToken, appToken)
+        if (res.isSuccess) {
+            syncScope.launch { syncYummyCloudData() }
+        }
+        return res
+    }
+
+    suspend fun logoutYummy() {
+        settingsStore.clearYummySession()
+    }
+
+    suspend fun syncYummyCloudData(): Result<String> = runCatching {
+        val provider = registry.getAccountSyncProvider(YummyAnimeProvider.ID)
+            ?: error("YummyAnime provider unavailable")
+        val account = provider.fetchProfile().getOrThrow()
+        if (!account.isLoggedIn) {
+            return@runCatching "Аккаунт не подключён"
+        }
+
+        var syncedWatches = 0
+        var syncedLists = 0
+
+        provider.fetchWatchHistory(40).onSuccess { entries ->
+            for (entry in entries) {
+                val key = "${entry.providerId}:${entry.animeId}"
+                val existing = db.watchHistoryDao().getAnimeWatchState(key)
+                if (existing == null || entry.updatedAtMs >= existing.updatedAtMs) {
+                    val posMs = entry.positionSec * 1000L
+                    val durMs = entry.durationSec * 1000L
+                    val completed = durMs > 0L && posMs >= (durMs * 0.88).toLong()
+                    db.watchHistoryDao().upsertAnimeWatchState(
+                        AnimeWatchStateEntity(
+                            compositeKey = key,
+                            providerId = entry.providerId,
+                            animeId = entry.animeId,
+                            title = entry.animeTitle,
+                            posterUrl = entry.posterUrl,
+                            lastEpisodeId = entry.remoteVideoId?.toString() ?: entry.episodeNumber,
+                            lastEpisodeNumber = entry.episodeNumber,
+                            lastEpisodeSort = entry.episodeSort,
+                            lastTranslationName = entry.translationName,
+                            lastPlayerName = entry.playerName,
+                            lastRemoteVideoId = entry.remoteVideoId,
+                            positionMs = posMs,
+                            durationMs = durMs,
+                            isCompleted = completed,
+                            updatedAtMs = entry.updatedAtMs,
+                        ),
+                    )
+                    db.watchHistoryDao().upsertEpisodeProgress(
+                        EpisodeProgressEntity(
+                            compositeKey = key,
+                            episodeNumber = entry.episodeNumber,
+                            episodeSort = entry.episodeSort,
+                            positionMs = posMs,
+                            durationMs = durMs,
+                            isWatched = completed,
+                            updatedAtMs = entry.updatedAtMs,
+                        ),
+                    )
+                    syncedWatches++
+                }
+            }
+        }
+
+        val listTypes = listOf(
+            WatchListType.WATCHING,
+            WatchListType.PLANNED,
+            WatchListType.COMPLETED,
+            WatchListType.ON_HOLD,
+            WatchListType.FAVORITE,
+        )
+        for (listType in listTypes) {
+            provider.fetchUserList(account.userId, listType).onSuccess { items ->
+                val entities = items.map { item ->
+                    LibraryAnimeEntity(
+                        compositeKey = item.compositeKey,
+                        providerId = item.providerId,
+                        animeId = item.id,
+                        title = item.title,
+                        posterUrl = item.posterUrl,
+                        year = item.year,
+                        rating = item.rating,
+                        listType = listType.name,
+                        isFavorite = listType == WatchListType.FAVORITE,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                }
+                if (entities.isNotEmpty()) {
+                    db.libraryDao().upsertAll(entities)
+                    syncedLists += entities.size
+                }
+            }
+        }
+
+        "Синхронизировано: $syncedWatches в истории, $syncedLists в списках"
+    }
+}

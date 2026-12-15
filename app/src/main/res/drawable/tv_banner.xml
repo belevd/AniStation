@@ -1,0 +1,55 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <!-- Deep cinema dark gradient background -->
+    <path android:pathData="M0,0 L320,0 L320,180 L0,180 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="0"
+                android:startY="0"
+                android:endX="320"
+                android:endY="180"
+                android:type="linear">
+                <item android:color="#171C2E" android:offset="0.0" />
+                <item android:color="#0B0D14" android:offset="0.6" />
+                <item android:color="#261224" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle glow orb -->
+    <path
+        android:fillAlpha="0.22"
+        android:fillColor="#FF4D6D"
+        android:pathData="M240,90 m-70,0 a70,70 0 1,0 140,0 a70,70 0 1,0 -140,0" />
+
+    <!-- Stylized Play + Torii / Anime Crest emblem -->
+    <path
+        android:fillColor="#FF4D6D"
+        android:pathData="M62,56 L112,56 C122,56 130,64 130,74 L130,106 C130,116 122,124 112,124 L62,124 C52,124 44,116 44,106 L44,74 C44,64 52,56 62,56 Z" />
+
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M78,73 L106,90 L78,107 Z" />
+
+    <!-- Minimal geometric wordmark bars representing AniStation -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M150,74 L158,74 L170,106 L162,106 L159,98 L149,98 L146,106 L138,106 Z M151,92 L157,92 L154,82 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M175,74 L182,74 L196,95 L196,74 L203,74 L203,106 L196,106 L182,85 L182,106 L175,106 Z" />
+    <path
+        android:fillColor="#FF4D6D"
+        android:pathData="M210,74 L218,74 L218,106 L210,106 Z" />
+    <path
+        android:fillColor="#E2E8F0"
+        android:pathData="M226,74 L274,74 L274,80 L254,80 L254,106 L246,106 L246,80 L226,80 Z" />
+    <path
+        android:fillColor="#FF4D6D"
+        android:pathData="M150,114 L274,114 L274,118 L150,118 Z" />
+</vector>

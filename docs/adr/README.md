@@ -1,0 +1,12 @@
+# Architecture Decision Records (ADR)
+
+Здесь фиксируются все ключевые архитектурные и продуктовые решения проекта **AniStation TV**.
+Новые решения добавляются последовательно (`0006-...md`) со статусами `Proposed`, `Accepted`, `Superseded`.
+
+| № | Решение | Статус | Дата |
+|---|---------|--------|------|
+| [0001](./0001-multi-provider-architecture.md) | Модульная архитектура мульти-каталогов (`AnimeProvider`) | Accepted | 2026-12-13 |
+| [0002](./0002-hybrid-streaming-media3-kodik-webview.md) | Гибридный движок воспроизведения: Media3 + Kodik + WebView Sniffer | Accepted | 2026-12-13 |
+| [0003](./0003-offline-first-room-and-cloud-sync.md) | Offline-first хранение прогресса (Room) + синхронизация YummyAnime | Accepted | 2026-12-13 |
+| [0004](./0004-tv-ux-and-qr-companion-auth.md) | TV-интерфейс (Compose TV), диапазоны серий и QR-вход по Wi-Fi | Accepted | 2026-12-13 |
+| [0005](./0005-release-versioning-and-signing.md) | Политика версионирования APK и постоянная релизная подпись | Accepted | 2026-12-15 |

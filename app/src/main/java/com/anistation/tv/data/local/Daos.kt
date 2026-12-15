@@ -1,0 +1,61 @@
+package com.anistation.tv.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface WatchHistoryDao {
+    @Query("SELECT * FROM anime_watch_state ORDER BY updatedAtMs DESC LIMIT :limit")
+    fun observeContinueWatching(limit: Int = 30): Flow<List<AnimeWatchStateEntity>>
+
+    @Query("SELECT * FROM anime_watch_state WHERE compositeKey = :compositeKey LIMIT 1")
+    suspend fun getAnimeWatchState(compositeKey: String): AnimeWatchStateEntity?
+
+    @Query("SELECT * FROM anime_watch_state WHERE compositeKey = :compositeKey LIMIT 1")
+    fun observeAnimeWatchState(compositeKey: String): Flow<AnimeWatchStateEntity?>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAnimeWatchState(entity: AnimeWatchStateEntity)
+
+    @Query("DELETE FROM anime_watch_state WHERE compositeKey = :compositeKey")
+    suspend fun deleteAnimeWatchState(compositeKey: String)
+
+    @Query("SELECT * FROM episode_progress WHERE compositeKey = :compositeKey")
+    fun observeEpisodeProgress(compositeKey: String): Flow<List<EpisodeProgressEntity>>
+
+    @Query("SELECT * FROM episode_progress WHERE compositeKey = :compositeKey AND episodeNumber = :episodeNumber LIMIT 1")
+    suspend fun getEpisodeProgress(compositeKey: String, episodeNumber: String): EpisodeProgressEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEpisodeProgress(entity: EpisodeProgressEntity)
+}
+
+@Dao
+interface LibraryDao {
+    @Query("SELECT * FROM library_anime ORDER BY updatedAtMs DESC")
+    fun observeAll(): Flow<List<LibraryAnimeEntity>>
+
+    @Query("SELECT * FROM library_anime WHERE listType = :listType ORDER BY updatedAtMs DESC")
+    fun observeByList(listType: String): Flow<List<LibraryAnimeEntity>>
+
+    @Query("SELECT * FROM library_anime WHERE isFavorite = 1 ORDER BY updatedAtMs DESC")
+    fun observeFavorites(): Flow<List<LibraryAnimeEntity>>
+
+    @Query("SELECT * FROM library_anime WHERE compositeKey = :compositeKey LIMIT 1")
+    fun observeEntry(compositeKey: String): Flow<LibraryAnimeEntity?>
+
+    @Query("SELECT * FROM library_anime WHERE compositeKey = :compositeKey LIMIT 1")
+    suspend fun getEntry(compositeKey: String): LibraryAnimeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: LibraryAnimeEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<LibraryAnimeEntity>)
+
+    @Query("DELETE FROM library_anime WHERE compositeKey = :compositeKey")
+    suspend fun delete(compositeKey: String)
+}

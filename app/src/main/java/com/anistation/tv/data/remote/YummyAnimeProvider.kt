@@ -1,0 +1,605 @@
+package com.anistation.tv.data.remote
+
+import com.anistation.tv.data.local.SettingsStore
+import com.anistation.tv.domain.model.AnimeDetails
+import com.anistation.tv.domain.model.AnimeItem
+import com.anistation.tv.domain.model.CatalogFilter
+import com.anistation.tv.domain.model.CatalogSection
+import com.anistation.tv.domain.model.CatalogSort
+import com.anistation.tv.domain.model.CatalogStatus
+import com.anistation.tv.domain.model.EpisodeGroup
+import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.RemoteWatchEntry
+import com.anistation.tv.domain.model.StreamResolution
+import com.anistation.tv.domain.model.WatchListType
+import com.anistation.tv.domain.model.YummyAccount
+import com.anistation.tv.domain.provider.AccountSyncProvider
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.io.IOException
+import java.net.URLEncoder
+
+/**
+ * Full YummyAnime (yummyani.me / api.yani.tv) provider with catalog, search, multi-dub episodes,
+ * opening/ending skip timestamps, Kodik/Alloha/CVH playback resolution, and account sync.
+ */
+class YummyAnimeProvider(
+    private val settingsStore: SettingsStore,
+    private val kodikExtractor: KodikStreamExtractor = KodikStreamExtractor(),
+) : AccountSyncProvider {
+
+    companion object {
+        const val ID = "yummy"
+        private const val BASE_URL = "https://api.yani.tv"
+    }
+
+    override val id: String = ID
+    override val displayName: String = "YummyAnime"
+    override val shortBadge: String = "YUMMY"
+    override val description: String = "Огромный каталог (включая весь One Piece), десятки озвучек и синхронизация аккаунта yummyani.me"
+    override val accentColorHex: Long = 0xFFFF4D6D
+    override val supportsAccountSync: Boolean = true
+
+    private suspend fun buildHeaders(
+        overrideAppToken: String? = null,
+        overrideBearerToken: String? = null,
+    ): Map<String, String> {
+        val settings = settingsStore.current()
+        val appToken = overrideAppToken ?: settings.yummyAppToken
+        val bearer = overrideBearerToken ?: settings.yummyUserToken
+        return buildMap {
+            put("Accept", "application/json")
+            put("Lang", "ru")
+            if (appToken.isNotBlank()) {
+                put("X-Application", appToken)
+            }
+            if (bearer.isNotBlank()) {
+                put("Authorization", "Bearer $bearer")
+            }
+        }
+    }
+
+    private suspend fun getResponseElement(
+        path: String,
+        overrideAppToken: String? = null,
+        overrideBearerToken: String? = null,
+    ): JsonElement {
+        val (code, root) = NetworkHelper.requestJson(
+            method = "GET",
+            url = "$BASE_URL$path",
+            headers = buildHeaders(overrideAppToken, overrideBearerToken),
+        )
+        return unwrapYummyResponse(code, root)
+    }
+
+    private fun unwrapYummyResponse(code: Int, root: JsonElement?): JsonElement {
+        val obj = root as? JsonObject
+        val errMsg = obj?.get("error")?.asStringOrNull()
+        if (code !in 200..299 || errMsg != null) {
+            val detail = errMsg ?: obj?.get("error_title")?.asStringOrNull() ?: "HTTP $code"
+            throw IOException("YummyAnime API: $detail")
+        }
+        return obj?.get("response") ?: root ?: throw IOException("Empty response from YummyAnime")
+    }
+
+    override suspend fun getHomeSections(): List<CatalogSection> = coroutineScope {
+        val popularDeferred = async {
+            runCatching {
+                parseAnimeList(getResponseElement("/anime?sort=views&limit=18"))
+            }.getOrElse { emptyList() }
+        }
+        val ongoingDeferred = async {
+            runCatching {
+                parseAnimeList(getResponseElement("/anime?status=ongoing&sort=views&limit=18"))
+            }.getOrElse { emptyList() }
+        }
+        val topRatedDeferred = async {
+            runCatching {
+                parseAnimeList(getResponseElement("/anime?sort=rating&limit=18"))
+            }.getOrElse { emptyList() }
+        }
+
+        buildList {
+            popularDeferred.await().takeIf { it.isNotEmpty() }?.let {
+                add(CatalogSection("yummy_popular", "Популярное на YummyAnime", "Самые просматриваемые тайтлы", ID, it))
+            }
+            ongoingDeferred.await().takeIf { it.isNotEmpty() }?.let {
+                add(CatalogSection("yummy_ongoing", "Сейчас выходят", "Актуальные онгоинги", ID, it))
+            }
+            topRatedDeferred.await().takeIf { it.isNotEmpty() }?.let {
+                add(CatalogSection("yummy_top", "Топ по рейтингу", "Лучшее по оценкам зрителей", ID, it))
+            }
+        }
+    }
+
+    override suspend fun getCatalog(page: Int, filter: CatalogFilter): List<AnimeItem> {
+        val limit = 24
+        val offset = page * limit
+        val sortParam = when (filter.sort) {
+            CatalogSort.POPULAR -> "views"
+            CatalogSort.RATING -> "rating"
+            CatalogSort.NEWEST -> "year"
+            CatalogSort.UPDATED -> "top"
+        }
+        val params = buildList {
+            add("limit=$limit")
+            add("offset=$offset")
+            add("sort=$sortParam")
+            when (filter.status) {
+                CatalogStatus.ONGOING -> add("status=ongoing")
+                CatalogStatus.RELEASED -> add("status=released")
+                CatalogStatus.ALL -> Unit
+            }
+            filter.genre?.takeIf { it.isNotBlank() }?.let {
+                add("genres=${URLEncoder.encode(it, "UTF-8")}")
+            }
+        }
+        val elem = getResponseElement("/anime?${params.joinToString("&")}")
+        return parseAnimeList(elem)
+    }
+
+    override suspend fun search(query: String, page: Int): List<AnimeItem> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+        val limit = 24
+        val offset = page * limit
+        val elem = getResponseElement("/search?q=$encoded&limit=$limit&offset=$offset")
+        return parseAnimeList(elem)
+    }
+
+    override suspend fun getAnimeDetails(animeId: String): AnimeDetails {
+        val detailObj = getResponseElement("/anime/$animeId?need_videos=true").jsonObject
+        val baseItem = parseAnimeObject(detailObj)
+
+        val otherTitles = (detailObj["other_titles"] as? JsonArray)
+            ?.mapNotNull { it.asStringOrNull() }
+            ?: emptyList()
+        val studios = (detailObj["studios"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.get("title")?.asStringOrNull() }
+            ?: emptyList()
+        val ageRating = (detailObj["min_age"] as? JsonObject)?.get("title")?.asStringOrNull()
+
+        val userObj = detailObj["user"] as? JsonObject
+        val listObj = userObj?.get("list") as? JsonObject
+        val listStatus = WatchListType.fromYummyId(listObj?.get("list_id")?.asIntOrNull())
+        val isFav = listObj?.get("is_fav")?.asBooleanOrNull() ?: false
+
+        var videosArray = detailObj["videos"] as? JsonArray
+        if (videosArray == null || videosArray.isEmpty()) {
+            videosArray = runCatching {
+                getResponseElement("/anime/$animeId/videos") as? JsonArray
+            }.getOrNull()
+        }
+
+        val groups = parseVideoGroups(videosArray)
+        return AnimeDetails(
+            item = baseItem,
+            otherTitles = otherTitles,
+            studios = studios,
+            ageRating = ageRating,
+            episodeGroups = groups,
+            userListStatus = listStatus,
+            isFavorite = isFav,
+        )
+    }
+
+    override suspend fun resolveStream(episode: EpisodeSource): StreamResolution {
+        if (episode.directStreams.isNotEmpty()) {
+            return StreamResolution.Direct(episode.directStreams, episode.iframeUrl)
+        }
+        val iframeUrl = NetworkHelper.normalizeUrl(episode.iframeUrl)
+        if (iframeUrl.isBlank()) {
+            return StreamResolution.Error("Нет ссылки на видеоплеер для серии ${episode.numberLabel}")
+        }
+
+        if (kodikExtractor.canHandle(iframeUrl)) {
+            val extracted = runCatching { kodikExtractor.extract(iframeUrl) }.getOrElse { emptyList() }
+            if (extracted.isNotEmpty()) {
+                return StreamResolution.Direct(
+                    streams = extracted,
+                    fallbackIframeUrl = iframeUrl,
+                )
+            }
+        }
+
+        return StreamResolution.NeedsWebViewSniff(
+            iframeUrl = iframeUrl,
+            headers = mapOf("Referer" to "https://yummyani.me/"),
+        )
+    }
+
+    // --- Account Sync Implementation ---
+
+    override suspend fun login(login: String, password: String, appToken: String?): Result<YummyAccount> = runCatching {
+        val body = buildJsonObject {
+            put("login", login.trim())
+            put("password", password)
+            put("need_json", true)
+        }.toString()
+
+        val (code, root) = NetworkHelper.requestJson(
+            method = "POST",
+            url = "$BASE_URL/profile/login",
+            headers = buildHeaders(overrideAppToken = appToken, overrideBearerToken = ""),
+            jsonBody = body,
+        )
+        val resp = unwrapYummyResponse(code, root)
+        val token = extractToken(resp)
+            ?: throw IOException("Не удалось получить токен авторизации (возможно, требуется токен приложения X-Application или капча)")
+
+        if (!appToken.isNullOrBlank()) {
+            settingsStore.saveYummyAppToken(appToken)
+        }
+        verifyAndPersistToken(token, appToken)
+    }
+
+    override suspend fun loginWithBearerToken(bearerToken: String, appToken: String?): Result<YummyAccount> = runCatching {
+        val cleanBearer = bearerToken.trim().removePrefix("Bearer ").trim()
+        if (cleanBearer.isBlank()) throw IOException("Пустой токен авторизации")
+        if (!appToken.isNullOrBlank()) {
+            settingsStore.saveYummyAppToken(appToken)
+        }
+        verifyAndPersistToken(cleanBearer, appToken)
+    }
+
+    private suspend fun verifyAndPersistToken(bearerToken: String, appToken: String?): YummyAccount {
+        val profileElem = getResponseElement(
+            path = "/profile",
+            overrideAppToken = appToken,
+            overrideBearerToken = bearerToken,
+        )
+        val profileObj = profileElem.jsonObject
+        val userId = profileObj["id"]?.asLongOrNull() ?: 0L
+        val nickname = profileObj["nickname"]?.asStringOrNull()
+            ?: profileObj["name"]?.asStringOrNull()
+            ?: "Пользователь"
+        val avatarsObj = profileObj["avatars"] as? JsonObject
+        val avatarUrl = NetworkHelper.normalizeUrl(
+            avatarsObj?.get("big")?.asStringOrNull()
+                ?: avatarsObj?.get("full")?.asStringOrNull()
+                ?: avatarsObj?.get("small")?.asStringOrNull(),
+        )
+
+        settingsStore.saveYummySession(
+            userToken = bearerToken,
+            appToken = appToken,
+            userId = userId,
+            nickname = nickname,
+            avatarUrl = avatarUrl,
+        )
+        return settingsStore.current().yummyAccount
+    }
+
+    override suspend fun fetchProfile(): Result<YummyAccount> = runCatching {
+        val settings = settingsStore.current()
+        if (settings.yummyUserToken.isBlank()) {
+            return@runCatching settings.yummyAccount
+        }
+        verifyAndPersistToken(settings.yummyUserToken, settings.yummyAppToken.ifBlank { null })
+    }
+
+    override suspend fun refreshSessionToken(): Result<String> = runCatching {
+        val resp = getResponseElement("/profile/token")
+        val newToken = extractToken(resp) ?: throw IOException("Не удалось обновить токен")
+        val settings = settingsStore.current()
+        settingsStore.saveYummySession(
+            userToken = newToken,
+            userId = settings.yummyUserId,
+            nickname = settings.yummyNickname,
+            avatarUrl = settings.yummyAvatarUrl,
+        )
+        newToken
+    }
+
+    override suspend fun fetchWatchHistory(limit: Int): Result<List<RemoteWatchEntry>> = runCatching {
+        val elem = runCatching {
+            getResponseElement("/video/watch-history?limit=$limit")
+        }.getOrElse {
+            getResponseElement("/video/last-watches")
+        }
+        val array = elem as? JsonArray ?: return@runCatching emptyList()
+        array.mapNotNull { entry ->
+            val obj = entry as? JsonObject ?: return@mapNotNull null
+            val animeObj = (obj["anime"] as? JsonObject) ?: obj
+            val animeId = animeObj["anime_id"]?.asLongOrNull()?.toString()
+                ?: obj["anime_id"]?.asLongOrNull()?.toString()
+                ?: return@mapNotNull null
+            val title = animeObj["title"]?.asStringOrNull() ?: "Аниме #$animeId"
+            val poster = extractPosterUrl(animeObj["poster"])
+            val videoObj = obj["video"] as? JsonObject
+            val dataObj = videoObj?.get("data") as? JsonObject
+            val number = videoObj?.get("number")?.asStringOrNull()
+                ?: obj["number"]?.asStringOrNull()
+                ?: "1"
+            val remoteVideoId = videoObj?.get("video_id")?.asLongOrNull()
+                ?: obj["video_id"]?.asLongOrNull()
+            val posSec = obj["time"]?.asIntOrNull() ?: 0
+            val durSec = obj["duration"]?.asIntOrNull()
+                ?: videoObj?.get("duration")?.asIntOrNull()
+                ?: 1440
+            val dateSec = obj["date"]?.asLongOrNull() ?: (System.currentTimeMillis() / 1000L)
+
+            RemoteWatchEntry(
+                providerId = ID,
+                animeId = animeId,
+                animeTitle = title,
+                posterUrl = poster,
+                episodeNumber = number,
+                episodeSort = parseEpisodeSort(number),
+                remoteVideoId = remoteVideoId,
+                translationName = dataObj?.get("dubbing")?.asStringOrNull().orEmpty(),
+                playerName = cleanPlayerName(dataObj?.get("player")?.asStringOrNull().orEmpty()),
+                positionSec = posSec,
+                durationSec = durSec,
+                updatedAtMs = if (dateSec > 10_000_000_000L) dateSec else dateSec * 1000L,
+            )
+        }
+    }
+
+    override suspend fun pushEpisodeProgress(
+        remoteVideoId: Long,
+        positionSec: Int,
+        durationSec: Int,
+    ): Result<Unit> = runCatching {
+        val settings = settingsStore.current()
+        if (settings.yummyUserToken.isBlank()) return@runCatching
+        val body = buildJsonObject {
+            put("time", positionSec.coerceAtLeast(0))
+            if (durationSec > 0) put("duration", durationSec)
+            put("date", System.currentTimeMillis() / 1000L)
+        }.toString()
+        val (code, root) = NetworkHelper.requestJson(
+            method = "PUT",
+            url = "$BASE_URL/video/$remoteVideoId",
+            headers = buildHeaders(),
+            jsonBody = body,
+        )
+        unwrapYummyResponse(code, root)
+        Unit
+    }
+
+    override suspend fun fetchUserList(userId: Long, listType: WatchListType): Result<List<AnimeItem>> = runCatching {
+        val elem = getResponseElement("/users/$userId/lists/${listType.yummyListId}")
+        when (elem) {
+            is JsonArray -> parseAnimeList(elem)
+            is JsonObject -> {
+                val animes = elem["animes"] ?: elem["items"] ?: elem["list"]
+                if (animes != null) parseAnimeList(animes) else emptyList()
+            }
+            else -> emptyList()
+        }
+    }
+
+    override suspend fun setAnimeListStatus(animeId: String, listType: WatchListType?): Result<Unit> = runCatching {
+        val settings = settingsStore.current()
+        if (settings.yummyUserToken.isBlank()) return@runCatching
+        if (listType == null) {
+            val (code, root) = NetworkHelper.requestJson(
+                method = "DELETE",
+                url = "$BASE_URL/anime/$animeId/list",
+                headers = buildHeaders(),
+            )
+            unwrapYummyResponse(code, root)
+        } else {
+            val body = buildJsonObject {
+                put("list", listType.yummyListId)
+            }.toString()
+            val (code, root) = NetworkHelper.requestJson(
+                method = "PUT",
+                url = "$BASE_URL/anime/$animeId/list",
+                headers = buildHeaders(),
+                jsonBody = body,
+            )
+            unwrapYummyResponse(code, root)
+        }
+        Unit
+    }
+
+    override suspend fun setFavorite(animeId: String, favorite: Boolean): Result<Unit> = runCatching {
+        val settings = settingsStore.current()
+        if (settings.yummyUserToken.isBlank()) return@runCatching
+        val (code, root) = NetworkHelper.requestJson(
+            method = if (favorite) "PUT" else "DELETE",
+            url = "$BASE_URL/anime/$animeId/list/fav",
+            headers = buildHeaders(),
+        )
+        unwrapYummyResponse(code, root)
+        Unit
+    }
+
+    // --- Parsing Helpers ---
+
+    private fun parseAnimeList(element: JsonElement): List<AnimeItem> {
+        val arr = element as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { item ->
+            val obj = item as? JsonObject ?: return@mapNotNull null
+            val animeObj = (obj["anime"] as? JsonObject) ?: obj
+            runCatching { parseAnimeObject(animeObj) }.getOrNull()
+        }
+    }
+
+    private fun parseAnimeObject(obj: JsonObject): AnimeItem {
+        val animeId = obj["anime_id"]?.asLongOrNull()?.toString()
+            ?: obj["id"]?.asLongOrNull()?.toString()
+            ?: obj["anime_url"]?.asStringOrNull()
+            ?: "0"
+        val title = obj["title"]?.asStringOrNull() ?: "Без названия"
+        val ratingObj = obj["rating"] as? JsonObject
+        val rating = ratingObj?.get("average")?.asDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: ratingObj?.get("shikimori_rating")?.asDoubleOrNull()?.takeIf { it > 0.0 }
+            ?: ratingObj?.get("myanimelist_rating")?.asDoubleOrNull()?.takeIf { it > 0.0 }
+
+        val episodesObj = obj["episodes"] as? JsonObject
+        val aired = episodesObj?.get("aired")?.asIntOrNull()
+        val total = episodesObj?.get("count")?.asIntOrNull()?.takeIf { it > 0 }
+
+        val genres = (obj["genres"] as? JsonArray)
+            ?.mapNotNull { (it as? JsonObject)?.get("title")?.asStringOrNull() }
+            ?: emptyList()
+
+        val status = (obj["anime_status"] as? JsonObject)?.get("title")?.asStringOrNull()
+        val type = (obj["type"] as? JsonObject)?.get("name")?.asStringOrNull()
+        val posterUrl = extractPosterUrl(obj["poster"])
+        val backdrop = (obj["random_screenshots"] as? JsonArray)
+            ?.firstOrNull()
+            ?.let { elem ->
+                when (elem) {
+                    is JsonObject -> elem["sizes"]?.jsonObject?.get("full")?.asStringOrNull()
+                        ?: elem["full"]?.asStringOrNull()
+                    else -> elem.asStringOrNull()
+                }
+            }?.let { NetworkHelper.normalizeUrl(it) }
+
+        return AnimeItem(
+            providerId = ID,
+            id = animeId,
+            title = title,
+            posterUrl = posterUrl,
+            backdropUrl = backdrop ?: posterUrl,
+            year = obj["year"]?.asIntOrNull()?.takeIf { it > 1900 },
+            rating = rating,
+            episodesAired = aired,
+            episodesTotal = total,
+            status = status,
+            type = type,
+            genres = genres,
+            description = obj["description"]?.asStringOrNull().orEmpty(),
+        )
+    }
+
+    private fun parseVideoGroups(videosArray: JsonArray?): List<EpisodeGroup> {
+        if (videosArray == null || videosArray.isEmpty()) return emptyList()
+
+        val grouped = linkedMapOf<Pair<String, String>, MutableList<EpisodeSource>>()
+        for (elem in videosArray) {
+            val obj = elem as? JsonObject ?: continue
+            val videoId = obj["video_id"]?.asLongOrNull() ?: continue
+            val dataObj = obj["data"] as? JsonObject
+            val rawPlayer = dataObj?.get("player")?.asStringOrNull() ?: "Плеер"
+            val playerName = cleanPlayerName(rawPlayer)
+            val dubbing = dataObj?.get("dubbing")?.asStringOrNull()?.trim().orEmpty().ifBlank { "Оригинал" }
+            val numberStr = obj["number"]?.asStringOrNull()?.trim().orEmpty().ifBlank { "1" }
+            val iframeUrl = NetworkHelper.normalizeUrl(obj["iframe_url"]?.asStringOrNull())
+            if (iframeUrl.isBlank()) continue
+
+            val skipsObj = obj["skips"] as? JsonObject
+            val openingObj = skipsObj?.get("opening") as? JsonObject
+            val endingObj = skipsObj?.get("ending") as? JsonObject
+
+            val openStart = openingObj?.get("time")?.asIntOrNull()
+            val openLen = openingObj?.get("length")?.asIntOrNull()
+            val endStart = endingObj?.get("time")?.asIntOrNull()
+            val endLen = endingObj?.get("length")?.asIntOrNull()
+
+            val episode = EpisodeSource(
+                id = videoId.toString(),
+                numberSort = parseEpisodeSort(numberStr),
+                numberLabel = numberStr,
+                durationSec = obj["duration"]?.asIntOrNull()?.takeIf { it > 0 },
+                openingStartSec = openStart,
+                openingEndSec = if (openStart != null && openLen != null && openLen > 0) openStart + openLen else null,
+                endingStartSec = endStart,
+                endingEndSec = if (endStart != null && endLen != null && endLen > 0) endStart + endLen else null,
+                remoteVideoId = videoId,
+                iframeUrl = iframeUrl,
+                translationName = dubbing,
+                playerName = playerName,
+            )
+
+            grouped.getOrPut(dubbing to playerName) { mutableListOf() }.add(episode)
+        }
+
+        return grouped.entries.map { (key, list) ->
+            val (dubbing, player) = key
+            val sortedDistinct = list
+                .distinctBy { it.numberLabel }
+                .sortedBy { it.numberSort }
+            EpisodeGroup(
+                id = "$dubbing::$player",
+                translationName = dubbing,
+                playerName = player,
+                episodes = sortedDistinct,
+            )
+        }.sortedWith(
+            compareByDescending<EpisodeGroup> {
+                // Prioritize Kodik (fastest direct native HLS) and largest episode counts
+                val playerBoost = if (it.playerName.contains("Kodik", ignoreCase = true)) 10_000 else 0
+                playerBoost + it.episodes.size
+            },
+        )
+    }
+
+    private fun extractPosterUrl(posterElement: JsonElement?): String {
+        val raw = when (posterElement) {
+            is JsonObject -> {
+                // Prefer webp/jpg over avif for universal Android 7-14 compatibility
+                posterElement["big"]?.asStringOrNull()
+                    ?: posterElement["fullsize"]?.asStringOrNull()
+                    ?: posterElement["medium"]?.asStringOrNull()
+                    ?: posterElement["small"]?.asStringOrNull()
+                    ?: posterElement["huge"]?.asStringOrNull()
+            }
+            else -> posterElement?.asStringOrNull()
+        }
+        return NetworkHelper.normalizeUrl(raw)
+    }
+
+    private fun extractToken(elem: JsonElement): String? {
+        return when (elem) {
+            is JsonPrimitive -> elem.content.takeIf { it.isNotBlank() && it != "null" }
+            is JsonObject -> elem["token"]?.asStringOrNull()
+                ?: elem["access_token"]?.asStringOrNull()
+                ?: (elem["response"] as? JsonObject)?.get("token")?.asStringOrNull()
+            else -> null
+        }
+    }
+
+    private fun cleanPlayerName(raw: String): String =
+        raw.removePrefix("Плеер ").removePrefix("плеер ").trim().ifBlank { "Плеер" }
+
+    private fun parseEpisodeSort(raw: String): Double {
+        val cleaned = raw.replace(",", ".")
+        val match = Regex("""\d+(\.\d+)?""").find(cleaned)
+        return match?.value?.toDoubleOrNull() ?: 99999.0
+    }
+}
+
+internal fun JsonElement?.asStringOrNull(): String? {
+    if (this == null || this is JsonNull) return null
+    return runCatching { this.jsonPrimitive.content }.getOrNull()?.takeIf { it != "null" }
+}
+
+internal fun JsonElement?.asIntOrNull(): Int? {
+    if (this == null || this is JsonNull) return null
+    return runCatching { this.jsonPrimitive.intOrNull }.getOrNull()
+}
+
+internal fun JsonElement?.asLongOrNull(): Long? {
+    if (this == null || this is JsonNull) return null
+    return runCatching { this.jsonPrimitive.longOrNull }.getOrNull()
+}
+
+internal fun JsonElement?.asDoubleOrNull(): Double? {
+    if (this == null || this is JsonNull) return null
+    return runCatching { this.jsonPrimitive.doubleOrNull }.getOrNull()
+}
+
+internal fun JsonElement?.asBooleanOrNull(): Boolean? {
+    if (this == null || this is JsonNull) return null
+    return runCatching { this.jsonPrimitive.booleanOrNull }.getOrNull()
+}

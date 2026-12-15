@@ -1,0 +1,73 @@
+package com.anistation.tv.data.local
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+/**
+ * Tracks the latest watch state per anime across all providers (for "Continue Watching" row).
+ */
+@Entity(
+    tableName = "anime_watch_state",
+    indices = [Index(value = ["updatedAtMs"])],
+)
+data class AnimeWatchStateEntity(
+    @PrimaryKey val compositeKey: String, // "$providerId:$animeId"
+    val providerId: String,
+    val animeId: String,
+    val title: String,
+    val posterUrl: String,
+    val lastEpisodeId: String,
+    val lastEpisodeNumber: String,
+    val lastEpisodeSort: Double,
+    val lastTranslationName: String,
+    val lastPlayerName: String,
+    val lastRemoteVideoId: Long?,
+    val positionMs: Long,
+    val durationMs: Long,
+    val isCompleted: Boolean,
+    val updatedAtMs: Long,
+) {
+    val progressFraction: Float
+        get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+/**
+ * Tracks per-episode watched status & exact resume position.
+ */
+@Entity(
+    tableName = "episode_progress",
+    primaryKeys = ["compositeKey", "episodeNumber"],
+)
+data class EpisodeProgressEntity(
+    val compositeKey: String,
+    val episodeNumber: String,
+    val episodeSort: Double,
+    val positionMs: Long,
+    val durationMs: Long,
+    val isWatched: Boolean,
+    val updatedAtMs: Long,
+) {
+    val progressFraction: Float
+        get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+}
+
+/**
+ * Unified library/bookmarks across all anime providers (synced with YummyAnime lists when connected).
+ */
+@Entity(
+    tableName = "library_anime",
+    indices = [Index(value = ["listType"]), Index(value = ["updatedAtMs"])],
+)
+data class LibraryAnimeEntity(
+    @PrimaryKey val compositeKey: String,
+    val providerId: String,
+    val animeId: String,
+    val title: String,
+    val posterUrl: String,
+    val year: Int?,
+    val rating: Double?,
+    val listType: String, // WatchListType.name
+    val isFavorite: Boolean,
+    val updatedAtMs: Long,
+)
