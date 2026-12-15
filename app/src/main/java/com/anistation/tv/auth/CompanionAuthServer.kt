@@ -1,7 +1,10 @@
 package com.anistation.tv.auth
 
+import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import androidx.core.content.FileProvider
 import com.anistation.tv.domain.model.YummyAccount
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -15,8 +18,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -31,15 +36,17 @@ data class CompanionServerState(
 )
 
 /**
- * Pure-Kotlin local LAN HTTP server for TV QR-code companion login.
+ * Pure-Kotlin local LAN HTTP server for TV QR-code companion login & Wi-Fi APK updates.
  * The user scans the QR code on their phone (connected to the same Wi-Fi),
  * enters their YummyAnime login/password or Bearer token on the phone screen,
- * and the TV logs in automatically without painful D-pad typing.
+ * or uploads a new AniStation APK directly to the TV.
  */
 class CompanionAuthServer(
     private val onCredentialsLogin: suspend (login: String, password: String, appToken: String?) -> Result<YummyAccount>,
     private val onTokenLogin: suspend (bearerToken: String, appToken: String?) -> Result<YummyAccount>,
     private val onAuthSuccess: (YummyAccount) -> Unit,
+    private val apkCacheDir: File? = null,
+    private val onApkUploaded: ((File) -> Unit)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
@@ -49,7 +56,7 @@ class CompanionAuthServer(
     val state: StateFlow<CompanionServerState> = _state.asStateFlow()
 
     fun start() {
-        if (_state.value.isRunning) return
+        if (acceptJob?.isActive == true) return
         acceptJob = scope.launch {
             try {
                 val ip = findLocalIpv4Address() ?: "127.0.0.1"
@@ -64,7 +71,9 @@ class CompanionAuthServer(
 
                 while (isActive && !socket.isClosed) {
                     val client = runCatching { socket.accept() }.getOrNull() ?: break
-                    launch { handleClient(client) }
+                    // Spawn directly on supervised scope so socket timeouts/disconnects never crash or kill acceptJob,
+                    // and stopping the server on /auth completion doesn't cancel an in-flight HTTP response.
+                    scope.launch { runCatching { handleClient(client) } }
                 }
             } catch (e: Exception) {
                 _state.value = CompanionServerState(
@@ -85,74 +94,204 @@ class CompanionAuthServer(
 
     private suspend fun handleClient(socket: Socket) {
         socket.use { client ->
-            client.soTimeout = 10_000
-            val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.UTF_8))
-            val requestLine = reader.readLine() ?: return
+            client.soTimeout = 15_000
+            val input = client.getInputStream()
+            val rawHeaders = readHttpHeaders(input) ?: return
+            val lines = rawHeaders.split("\r\n")
+            val requestLine = lines.firstOrNull()?.takeIf { it.isNotBlank() } ?: return
             val parts = requestLine.split(" ")
             val method = parts.getOrNull(0) ?: "GET"
             val path = parts.getOrNull(1) ?: "/"
 
-            var contentLength = 0
-            while (true) {
-                val line = reader.readLine() ?: break
+            var contentLength = 0L
+            var expectContinue = false
+            for (i in 1 until lines.size) {
+                val line = lines[i]
                 if (line.isEmpty()) break
                 if (line.startsWith("Content-Length:", ignoreCase = true)) {
-                    contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                    contentLength = line.substringAfter(":").trim().toLongOrNull() ?: 0L
+                } else if (line.startsWith("Expect:", ignoreCase = true) &&
+                    line.contains("100-continue", ignoreCase = true)
+                ) {
+                    expectContinue = true
                 }
             }
 
-            if (method == "POST" && path.startsWith("/auth")) {
-                val buffer = CharArray(contentLength.coerceIn(0, 16_384))
-                var read = 0
-                while (read < buffer.size) {
-                    val r = reader.read(buffer, read, buffer.size - read)
-                    if (r == -1) break
-                    read += r
-                }
-                val form = parseFormUrlEncoded(String(buffer, 0, read))
-                val mode = form["mode"] ?: "password"
-                val appToken = form["app_token"]?.trim()?.takeIf { it.isNotBlank() }
+            if (expectContinue && method == "POST") {
+                val out = client.getOutputStream()
+                out.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                out.flush()
+            }
 
-                _state.value = _state.value.copy(statusMessage = "Выполняется вход в YummyAnime...")
+            when {
+                method == "POST" && path.startsWith("/auth") -> {
+                    val toRead = contentLength.coerceIn(0L, 16_384L).toInt()
+                    val bodyBytes = readExactBytes(input, toRead)
+                    val form = parseFormUrlEncoded(String(bodyBytes, Charsets.UTF_8))
+                    val mode = form["mode"] ?: "password"
+                    val appToken = form["app_token"]?.trim()?.takeIf { it.isNotBlank() }
 
-                val result = if (mode == "token") {
-                    onTokenLogin(form["bearer_token"].orEmpty(), appToken)
-                } else {
-                    onCredentialsLogin(form["login"].orEmpty(), form["password"].orEmpty(), appToken)
+                    _state.value = _state.value.copy(statusMessage = "Выполняется вход в YummyAnime...")
+
+                    val result = if (mode == "token") {
+                        onTokenLogin(form["bearer_token"].orEmpty(), appToken)
+                    } else {
+                        onCredentialsLogin(form["login"].orEmpty(), form["password"].orEmpty(), appToken)
+                    }
+
+                    result.onSuccess { account ->
+                        _state.value = _state.value.copy(
+                            statusMessage = "Успешный вход: ${account.nickname}!",
+                            error = null,
+                        )
+                        writeHtmlResponse(
+                            client,
+                            200,
+                            renderResultPage(
+                                success = true,
+                                title = "Аккаунт подключён!",
+                                message = "Вы вошли как ${account.nickname}. Можете закрыть эту страницу и продолжить просмотр на Яндекс ТВ Станции.",
+                            ),
+                        )
+                        onAuthSuccess(account)
+                    }.onFailure { err ->
+                        val errText = err.message ?: "Ошибка авторизации"
+                        _state.value = _state.value.copy(statusMessage = errText, error = errText)
+                        writeHtmlResponse(
+                            client,
+                            200,
+                            renderResultPage(
+                                success = false,
+                                title = "Не удалось войти",
+                                message = errText,
+                            ),
+                        )
+                    }
                 }
 
-                result.onSuccess { account ->
-                    _state.value = _state.value.copy(
-                        statusMessage = "Успешный вход: ${account.nickname}!",
-                        error = null,
-                    )
-                    writeHtmlResponse(
-                        client,
-                        200,
-                        renderResultPage(
-                            success = true,
-                            title = "Аккаунт подключён!",
-                            message = "Вы вошли как ${account.nickname}. Можете закрыть эту страницу и продолжить просмотр на Яндекс ТВ Станции.",
-                        ),
-                    )
-                    onAuthSuccess(account)
-                }.onFailure { err ->
-                    val errText = err.message ?: "Ошибка авторизации"
-                    _state.value = _state.value.copy(statusMessage = errText, error = errText)
-                    writeHtmlResponse(
-                        client,
-                        200,
-                        renderResultPage(
-                            success = false,
-                            title = "Не удалось войти",
-                            message = errText,
-                        ),
-                    )
+                method == "POST" && path.startsWith("/upload-apk") -> {
+                    handleApkUpload(client, input, contentLength)
                 }
-            } else {
-                writeHtmlResponse(client, 200, renderLoginPage())
+
+                else -> {
+                    writeHtmlResponse(client, 200, renderLoginPage())
+                }
             }
         }
+    }
+
+    private fun handleApkUpload(client: Socket, input: InputStream, contentLength: Long) {
+        val cacheDir = apkCacheDir
+        if (cacheDir == null) {
+            writeJsonResponse(client, 503, """{"ok":false,"message":"Загрузка APK недоступна на этом устройстве"}""")
+            return
+        }
+        if (contentLength <= 4L) {
+            writeJsonResponse(client, 400, """{"ok":false,"message":"Файл не является корректным APK"}""")
+            return
+        }
+        if (contentLength > MAX_APK_SIZE_BYTES) {
+            writeJsonResponse(client, 413, """{"ok":false,"message":"Размер APK превышает лимит 150 МБ"}""")
+            return
+        }
+
+        client.soTimeout = 120_000
+        _state.value = _state.value.copy(statusMessage = "Приём APK по Wi-Fi...", error = null)
+
+        val outFile = File(cacheDir, "updates/anistation-update.apk")
+        outFile.parentFile?.mkdirs()
+
+        val magic = ByteArray(4)
+        var magicRead = 0
+        var totalWritten = 0L
+
+        val writeResult = runCatching {
+            FileOutputStream(outFile).use { fos ->
+                val buf = ByteArray(32 * 1024)
+                var remaining = contentLength
+                while (remaining > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val r = input.read(buf, 0, toRead)
+                    if (r == -1) break
+                    if (magicRead < 4) {
+                        val copyLen = minOf(4 - magicRead, r)
+                        System.arraycopy(buf, 0, magic, magicRead, copyLen)
+                        magicRead += copyLen
+                    }
+                    fos.write(buf, 0, r)
+                    totalWritten += r
+                    remaining -= r
+                }
+                fos.flush()
+            }
+        }
+
+        if (writeResult.isFailure || totalWritten != contentLength) {
+            outFile.delete()
+            val errMsg = "Загрузка прервана до завершения"
+            _state.value = _state.value.copy(statusMessage = errMsg, error = errMsg)
+            writeJsonResponse(client, 400, """{"ok":false,"message":"$errMsg"}""")
+            return
+        }
+
+        val isZipMagic = magicRead == 4 &&
+            magic[0] == 0x50.toByte() &&
+            magic[1] == 0x4B.toByte() &&
+            magic[2] == 0x03.toByte() &&
+            magic[3] == 0x04.toByte()
+
+        if (!isZipMagic) {
+            outFile.delete()
+            val errMsg = "Файл не является корректным APK"
+            _state.value = _state.value.copy(statusMessage = errMsg, error = errMsg)
+            writeJsonResponse(client, 400, """{"ok":false,"message":"$errMsg"}""")
+            return
+        }
+
+        _state.value = _state.value.copy(
+            statusMessage = "APK загружен! Запускаем установщик на ТВ...",
+            error = null,
+        )
+        writeJsonResponse(
+            client,
+            200,
+            """{"ok":true,"message":"APK передан на ТВ! Подтвердите установку на экране телевизора."}""",
+        )
+        onApkUploaded?.invoke(outFile)
+    }
+
+    private fun readHttpHeaders(input: InputStream): String? {
+        val headerBytes = ByteArrayOutputStream(512)
+        var state = 0
+        var total = 0
+        while (total < MAX_HEADER_BYTES) {
+            val b = input.read()
+            if (b == -1) return null
+            headerBytes.write(b)
+            total++
+            state = when (state) {
+                0 -> if (b == '\r'.code) 1 else 0
+                1 -> if (b == '\n'.code) 2 else if (b == '\r'.code) 1 else 0
+                2 -> if (b == '\r'.code) 3 else 0
+                3 -> if (b == '\n'.code) 4 else if (b == '\r'.code) 1 else 0
+                else -> 0
+            }
+            if (state == 4) break
+        }
+        if (state != 4) return null
+        return String(headerBytes.toByteArray(), Charsets.ISO_8859_1)
+    }
+
+    private fun readExactBytes(input: InputStream, length: Int): ByteArray {
+        if (length <= 0) return ByteArray(0)
+        val buffer = ByteArray(length)
+        var read = 0
+        while (read < length) {
+            val r = input.read(buffer, read, length - read)
+            if (r == -1) break
+            read += r
+        }
+        return if (read == length) buffer else buffer.copyOf(read)
     }
 
     private fun parseFormUrlEncoded(body: String): Map<String, String> {
@@ -166,11 +305,33 @@ class CompanionAuthServer(
         }.toMap()
     }
 
+    private fun reasonPhrase(statusCode: Int): String = when (statusCode) {
+        200 -> "OK"
+        400 -> "Bad Request"
+        413 -> "Payload Too Large"
+        503 -> "Service Unavailable"
+        else -> "Error"
+    }
+
     private fun writeHtmlResponse(socket: Socket, statusCode: Int, html: String) {
         val bytes = html.toByteArray(Charsets.UTF_8)
         val headers = buildString {
-            append("HTTP/1.1 $statusCode OK\r\n")
+            append("HTTP/1.1 $statusCode ${reasonPhrase(statusCode)}\r\n")
             append("Content-Type: text/html; charset=utf-8\r\n")
+            append("Content-Length: ${bytes.size}\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        val out = socket.getOutputStream()
+        out.write(headers.toByteArray(Charsets.US_ASCII))
+        out.write(bytes)
+        out.flush()
+    }
+
+    private fun writeJsonResponse(socket: Socket, statusCode: Int, json: String) {
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val headers = buildString {
+            append("HTTP/1.1 $statusCode ${reasonPhrase(statusCode)}\r\n")
+            append("Content-Type: application/json; charset=utf-8\r\n")
             append("Content-Length: ${bytes.size}\r\n")
             append("Connection: close\r\n\r\n")
         }
@@ -207,59 +368,178 @@ class CompanionAuthServer(
         <head>
           <meta charset="UTF-8" />
           <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-          <title>AniStation — Вход в YummyAnime</title>
+          <title>AniStation TV — Компаньон</title>
           <style>
             body { margin:0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background:#0B0D14; color:#F8FAFC; display:flex; justify-content:center; padding:24px; }
-            .card { width:100%; max-width:440px; background:#141824; border:1px solid #262E45; border-radius:20px; padding:24px; box-shadow:0 20px 50px rgba(0,0,0,.5); }
+            .card { width:100%; max-width:460px; background:#141824; border:1px solid #262E45; border-radius:20px; padding:24px; box-shadow:0 20px 50px rgba(0,0,0,.5); }
             h1 { margin:0 0 6px; font-size:22px; color:#FF4D6D; }
             p { margin:0 0 18px; color:#94A3B8; font-size:14px; line-height:1.5; }
-            .tabs { display:flex; gap:8px; margin-bottom:18px; }
-            .tab { flex:1; padding:10px; border-radius:12px; border:1px solid #2A334D; background:#1B2133; color:#CBD5E1; font-weight:600; cursor:pointer; }
+            .tabs { display:flex; gap:6px; margin-bottom:18px; }
+            .tab { flex:1; padding:10px 8px; border-radius:12px; border:1px solid #2A334D; background:#1B2133; color:#CBD5E1; font-size:13px; font-weight:600; cursor:pointer; }
             .tab.active { background:#FF4D6D; border-color:#FF4D6D; color:#fff; }
             label { display:block; font-size:13px; color:#CBD5E1; margin:12px 0 6px; font-weight:600; }
             input { width:100%; box-sizing:border-box; padding:12px 14px; border-radius:12px; border:1px solid #2E3752; background:#0E121D; color:#fff; font-size:15px; }
+            input[type="file"] { padding:10px; font-size:14px; }
             input:focus { outline:none; border-color:#FF4D6D; }
             .btn { margin-top:20px; width:100%; padding:14px; border-radius:14px; border:none; background:#FF4D6D; color:#fff; font-size:16px; font-weight:700; cursor:pointer; }
+            .btn:disabled { opacity:0.55; cursor:not-allowed; }
             .hint { margin-top:14px; padding:12px; background:#0E121D; border-radius:12px; font-size:12px; color:#94A3B8; line-height:1.5; }
+            .progress-wrap { margin-top:16px; background:#0E121D; border:1px solid #262E45; border-radius:12px; padding:12px; }
+            .progress-bar-bg { width:100%; height:10px; background:#1E293B; border-radius:999px; overflow:hidden; margin-top:8px; }
+            .progress-bar-fill { width:0%; height:100%; background:#FF4D6D; border-radius:999px; transition:width 0.12s linear; }
+            .status-box { margin-top:14px; padding:12px 14px; border-radius:12px; font-size:14px; line-height:1.45; }
+            .status-ok { background:rgba(34,197,94,0.14); border:1px solid #22C55E; color:#86EFAC; }
+            .status-err { background:rgba(239,68,68,0.14); border:1px solid #EF4444; color:#FCA5A5; }
             .hidden { display:none; }
           </style>
         </head>
         <body>
           <div class="card">
             <h1>AniStation TV</h1>
-            <p>Подключение аккаунта <b>yummyani.me</b> для синхронизации истории просмотров и ваших списков.</p>
+            <p id="subtitle">Подключение аккаунта <b>yummyani.me</b> для синхронизации истории просмотров и ваших списков.</p>
             <div class="tabs">
               <button type="button" class="tab active" id="t1" onclick="setMode('password')">Логин и пароль</button>
               <button type="button" class="tab" id="t2" onclick="setMode('token')">Через токен</button>
+              <button type="button" class="tab" id="t3" onclick="setMode('update')">Обновить APK</button>
             </div>
-            <form method="POST" action="/auth">
-              <input type="hidden" name="mode" id="modeInput" value="password" />
-              <div id="pwdBox">
-                <label>Логин или Email от yummyani.me</label>
-                <input type="text" name="login" autocomplete="username" placeholder="nickname или email" />
-                <label>Пароль</label>
-                <input type="password" name="password" autocomplete="current-password" placeholder="••••••••" />
+            <div id="authSection">
+              <form method="POST" action="/auth">
+                <input type="hidden" name="mode" id="modeInput" value="password" />
+                <div id="pwdBox">
+                  <label>Логин или Email от yummyani.me</label>
+                  <input type="text" name="login" autocomplete="username" placeholder="nickname или email" />
+                  <label>Пароль</label>
+                  <input type="password" name="password" autocomplete="current-password" placeholder="••••••••" />
+                </div>
+                <div id="tokBox" class="hidden">
+                  <label>Bearer-токен пользователя</label>
+                  <input type="text" name="bearer_token" placeholder="Вставьте токен авторизации" />
+                </div>
+                <label>Токен приложения X-Application (опционально)</label>
+                <input type="text" name="app_token" placeholder="С yummyani.me/dev/applications" />
+                <button class="btn" type="submit">Подключить к ТВ</button>
+              </form>
+              <div class="hint">
+                Совет: если на сайте вход через VK/Telegram или срабатывает капча — скопируйте токен на вкладке «Через токен». X-Application можно бесплатно создать на yummyani.me/dev/applications.
               </div>
-              <div id="tokBox" class="hidden">
-                <label>Bearer-токен пользователя</label>
-                <input type="text" name="bearer_token" placeholder="Вставьте токен авторизации" />
+            </div>
+            <div id="updateBox" class="hidden">
+              <label>Выберите APK-файл новой версии AniStation</label>
+              <input type="file" id="apkFile" accept=".apk,application/vnd.android.package-archive" />
+              <button class="btn" type="button" id="uploadBtn" onclick="uploadApk()">Отправить на ТВ</button>
+              <div id="progressWrap" class="progress-wrap hidden">
+                <div style="display:flex; justify-content:space-between; font-size:13px; color:#CBD5E1;">
+                  <span id="progressLabel">Передача файла...</span>
+                  <span id="progressPct">0%</span>
+                </div>
+                <div class="progress-bar-bg">
+                  <div class="progress-bar-fill" id="progressFill"></div>
+                </div>
               </div>
-              <label>Токен приложения X-Application (опционально)</label>
-              <input type="text" name="app_token" placeholder="С yummyani.me/dev/applications" />
-              <button class="btn" type="submit">Подключить к ТВ</button>
-            </form>
-            <div class="hint">
-              Совет: если на сайте вход через VK/Telegram или срабатывает капча — скопируйте токен на вкладке «Через токен». X-Application можно бесплатно создать на yummyani.me/dev/applications.
+              <div id="uploadStatus" class="status-box hidden"></div>
+              <div class="hint">
+                Файл передаётся напрямую по локальной Wi-Fi сети (до 150 МБ). После загрузки на экране телевизора автоматически откроется системный установщик Android.
+              </div>
             </div>
           </div>
           <script>
             function setMode(m) {
-              document.getElementById('modeInput').value = m;
+              var isUpdate = (m === 'update');
+              if (!isUpdate) {
+                document.getElementById('modeInput').value = m;
+              }
+              document.getElementById('authSection').classList.toggle('hidden', isUpdate);
+              document.getElementById('updateBox').classList.toggle('hidden', !isUpdate);
               document.getElementById('pwdBox').classList.toggle('hidden', m !== 'password');
               document.getElementById('tokBox').classList.toggle('hidden', m !== 'token');
               document.getElementById('t1').classList.toggle('active', m === 'password');
               document.getElementById('t2').classList.toggle('active', m === 'token');
+              document.getElementById('t3').classList.toggle('active', isUpdate);
+              document.getElementById('subtitle').innerHTML = isUpdate
+                ? 'Быстрая установка новой версии <b>AniStation TV</b> по Wi-Fi без флешки и ADB.'
+                : 'Подключение аккаунта <b>yummyani.me</b> для синхронизации истории просмотров и ваших списков.';
             }
+
+            function showUploadStatus(ok, text) {
+              var box = document.getElementById('uploadStatus');
+              box.className = 'status-box ' + (ok ? 'status-ok' : 'status-err');
+              box.textContent = text;
+            }
+
+            function uploadApk() {
+              var input = document.getElementById('apkFile');
+              var file = input.files && input.files[0];
+              if (!file) {
+                showUploadStatus(false, 'Сначала выберите .apk файл.');
+                return;
+              }
+              if (file.size > 150 * 1024 * 1024) {
+                showUploadStatus(false, 'Файл слишком большой (максимум 150 МБ).');
+                return;
+              }
+              var btn = document.getElementById('uploadBtn');
+              var wrap = document.getElementById('progressWrap');
+              var fill = document.getElementById('progressFill');
+              var pct = document.getElementById('progressPct');
+              var label = document.getElementById('progressLabel');
+              var status = document.getElementById('uploadStatus');
+
+              btn.disabled = true;
+              status.className = 'status-box hidden';
+              wrap.classList.remove('hidden');
+              fill.style.width = '0%';
+              pct.textContent = '0%';
+              label.textContent = 'Передача ' + file.name + '...';
+
+              var xhr = new XMLHttpRequest();
+              xhr.open('POST', '/upload-apk', true);
+              xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+              xhr.upload.onprogress = function(e) {
+                if (e.lengthComputable && e.total > 0) {
+                  var p = Math.min(100, Math.round((e.loaded / e.total) * 100));
+                  fill.style.width = p + '%';
+                  pct.textContent = p + '%';
+                  if (p >= 100) {
+                    label.textContent = 'Проверка APK на ТВ...';
+                  }
+                }
+              };
+              xhr.onload = function() {
+                btn.disabled = false;
+                var msg = 'Не удалось загрузить APK';
+                var ok = false;
+                try {
+                  var data = JSON.parse(xhr.responseText);
+                  ok = !!data.ok;
+                  msg = data.message || msg;
+                } catch (_) {
+                  if (xhr.status >= 200 && xhr.status < 300) {
+                    ok = true;
+                    msg = 'APK передан на ТВ! Подтвердите установку на экране телевизора.';
+                  }
+                }
+                if (ok) {
+                  fill.style.width = '100%';
+                  pct.textContent = '100%';
+                  label.textContent = 'Готово!';
+                }
+                showUploadStatus(ok, msg);
+              };
+              xhr.onerror = function() {
+                btn.disabled = false;
+                showUploadStatus(false, 'Ошибка сети при передаче файла. Проверьте, что телефон и ТВ в одной Wi-Fi сети.');
+              };
+              xhr.send(file);
+            }
+
+            if (window.location.hash === '#update') {
+              setMode('update');
+            }
+            window.addEventListener('hashchange', function() {
+              if (window.location.hash === '#update') {
+                setMode('update');
+              }
+            });
           </script>
         </body>
         </html>
@@ -291,6 +571,9 @@ class CompanionAuthServer(
     """.trimIndent()
 
     companion object {
+        private const val MAX_HEADER_BYTES = 32_768
+        private const val MAX_APK_SIZE_BYTES = 150L * 1024L * 1024L
+
         fun generateQrBitmap(content: String, sizePx: Int = 420): Bitmap? {
             if (content.isBlank()) return null
             return runCatching {
@@ -304,6 +587,19 @@ class CompanionAuthServer(
                 }
                 bmp
             }.getOrNull()
+        }
+
+        fun launchApkInstaller(context: Context, apkFile: File): Result<Unit> = runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile,
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
         }
     }
 }

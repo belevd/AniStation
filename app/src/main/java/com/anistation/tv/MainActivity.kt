@@ -1,5 +1,6 @@
 package com.anistation.tv
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -37,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -50,6 +53,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.anistation.tv.data.AnimeRepository
@@ -65,6 +69,9 @@ import com.anistation.tv.ui.screens.ScheduleScreen
 import com.anistation.tv.ui.screens.SearchScreen
 import com.anistation.tv.ui.theme.AniColors
 import com.anistation.tv.ui.theme.AniStationTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 private enum class NavSection(val label: String, val icon: ImageVector) {
     HOME("Главная", Icons.Rounded.Home),
@@ -78,20 +85,54 @@ private enum class NavSection(val label: String, val icon: ImageVector) {
 private data class AnimeRoute(val providerId: String, val animeId: String)
 
 class MainActivity : ComponentActivity() {
+    private val pendingDeepLink = MutableStateFlow<AnimeRoute?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) {
+            handleDeepLinkIntent(intent)
+        }
         val repository = (application as AniStationApp).repository
         setContent {
             AniStationTheme {
-                AniStationRoot(repository = repository)
+                AniStationRoot(
+                    repository = repository,
+                    deepLinkFlow = pendingDeepLink.asStateFlow(),
+                    onConsumeDeepLink = { pendingDeepLink.value = null },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val segments = intent?.data
+            ?.takeIf { it.scheme == "anistation" && it.host == "anime" }
+            ?.pathSegments
+            ?: return
+        if (segments.size >= 2) {
+            val providerId = segments[0].trim()
+            val animeId = segments[1].trim()
+            if (providerId.isNotEmpty() && animeId.isNotEmpty()) {
+                pendingDeepLink.value = AnimeRoute(providerId = providerId, animeId = animeId)
             }
         }
     }
 }
 
 @Composable
-private fun AniStationRoot(repository: AnimeRepository) {
+private fun AniStationRoot(
+    repository: AnimeRepository,
+    deepLinkFlow: StateFlow<AnimeRoute?>,
+    onConsumeDeepLink: () -> Unit,
+) {
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
+    val pendingDeepLink by deepLinkFlow.collectAsState()
 
     var activeNav by remember { mutableStateOf(NavSection.HOME) }
     var pendingSearchQuery by remember { mutableStateOf("") }
@@ -112,6 +153,13 @@ private fun AniStationRoot(repository: AnimeRepository) {
         if (animeBackStack.isNotEmpty()) {
             animeBackStack.removeAt(animeBackStack.lastIndex)
         }
+    }
+
+    LaunchedEffect(pendingDeepLink) {
+        val route = pendingDeepLink ?: return@LaunchedEffect
+        activePlayback = null
+        openAnime(route.providerId, route.animeId)
+        onConsumeDeepLink()
     }
 
     // Layer 3: Fullscreen Cinema Video Player
@@ -149,6 +197,7 @@ private fun AniStationRoot(repository: AnimeRepository) {
     ) {
         TvNavigationRail(
             selected = activeNav,
+            profileName = settings.activeProfile.name,
             isLoggedIn = settings.yummyAccount.isLoggedIn,
             nickname = settings.yummyAccount.nickname,
             onSelect = { section ->
@@ -204,6 +253,7 @@ private fun AniStationRoot(repository: AnimeRepository) {
 @Composable
 private fun TvNavigationRail(
     selected: NavSection,
+    profileName: String,
     isLoggedIn: Boolean,
     nickname: String,
     onSelect: (NavSection) -> Unit,
@@ -255,27 +305,99 @@ private fun TvNavigationRail(
             }
         }
 
-        // Bottom account status indicator
+        // Bottom active profile & YummyAnime sync status pill (clickable -> Settings)
+        RailProfilePill(
+            profileName = profileName,
+            isLoggedIn = isLoggedIn,
+            nickname = nickname,
+            selected = selected == NavSection.SETTINGS,
+            onClick = { onSelect(NavSection.SETTINGS) },
+        )
+    }
+}
+
+@Composable
+private fun RailProfilePill(
+    profileName: String,
+    isLoggedIn: Boolean,
+    nickname: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+
+    val bg by animateColorAsState(
+        targetValue = when {
+            focused -> Color.White
+            selected -> AniColors.AccentCoralSoft
+            else -> AniColors.BgCard
+        },
+        animationSpec = tween(120),
+        label = "profilePillBg",
+    )
+    val titleColor = when {
+        focused -> AniColors.BgObsidian
+        else -> Color.White
+    }
+    val subColor = when {
+        focused -> AniColors.BgSurface
+        isLoggedIn -> AniColors.AccentEmerald
+        else -> AniColors.TextSecondary
+    }
+    val borderColor = when {
+        focused -> Color.White
+        selected -> AniColors.AccentCoral
+        else -> AniColors.BorderSubtle
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .border(if (focused || selected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .focusable(interactionSource = interactionSource)
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(AniColors.BgCard)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Person,
+                contentDescription = null,
+                tint = if (focused) AniColors.BgObsidian else AniColors.AccentCoral,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(
+                text = profileName,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
                     .background(if (isLoggedIn) AniColors.AccentEmerald else AniColors.TextMuted),
             )
             Text(
-                text = if (isLoggedIn) nickname else "Гость",
-                fontSize = 12.sp,
-                color = if (isLoggedIn) Color.White else AniColors.TextSecondary,
+                text = if (isLoggedIn) "Yummy: $nickname" else "Yummy: гость",
+                fontSize = 10.sp,
+                fontWeight = if (isLoggedIn) FontWeight.SemiBold else FontWeight.Normal,
+                color = subColor,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

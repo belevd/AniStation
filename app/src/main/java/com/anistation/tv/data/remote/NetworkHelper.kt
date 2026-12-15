@@ -5,13 +5,47 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.IOException
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+
+enum class DohProvider(
+    val id: String,
+    val labelRu: String,
+    val dohUrl: String?,
+    val bootstrapIps: List<String>,
+) {
+    OFF("off", "Системный DNS", null, emptyList()),
+    CLOUDFLARE(
+        "cloudflare",
+        "Cloudflare (1.1.1.1)",
+        "https://cloudflare-dns.com/dns-query",
+        listOf("1.1.1.1", "1.0.0.1"),
+    ),
+    GOOGLE(
+        "google",
+        "Google (8.8.8.8)",
+        "https://dns.google/dns-query",
+        listOf("8.8.8.8", "8.8.4.4"),
+    ),
+    ADGUARD(
+        "adguard",
+        "AdGuard DNS",
+        "https://dns.adguard-dns.com/dns-query",
+        listOf("94.140.14.14", "94.140.15.15"),
+    );
+
+    companion object {
+        fun fromId(id: String?): DohProvider = entries.firstOrNull { it.id == id } ?: OFF
+    }
+}
 
 object NetworkHelper {
     const val DEFAULT_USER_AGENT =
@@ -23,14 +57,51 @@ object NetworkHelper {
         coerceInputValues = true
     }
 
-    val okHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
+    @Volatile
+    var okHttpClient: OkHttpClient = buildDefaultClient()
+        private set
+
+    @Volatile
+    var activeDohProvider: DohProvider = DohProvider.OFF
+        private set
+
+    private fun buildDefaultClient(): OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    @Synchronized
+    fun configureDoh(provider: DohProvider) {
+        val dohUrl = provider.dohUrl
+        if (provider == DohProvider.OFF || dohUrl.isNullOrBlank()) {
+            okHttpClient = buildDefaultClient()
+            activeDohProvider = DohProvider.OFF
+            return
+        }
+
+        val configuredClient = runCatching {
+            val bootstrapClient = buildDefaultClient()
+            val dohDns = DnsOverHttps.Builder()
+                .client(bootstrapClient)
+                .url(dohUrl.toHttpUrl())
+                .bootstrapDnsHosts(provider.bootstrapIps.map { InetAddress.getByName(it) })
+                .build()
+
+            bootstrapClient.newBuilder()
+                .dns(dohDns)
+                .build()
+        }.getOrNull()
+
+        if (configuredClient != null) {
+            okHttpClient = configuredClient
+            activeDohProvider = provider
+        } else {
+            okHttpClient = buildDefaultClient()
+            activeDohProvider = DohProvider.OFF
+        }
     }
 
     fun normalizeUrl(raw: String?, defaultHost: String = "https://yummyani.me"): String {

@@ -8,11 +8,11 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface WatchHistoryDao {
-    @Query("SELECT * FROM anime_watch_state ORDER BY updatedAtMs DESC LIMIT :limit")
-    fun observeContinueWatching(limit: Int = 30): Flow<List<AnimeWatchStateEntity>>
+    @Query("SELECT * FROM anime_watch_state WHERE profileId = :profileId ORDER BY updatedAtMs DESC LIMIT :limit")
+    fun observeContinueWatching(limit: Int = 30, profileId: String = "default"): Flow<List<AnimeWatchStateEntity>>
 
-    @Query("SELECT * FROM anime_watch_state ORDER BY updatedAtMs DESC LIMIT :limit")
-    suspend fun getContinueWatchingSnapshot(limit: Int = 15): List<AnimeWatchStateEntity>
+    @Query("SELECT * FROM anime_watch_state WHERE profileId = :profileId ORDER BY updatedAtMs DESC LIMIT :limit")
+    suspend fun getContinueWatchingSnapshot(limit: Int = 15, profileId: String = "default"): List<AnimeWatchStateEntity>
 
     @Query("UPDATE anime_watch_state SET knownEpisodesCount = :knownCount, newEpisodesCount = :newCount WHERE compositeKey = :compositeKey")
     suspend fun updateEpisodeCounts(compositeKey: String, knownCount: Int, newCount: Int)
@@ -29,6 +29,9 @@ interface WatchHistoryDao {
     @Query("DELETE FROM anime_watch_state WHERE compositeKey = :compositeKey")
     suspend fun deleteAnimeWatchState(compositeKey: String)
 
+    @Query("DELETE FROM anime_watch_state WHERE profileId = :profileId")
+    suspend fun deleteWatchStatesForProfile(profileId: String)
+
     @Query("SELECT * FROM episode_progress WHERE compositeKey = :compositeKey")
     fun observeEpisodeProgress(compositeKey: String): Flow<List<EpisodeProgressEntity>>
 
@@ -37,18 +40,21 @@ interface WatchHistoryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEpisodeProgress(entity: EpisodeProgressEntity)
+
+    @Query("DELETE FROM episode_progress WHERE profileId = :profileId")
+    suspend fun deleteEpisodeProgressForProfile(profileId: String)
 }
 
 @Dao
 interface LibraryDao {
-    @Query("SELECT * FROM library_anime ORDER BY updatedAtMs DESC")
-    fun observeAll(): Flow<List<LibraryAnimeEntity>>
+    @Query("SELECT * FROM library_anime WHERE profileId = :profileId ORDER BY updatedAtMs DESC")
+    fun observeAll(profileId: String = "default"): Flow<List<LibraryAnimeEntity>>
 
-    @Query("SELECT * FROM library_anime WHERE listType = :listType ORDER BY updatedAtMs DESC")
-    fun observeByList(listType: String): Flow<List<LibraryAnimeEntity>>
+    @Query("SELECT * FROM library_anime WHERE profileId = :profileId AND listType = :listType ORDER BY updatedAtMs DESC")
+    fun observeByList(listType: String, profileId: String = "default"): Flow<List<LibraryAnimeEntity>>
 
-    @Query("SELECT * FROM library_anime WHERE isFavorite = 1 ORDER BY updatedAtMs DESC")
-    fun observeFavorites(): Flow<List<LibraryAnimeEntity>>
+    @Query("SELECT * FROM library_anime WHERE profileId = :profileId AND isFavorite = 1 ORDER BY updatedAtMs DESC")
+    fun observeFavorites(profileId: String = "default"): Flow<List<LibraryAnimeEntity>>
 
     @Query("SELECT * FROM library_anime WHERE compositeKey = :compositeKey LIMIT 1")
     fun observeEntry(compositeKey: String): Flow<LibraryAnimeEntity?>
@@ -64,4 +70,7 @@ interface LibraryDao {
 
     @Query("DELETE FROM library_anime WHERE compositeKey = :compositeKey")
     suspend fun delete(compositeKey: String)
+
+    @Query("DELETE FROM library_anime WHERE profileId = :profileId")
+    suspend fun deleteLibraryForProfile(profileId: String)
 }

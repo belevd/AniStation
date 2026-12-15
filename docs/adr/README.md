@@ -10,3 +10,4 @@
 | [0003](./0003-offline-first-room-and-cloud-sync.md) | Offline-first хранение прогресса (Room) + синхронизация YummyAnime | Accepted | 2026-12-13 |
 | [0004](./0004-tv-ux-and-qr-companion-auth.md) | TV-интерфейс (Compose TV), диапазоны серий и QR-вход по Wi-Fi | Accepted | 2026-12-13 |
 | [0005](./0005-release-versioning-and-signing.md) | Политика версионирования APK и постоянная релизная подпись | Accepted | 2026-12-15 |
+| [0006](./0006-tv-ecosystem-doh-updater-profiles.md) | Экосистема ТВ: Wi-Fi обновление APK, DoH, Watch Next и профили | Accepted | 2026-12-15 |

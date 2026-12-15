@@ -13,7 +13,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EpisodeProgressEntity::class,
         LibraryAnimeEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,12 +28,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE anime_watch_state ADD COLUMN profileId TEXT NOT NULL DEFAULT 'default'")
+                db.execSQL("ALTER TABLE episode_progress ADD COLUMN profileId TEXT NOT NULL DEFAULT 'default'")
+                db.execSQL("ALTER TABLE library_anime ADD COLUMN profileId TEXT NOT NULL DEFAULT 'default'")
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
             "anistation_tv.db",
         )
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .fallbackToDestructiveMigration()
             .build()
     }
