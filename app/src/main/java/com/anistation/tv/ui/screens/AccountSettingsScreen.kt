@@ -53,6 +53,9 @@ import com.anistation.tv.BuildConfig
 import com.anistation.tv.auth.CompanionAuthServer
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
+import com.anistation.tv.player.SubtitleBgPreset
+import com.anistation.tv.player.SubtitleSizePreset
+import com.anistation.tv.player.VideoAspectMode
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.theme.AniColors
@@ -470,15 +473,90 @@ fun AccountSettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("Автопереход на следующую серию", style = MaterialTheme.typography.titleMedium)
                         Text("5-секундный таймер в конце серии", style = MaterialTheme.typography.bodyMedium)
                     }
+                    Spacer(Modifier.width(16.dp))
                     TvActionButton(
                         text = if (settings.autoPlayNextEpisode) "Включён" else "Выключен",
                         selected = settings.autoPlayNextEpisode,
                         onClick = { scope.launch { repository.settingsStore.setAutoPlayNext(!settings.autoPlayNextEpisode) } },
                     )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Формат кадра по умолчанию", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val currentAspect = VideoAspectMode.fromStored(settings.aspectRatioMode)
+                        VideoAspectMode.entries.forEach { mode ->
+                            TvChip(
+                                text = mode.shortLabel,
+                                selected = currentAspect == mode,
+                                onClick = { scope.launch { repository.settingsStore.setAspectRatioMode(mode.storedValue) } },
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Пропуск филлеров", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Автоматически перепрыгивать филлерные серии в One Piece, Наруто, Блич",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    TvActionButton(
+                        text = if (settings.skipFillers) "Включён" else "Выключен",
+                        selected = settings.skipFillers,
+                        onClick = { scope.launch { repository.settingsStore.setSkipFillers(!settings.skipFillers) } },
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Размер субтитров", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val currentSubSize = SubtitleSizePreset.fromSp(settings.subtitleSizeSp)
+                        SubtitleSizePreset.entries.forEach { preset ->
+                            TvChip(
+                                text = preset.labelRu,
+                                selected = currentSubSize == preset,
+                                onClick = { scope.launch { repository.settingsStore.setSubtitleSizeSp(preset.sp) } },
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Фон субтитров", style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val currentSubBg = SubtitleBgPreset.fromOpacity(settings.subtitleBgOpacity)
+                        SubtitleBgPreset.entries.forEach { preset ->
+                            TvChip(
+                                text = preset.labelRu,
+                                selected = currentSubBg == preset,
+                                onClick = { scope.launch { repository.settingsStore.setSubtitleBgOpacity(preset.opacityPercent) } },
+                            )
+                        }
+                    }
                 }
             }
         }

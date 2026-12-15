@@ -13,6 +13,7 @@ data class PlaybackRequest(
     val startIndex: Int,
     val episodeGroups: List<EpisodeGroup> = emptyList(),
     val initialGroupIndex: Int = 0,
+    val otherTitles: List<String> = emptyList(),
 )
 
 /**
@@ -38,4 +39,46 @@ enum class VideoAspectMode(
         fun fromStored(value: Int): VideoAspectMode =
             entries.firstOrNull { it.storedValue == value } ?: FIT
     }
+}
+
+/**
+ * TV-readable subtitle font size presets (in SP).
+ */
+enum class SubtitleSizePreset(val sp: Int, val labelRu: String) {
+    SMALL(18, "Мелкий (18)"),
+    MEDIUM(22, "Средний (22)"),
+    LARGE(28, "Крупный (28)"),
+    XLARGE(34, "Огромный (34)"),
+    ;
+
+    companion object {
+        fun fromSp(sp: Int): SubtitleSizePreset =
+            entries.firstOrNull { it.sp == sp } ?: MEDIUM
+    }
+}
+
+/**
+ * Subtitle background opacity presets (0..100%) for legibility over bright anime scenes.
+ */
+enum class SubtitleBgPreset(val opacityPercent: Int, val labelRu: String) {
+    NONE(0, "Без фона"),
+    SEMI(65, "Полупрозрачный"),
+    SOLID(90, "Плотный тёмный"),
+    ;
+
+    companion object {
+        fun fromOpacity(opacity: Int): SubtitleBgPreset =
+            entries.firstOrNull { it.opacityPercent == opacity } ?: SEMI
+    }
+}
+
+/**
+ * In-player sleep timer modes.
+ */
+enum class SleepTimerMode(val labelRu: String, val durationMinutes: Int? = null, val episodesCount: Int? = null) {
+    OFF("Выкл"),
+    AFTER_CURRENT_EPISODE("После текущей серии", episodesCount = 1),
+    AFTER_2_EPISODES("Через 2 серии", episodesCount = 2),
+    MINUTES_30("Через 30 минут", durationMinutes = 30),
+    MINUTES_60("Через 60 минут", durationMinutes = 60),
 }

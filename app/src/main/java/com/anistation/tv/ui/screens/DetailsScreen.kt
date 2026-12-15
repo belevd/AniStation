@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.HighQuality
@@ -51,6 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -58,14 +61,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.EpisodeProgressEntity
 import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.FillerGuide
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.player.PlaybackRequest
+import com.anistation.tv.player.PlayerLogic
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.components.formatTimeMs
@@ -74,6 +81,7 @@ import com.anistation.tv.ui.components.providerShortName
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.abs
 
 private const val EPISODE_CHUNK_SIZE = 50
 
@@ -85,8 +93,6 @@ fun DetailsScreen(
     onBack: () -> Unit,
     onPlay: (PlaybackRequest) -> Unit,
 ) {
-    BackHandler(onBack = onBack)
-
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val watchState by repository.observeAnimeWatchState(providerId, animeId).collectAsState(initial = null)
@@ -102,8 +108,13 @@ fun DetailsScreen(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var selectedGroupIndex by remember { mutableIntStateOf(0) }
     var selectedChunkIndex by remember { mutableIntStateOf(0) }
+    var restoredFromWatchState by remember(providerId, animeId) { mutableStateOf(false) }
     var showListPicker by remember { mutableStateOf(false) }
     var showQualityPicker by remember { mutableStateOf(false) }
+    var showJumpDialog by remember(providerId, animeId) { mutableStateOf(false) }
+    var jumpInput by remember(providerId, animeId) { mutableStateOf("") }
+
+    BackHandler(enabled = !showJumpDialog, onBack = onBack)
 
     fun loadDetails() {
         scope.launch {
@@ -112,36 +123,6 @@ fun DetailsScreen(
             runCatching { repository.getAnimeDetails(providerId, animeId) }
                 .onSuccess { loaded ->
                     details = loaded
-                    // Restore user's last used translation/player group if available
-                    val lastTrans = watchState?.lastTranslationName
-                    val lastPlayer = watchState?.lastPlayerName
-                    if (!lastTrans.isNullOrBlank() && loaded.episodeGroups.isNotEmpty()) {
-                        val exactIdx = if (!lastPlayer.isNullOrBlank()) {
-                            loaded.episodeGroups.indexOfFirst {
-                                it.translationName.equals(lastTrans, ignoreCase = true) &&
-                                    it.playerName.equals(lastPlayer, ignoreCase = true)
-                            }
-                        } else {
-                            -1
-                        }
-                        val idx = if (exactIdx >= 0) {
-                            exactIdx
-                        } else {
-                            loaded.episodeGroups.indexOfFirst {
-                                it.translationName.equals(lastTrans, ignoreCase = true)
-                            }
-                        }
-                        if (idx >= 0) selectedGroupIndex = idx
-                    }
-                    // Jump directly to the episode range tab containing the last watched episode!
-                    val activeEpisodes = loaded.episodeGroups.getOrNull(selectedGroupIndex)?.episodes.orEmpty()
-                    val lastEpNum = watchState?.lastEpisodeNumber
-                    if (!lastEpNum.isNullOrBlank() && activeEpisodes.isNotEmpty()) {
-                        val epIdx = activeEpisodes.indexOfFirst { it.numberLabel == lastEpNum }
-                        if (epIdx >= 0) {
-                            selectedChunkIndex = epIdx / EPISODE_CHUNK_SIZE
-                        }
-                    }
                 }
                 .onFailure { err ->
                     errorMsg = err.message ?: "Не удалось загрузить данные аниме"
@@ -152,6 +133,48 @@ fun DetailsScreen(
 
     LaunchedEffect(providerId, animeId) {
         loadDetails()
+    }
+
+    // Restore user's last watched translation/player group & episode chunk even if Room emits watchState after details
+    LaunchedEffect(details, watchState) {
+        val loaded = details ?: return@LaunchedEffect
+        val state = watchState ?: return@LaunchedEffect
+        if (restoredFromWatchState) return@LaunchedEffect
+
+        var resolvedGroupIndex = selectedGroupIndex
+        val lastTrans = state.lastTranslationName
+        val lastPlayer = state.lastPlayerName
+        if (lastTrans.isNotBlank() && loaded.episodeGroups.isNotEmpty()) {
+            val exactIdx = if (lastPlayer.isNotBlank()) {
+                loaded.episodeGroups.indexOfFirst {
+                    it.translationName.equals(lastTrans, ignoreCase = true) &&
+                        it.playerName.equals(lastPlayer, ignoreCase = true)
+                }
+            } else {
+                -1
+            }
+            val idx = if (exactIdx >= 0) {
+                exactIdx
+            } else {
+                loaded.episodeGroups.indexOfFirst {
+                    it.translationName.equals(lastTrans, ignoreCase = true)
+                }
+            }
+            if (idx >= 0) {
+                resolvedGroupIndex = idx
+                selectedGroupIndex = idx
+            }
+        }
+
+        val activeEpisodes = loaded.episodeGroups.getOrNull(resolvedGroupIndex)?.episodes.orEmpty()
+        val lastEpNum = state.lastEpisodeNumber
+        if (lastEpNum.isNotBlank() && activeEpisodes.isNotEmpty()) {
+            val epIdx = activeEpisodes.indexOfFirst { it.numberLabel == lastEpNum }
+            if (epIdx >= 0) {
+                selectedChunkIndex = epIdx / EPISODE_CHUNK_SIZE
+            }
+        }
+        restoredFromWatchState = true
     }
 
     Box(
@@ -187,6 +210,9 @@ fun DetailsScreen(
         }
 
         val item = currentDetails.item
+        val allOtherTitles = remember(item.originalTitle, currentDetails.otherTitles) {
+            (listOfNotNull(item.originalTitle) + currentDetails.otherTitles).distinct()
+        }
         val groups = currentDetails.episodeGroups
         val activeGroup = groups.getOrNull(selectedGroupIndex) ?: groups.firstOrNull()
         val episodes = activeGroup?.episodes.orEmpty()
@@ -198,13 +224,23 @@ fun DetailsScreen(
             ?: currentDetails.userListStatus
         val isFav = libraryEntry?.isFavorite ?: currentDetails.isFavorite
 
-        // Compute smart primary CTA ("Continue Episode N" vs "Watch Episode 1")
-        val resumeIndex = remember(episodes, watchState) {
+        // Compute smart primary CTA ("Continue Episode N" vs "Watch Episode 1"), respecting skipFillers
+        val resumeIndex = remember(episodes, watchState, settings.skipFillers, item.title, allOtherTitles) {
             val savedNum = watchState?.lastEpisodeNumber ?: return@remember 0
             val found = episodes.indexOfFirst { it.numberLabel == savedNum }
-            if (found < 0) 0
-            else if (watchState?.isCompleted == true && found + 1 < episodes.size) found + 1
-            else found
+            when {
+                found < 0 -> 0
+                watchState?.isCompleted == true && found + 1 < episodes.size -> {
+                    PlayerLogic.findNextPlayableEpisodeIndex(
+                        episodes = episodes,
+                        currentIndex = found,
+                        skipFillers = settings.skipFillers,
+                    ) { ep ->
+                        FillerGuide.isFiller(item.title, allOtherTitles, ep.numberSort)
+                    } ?: (found + 1).coerceAtMost((episodes.size - 1).coerceAtLeast(0))
+                }
+                else -> found
+            }
         }
         val ctaLabel = remember(episodes, watchState, resumeIndex) {
             val ep = episodes.getOrNull(resumeIndex)
@@ -365,6 +401,7 @@ fun DetailsScreen(
                                                     0,
                                                     (groups.size - 1).coerceAtLeast(0),
                                                 ),
+                                                otherTitles = currentDetails.otherTitles,
                                             ),
                                         )
                                     }
@@ -465,6 +502,7 @@ fun DetailsScreen(
                                     onClick = {
                                         selectedGroupIndex = idx
                                         selectedChunkIndex = 0
+                                        restoredFromWatchState = true
                                     },
                                 )
                             }
@@ -477,7 +515,27 @@ fun DetailsScreen(
             if (chunks.size > 1) {
                 item(key = "episode_chunks") {
                     Column {
-                        Text("Диапазон серий", style = MaterialTheme.typography.titleMedium, color = AniColors.TextSecondary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Диапазон серий",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = AniColors.TextSecondary,
+                            )
+                            if (episodes.size > 20) {
+                                TvActionButton(
+                                    text = "К серии №...",
+                                    icon = Icons.Rounded.Dialpad,
+                                    onClick = {
+                                        jumpInput = ""
+                                        showJumpDialog = true
+                                    },
+                                )
+                            }
+                        }
                         Spacer(Modifier.height(8.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             itemsIndexed(chunks) { cIdx, chunk ->
@@ -487,7 +545,10 @@ fun DetailsScreen(
                                     text = "$firstNum–$lastNum",
                                     selected = cIdx == safeChunkIdx,
                                     accentColor = AniColors.AccentCyan,
-                                    onClick = { selectedChunkIndex = cIdx },
+                                    onClick = {
+                                        selectedChunkIndex = cIdx
+                                        restoredFromWatchState = true
+                                    },
                                 )
                             }
                         }
@@ -498,10 +559,26 @@ fun DetailsScreen(
             // Episode Grid (5 columns per row for smooth TV D-pad navigation)
             if (visibleEpisodes.isNotEmpty()) {
                 item(key = "episodes_header") {
-                    Text(
-                        text = "Серии (${activeGroup?.translationName.orEmpty()})",
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Серии (${activeGroup?.translationName.orEmpty()})",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                        if (chunks.size <= 1 && episodes.size > 20) {
+                            TvActionButton(
+                                text = "К серии №...",
+                                icon = Icons.Rounded.Dialpad,
+                                onClick = {
+                                    jumpInput = ""
+                                    showJumpDialog = true
+                                },
+                            )
+                        }
+                    }
                 }
 
                 val rows = visibleEpisodes.chunked(5)
@@ -512,10 +589,12 @@ fun DetailsScreen(
                     ) {
                         rowItems.forEachIndexed { colIndex, ep ->
                             val absoluteIndex = safeChunkIdx * EPISODE_CHUNK_SIZE + rowIndex * 5 + colIndex
+                            val isFiller = FillerGuide.isFiller(item.title, allOtherTitles, ep.numberSort)
                             EpisodeGridCard(
                                 episode = ep,
                                 progress = progressByEp[ep.numberLabel],
                                 isLastWatched = watchState?.lastEpisodeNumber == ep.numberLabel,
+                                isFiller = isFiller,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     onPlay(
@@ -528,6 +607,7 @@ fun DetailsScreen(
                                                 0,
                                                 (groups.size - 1).coerceAtLeast(0),
                                             ),
+                                            otherTitles = currentDetails.otherTitles,
                                         ),
                                     )
                                 },
@@ -549,6 +629,256 @@ fun DetailsScreen(
                 }
             }
         }
+
+        if (showJumpDialog) {
+            QuickJumpEpisodeOverlay(
+                jumpInput = jumpInput,
+                episodes = episodes,
+                animeTitle = item.title,
+                otherTitles = allOtherTitles,
+                onInputChange = { jumpInput = it },
+                onPlayEpisode = { matchedIndex ->
+                    showJumpDialog = false
+                    onPlay(
+                        PlaybackRequest(
+                            anime = item,
+                            episodes = episodes,
+                            startIndex = matchedIndex,
+                            episodeGroups = groups,
+                            initialGroupIndex = selectedGroupIndex.coerceIn(
+                                0,
+                                (groups.size - 1).coerceAtLeast(0),
+                            ),
+                            otherTitles = currentDetails.otherTitles,
+                        ),
+                    )
+                },
+                onShowInList = { matchedIndex ->
+                    selectedChunkIndex = matchedIndex / EPISODE_CHUNK_SIZE
+                    restoredFromWatchState = true
+                    showJumpDialog = false
+                },
+                onDismiss = { showJumpDialog = false },
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuickJumpEpisodeOverlay(
+    jumpInput: String,
+    episodes: List<EpisodeSource>,
+    animeTitle: String,
+    otherTitles: List<String>,
+    onInputChange: (String) -> Unit,
+    onPlayEpisode: (Int) -> Unit,
+    onShowInList: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val firstKeyFocusRequester = remember { FocusRequester() }
+        LaunchedEffect(Unit) {
+            runCatching { firstKeyFocusRequester.requestFocus() }
+        }
+
+        val targetNum = jumpInput.toIntOrNull()
+        val matchResult = remember(jumpInput, episodes) {
+            if (targetNum == null || episodes.isEmpty()) {
+                null
+            } else {
+                val exactIdx = episodes.indexOfFirst {
+                    it.numberLabel.trim() == jumpInput || it.numberSort == targetNum.toDouble()
+                }
+                if (exactIdx >= 0) {
+                    exactIdx to true
+                } else {
+                    val nearestIdx = episodes.indices.minByOrNull { idx ->
+                        abs(episodes[idx].numberSort - targetNum.toDouble())
+                    } ?: -1
+                    if (nearestIdx >= 0) nearestIdx to false else null
+                }
+            }
+        }
+        val matchedIndex = matchResult?.first ?: -1
+        val isExactMatch = matchResult?.second == true
+        val matchedEpisode = episodes.getOrNull(matchedIndex)
+        val matchedIsFiller = matchedEpisode != null &&
+            FillerGuide.isFiller(animeTitle, otherTitles, matchedEpisode.numberSort)
+
+        fun appendDigit(digit: String) {
+            if (jumpInput == "0") {
+                onInputChange(digit)
+            } else if (jumpInput.length < 4) {
+                onInputChange(jumpInput + digit)
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(560.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Dialpad,
+                            contentDescription = null,
+                            tint = AniColors.AccentCyan,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text("Переход к серии", style = MaterialTheme.typography.headlineSmall)
+                    }
+                    Text(
+                        text = "Всего: ${episodes.size}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextMuted,
+                    )
+                }
+
+                // Large typed episode number readout + match preview
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AniColors.BgObsidian)
+                        .border(
+                            width = 1.dp,
+                            color = if (matchedEpisode != null) AniColors.AccentCyan.copy(alpha = 0.6f) else AniColors.BorderSubtle,
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = jumpInput.ifEmpty { "—" },
+                        fontSize = 36.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (jumpInput.isNotEmpty()) Color.White else AniColors.TextMuted,
+                        maxLines = 1,
+                    )
+                    val previewText = when {
+                        matchedEpisode != null -> {
+                            val prefix = if (isExactMatch) "Найдена" else "Ближайшая"
+                            val fillerSuffix = if (matchedIsFiller) " • Филлер" else ""
+                            "$prefix: Серия ${matchedEpisode.numberLabel}$fillerSuffix"
+                        }
+                        else -> {
+                            val firstLabel = episodes.firstOrNull()?.numberLabel ?: "1"
+                            val lastLabel = episodes.lastOrNull()?.numberLabel ?: "${episodes.size}"
+                            "Введите номер серии ($firstLabel–$lastLabel)"
+                        }
+                    }
+                    val previewColor = when {
+                        matchedEpisode == null -> AniColors.TextSecondary
+                        matchedIsFiller -> AniColors.AccentGold
+                        isExactMatch -> AniColors.AccentEmerald
+                        else -> AniColors.AccentCyan
+                    }
+                    Text(
+                        text = previewText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = previewColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                // 3x4 TV remote keypad grid
+                val keypadRows = listOf(
+                    listOf("1", "2", "3"),
+                    listOf("4", "5", "6"),
+                    listOf("7", "8", "9"),
+                    listOf("⌫", "0", "C"),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    keypadRows.forEach { rowKeys ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            rowKeys.forEach { key ->
+                                val keyModifier = if (key == "1") {
+                                    Modifier
+                                        .weight(1f)
+                                        .focusRequester(firstKeyFocusRequester)
+                                } else {
+                                    Modifier.weight(1f)
+                                }
+                                TvActionButton(
+                                    text = key,
+                                    modifier = keyModifier,
+                                    onClick = {
+                                        when (key) {
+                                            "⌫" -> if (jumpInput.isNotEmpty()) onInputChange(jumpInput.dropLast(1))
+                                            "C" -> onInputChange("")
+                                            else -> appendDigit(key)
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Bottom action buttons
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (matchedIndex >= 0) {
+                        TvActionButton(
+                            text = "Открыть серию",
+                            primary = true,
+                            modifier = Modifier.weight(1.1f),
+                            onClick = { onPlayEpisode(matchedIndex) },
+                        )
+                        TvActionButton(
+                            text = "Показать в списке",
+                            selected = true,
+                            modifier = Modifier.weight(1.2f),
+                            onClick = { onShowInList(matchedIndex) },
+                        )
+                    } else {
+                        Text(
+                            text = "Введите номер серии",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AniColors.TextMuted,
+                            modifier = Modifier
+                                .weight(2.3f)
+                                .padding(horizontal = 4.dp),
+                        )
+                    }
+                    TvActionButton(
+                        text = "Закрыть",
+                        modifier = Modifier.weight(0.8f),
+                        onClick = onDismiss,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -557,6 +887,7 @@ private fun EpisodeGridCard(
     episode: EpisodeSource,
     progress: EpisodeProgressEntity?,
     isLastWatched: Boolean,
+    isFiller: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -575,6 +906,7 @@ private fun EpisodeGridCard(
         focused -> Color.White
         isLastWatched -> AniColors.AccentCoral
         isWatched -> AniColors.AccentEmerald.copy(alpha = 0.5f)
+        isFiller -> AniColors.AccentGold.copy(alpha = 0.5f)
         else -> AniColors.BorderSubtle
     }
 
@@ -599,14 +931,47 @@ private fun EpisodeGridCard(
                 color = textColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
-            if (isWatched) {
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "Просмотрено",
-                    tint = if (focused) AniColors.AccentEmerald else AniColors.AccentEmerald,
-                    modifier = Modifier.size(16.dp),
-                )
+            if (isFiller || isWatched) {
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (isFiller) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (focused) AniColors.AccentGold.copy(alpha = 0.28f)
+                                    else AniColors.AccentGold.copy(alpha = 0.16f),
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = AniColors.AccentGold.copy(alpha = 0.75f),
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "Филлер",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (focused) Color(0xFF92400E) else AniColors.AccentGold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (isWatched) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Просмотрено",
+                            tint = AniColors.AccentEmerald,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
             }
         }
 
