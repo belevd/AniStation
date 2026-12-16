@@ -98,9 +98,9 @@ fun LibraryScreen(
         val targetKey = state.lastFocusedKey ?: return@LaunchedEffect
         withFrameNanos { }
         withFrameNanos { }
-        val focused = focusRequesters.containsKey(targetKey) && runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
-        if (!focused) {
-            runCatching { focusRequesters.values.firstOrNull()?.requestFocus() }
+        if (focusRequesters.containsKey(targetKey)) {
+            runCatching { focusRequesters[targetKey]?.requestFocus() }
+            state.lastFocusedKey = null
         }
     }
 
@@ -388,9 +388,9 @@ fun CatalogScreen(
         val targetKey = state.lastFocusedKey ?: return@LaunchedEffect
         withFrameNanos { }
         withFrameNanos { }
-        val focused = focusRequesters.containsKey(targetKey) && runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
-        if (!focused) {
-            runCatching { focusRequesters.values.firstOrNull()?.requestFocus() }
+        if (focusRequesters.containsKey(targetKey)) {
+            runCatching { focusRequesters[targetKey]?.requestFocus() }
+            state.lastFocusedKey = null
         }
     }
 

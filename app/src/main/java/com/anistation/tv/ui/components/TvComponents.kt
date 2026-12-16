@@ -7,7 +7,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -40,11 +39,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -179,7 +178,7 @@ fun TvActionButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.05f else 1f, tween(130), label = "btnScale")
+    val scaleState = animateFloatAsState(if (focused) 1.035f else 1f, tween(130), label = "btnScale")
 
     val bgColor by animateColorAsState(
         targetValue = when {
@@ -207,10 +206,13 @@ fun TvActionButton(
 
     Surface(
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(RoundedCornerShape(12.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource),
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         color = bgColor,
         border = BorderStroke(if (focused) 2.dp else 1.dp, borderColor),
@@ -250,7 +252,7 @@ fun TvChip(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.06f else 1f, tween(120), label = "chipScale")
+    val scaleState = animateFloatAsState(if (focused) 1.04f else 1f, tween(120), label = "chipScale")
 
     val bg = when {
         focused -> Color.White
@@ -270,12 +272,15 @@ fun TvChip(
 
     Box(
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
             .border(if (focused) 2.dp else 1.dp, border, RoundedCornerShape(999.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -301,7 +306,7 @@ fun AnimePosterCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.07f else 1f, tween(150), label = "posterScale")
+    val scaleState = animateFloatAsState(if (focused) 1.04f else 1f, tween(140), label = "posterScale")
 
     LaunchedEffect(focused) {
         if (focused) {
@@ -313,10 +318,13 @@ fun AnimePosterCard(
     Column(
         modifier = modifier
             .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource),
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
@@ -419,6 +427,7 @@ fun AnimePosterCard(
             text = item.title,
             style = MaterialTheme.typography.labelLarge,
             color = if (focused) Color.White else AniColors.TextPrimary,
+            minLines = 2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             lineHeight = 17.sp,
@@ -436,13 +445,17 @@ fun ContinueWatchingCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.05f else 1f, tween(150), label = "cwScale")
+    val scaleState = animateFloatAsState(if (focused) 1.035f else 1f, tween(140), label = "cwScale")
 
     Box(
         modifier = modifier
             .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
             .height(156.dp)
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(RoundedCornerShape(16.dp))
             .background(AniColors.BgCard)
             .border(
@@ -451,8 +464,7 @@ fun ContinueWatchingCard(
                 shape = RoundedCornerShape(16.dp),
             )
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource),
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
     ) {
         AnimeCoverImage(
             url = entry.posterUrl,

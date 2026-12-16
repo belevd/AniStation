@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -64,11 +63,11 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -831,7 +830,10 @@ fun DetailsScreen(
                                 text = "Порядок просмотра и связанные",
                                 style = MaterialTheme.typography.headlineSmall,
                             )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
                                 items(
                                     items = relatedItems,
                                     key = { rel -> "${rel.providerId}:${rel.id}" },
@@ -855,7 +857,10 @@ fun DetailsScreen(
                                 text = "Похожие аниме",
                                 style = MaterialTheme.typography.headlineSmall,
                             )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            LazyRow(
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
                                 items(
                                     items = recommendedItems,
                                     key = { rec -> rec.compositeKey },
@@ -1093,7 +1098,7 @@ private fun DubbingPickerRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "dubRowScale")
+    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "dubRowScale")
 
     val bg = when {
         focused -> Color.White
@@ -1113,13 +1118,16 @@ private fun DubbingPickerRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .focusRequester(focusRequester)
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
@@ -1323,7 +1331,7 @@ private fun EpisodeRangeTile(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.04f else 1f, tween(120), label = "rangeTileScale")
+    val scaleState = animateFloatAsState(if (focused) 1.035f else 1f, tween(120), label = "rangeTileScale")
 
     val isCompleted = totalCount > 0 && watchedCount >= totalCount
     val fraction = if (totalCount > 0) (watchedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) else 0f
@@ -1360,13 +1368,16 @@ private fun EpisodeRangeTile(
 
     Column(
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .focusRequester(focusRequester)
             .clip(RoundedCornerShape(14.dp))
             .background(bg)
             .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(14.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -1678,7 +1689,6 @@ private fun EpisodeGridCard(
             .background(bg)
             .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(
@@ -1780,14 +1790,17 @@ private fun RelatedAnimeCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scale by animateFloatAsState(if (focused) 1.07f else 1f, tween(150), label = "relatedScale")
+    val scaleState = animateFloatAsState(if (focused) 1.04f else 1f, tween(140), label = "relatedScale")
 
     Column(
         modifier = modifier
             .width(156.dp)
-            .scale(scale)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource),
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
     ) {
         Box(
             modifier = Modifier
@@ -1864,6 +1877,7 @@ private fun RelatedAnimeCard(
             text = item.title,
             style = MaterialTheme.typography.labelLarge,
             color = if (focused) Color.White else AniColors.TextPrimary,
+            minLines = 2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             lineHeight = 17.sp,
