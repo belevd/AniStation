@@ -137,11 +137,12 @@ private enum class ActiveSettingsDialog {
 }
 
 private val QUALITY_OPTIONS = listOf(
-    PickerOption(0, "Авто", "Подбирать оптимальное доступное качество"),
-    PickerOption(1080, "1080p", "Full HD — максимальная чёткость"),
-    PickerOption(720, "720p", "HD — стабильный поток при средней скорости"),
-    PickerOption(480, "480p", "SD — быстрый старт"),
-    PickerOption(360, "360p", "Экономия трафика"),
+    PickerOption(2160, "Макс (до 4K)", "Максимальное доступное качество: 4K / 2K / 1080p"),
+    PickerOption(1440, "1440p (2K)", "Quad HD / Full HD — высокая чёткость для ТВ"),
+    PickerOption(1080, "1080p (Full HD)", "Оптимальное качество Full HD для телевизора"),
+    PickerOption(720, "720p (HD)", "Стабильный поток при средней скорости"),
+    PickerOption(480, "480p", "SD — быстрый старт и экономия трафика"),
+    PickerOption(0, "Авто", "Адаптивный выбор качества под текущую сеть"),
 )
 
 private fun qualityLabel(quality: Int): String =

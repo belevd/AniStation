@@ -245,4 +245,94 @@ object PlayerLogic {
             frameIndex = frameNum,
         )
     }
+
+    /**
+     * Formats video vertical resolution into a clear TV label (`2160p (4K)`, `1440p (2K)`, `1080p`, etc.).
+     */
+    fun formatResolutionLabel(height: Int): String = when {
+        height >= 2160 -> "${height}p (4K)"
+        height >= 1440 -> "${height}p (2K)"
+        height > 0 -> "${height}p"
+        else -> "Авто"
+    }
+
+    private val DUB_PREFIX_REGEX = Regex(
+        """^(?:озвучка|дубляж|субтитры|суб\.?|sub|subs|dub|dubbing)\s*[:\-–]?\s*""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private fun normalizeTranslationKey(raw: String): String {
+        val cleaned = DUB_PREFIX_REGEX.replace(raw.trim().lowercase().replace('ё', 'е'), "")
+            .replace(Regex("[^\\p{L}\\p{N}]+"), "")
+        return when (cleaned) {
+            "aniliberty", "анилибрия", "анилиберти" -> "anilibria"
+            "дримкаст" -> "dreamcast"
+            "anidubonline", "анидаб" -> "anidub"
+            "vost", "анимевост" -> "animevost"
+            else -> cleaned
+        }
+    }
+
+    /**
+     * Finds a backup `(groupIndex, episodeIndex)` for [currentEpisode] when the active player fails
+     * to extract or play a stream (e.g., CVH/Aksor episode unavailable -> seamlessly fall back to
+     * another player carrying the same dubbing/translation such as AniLibria HLS or Kodik).
+     */
+    fun findFallbackEpisodeGroup(
+        groups: List<EpisodeGroup>,
+        failedGroupIndices: Set<Int>,
+        currentGroupIndex: Int,
+        currentEpisode: EpisodeSource,
+    ): Pair<Int, Int>? {
+        if (groups.size <= 1) return null
+        val currentGroup = groups.getOrNull(currentGroupIndex)
+        val targetTrans = normalizeTranslationKey(
+            currentGroup?.translationName?.ifBlank { currentEpisode.translationName } ?: currentEpisode.translationName,
+        )
+        val currentIsSub = (currentGroup?.translationName ?: currentEpisode.translationName)
+            .contains("субтитр", ignoreCase = true)
+
+        var bestCandidate: Triple<Int, Int, Int>? = null // (score, groupIdx, epIdx)
+
+        groups.forEachIndexed { idx, group ->
+            if (idx == currentGroupIndex || idx in failedGroupIndices || group.episodes.isEmpty()) return@forEachIndexed
+            val epIdx = group.episodes.indexOfFirst { isSameEpisode(it, currentEpisode) }
+            if (epIdx < 0) return@forEachIndexed
+
+            val candidateTrans = normalizeTranslationKey(group.translationName)
+            val candidateIsSub = group.translationName.contains("субтитр", ignoreCase = true)
+            val sameTranslation = targetTrans.isNotBlank() && candidateTrans == targetTrans
+            val partialTranslation = !sameTranslation &&
+                targetTrans.length >= 3 &&
+                candidateTrans.length >= 3 &&
+                (candidateTrans.contains(targetTrans) || targetTrans.contains(candidateTrans))
+
+            // Require at least a matching translation/dubbing (or both subtitles) so we never
+            // silently switch the viewer to a completely unrelated voiceover.
+            if (!sameTranslation && !partialTranslation && !(currentIsSub && candidateIsSub)) {
+                return@forEachIndexed
+            }
+
+            val transBoost = when {
+                sameTranslation -> 10_000
+                partialTranslation -> 6_000
+                else -> 3_000
+            }
+            val lowerPlayer = group.playerName.lowercase()
+            val playerReliabilityBoost = when {
+                lowerPlayer.contains("anilibria") || lowerPlayer.contains("прямой hls") -> 500
+                lowerPlayer.contains("cvh") -> 400
+                lowerPlayer.contains("aksor") -> 350
+                lowerPlayer.contains("kodik") -> 300
+                lowerPlayer.contains("alloha") -> 200
+                else -> 100
+            }
+            val totalScore = transBoost + playerReliabilityBoost
+            if (bestCandidate == null || totalScore > bestCandidate!!.first) {
+                bestCandidate = Triple(totalScore, idx, epIdx)
+            }
+        }
+
+        return bestCandidate?.let { it.second to it.third }
+    }
 }

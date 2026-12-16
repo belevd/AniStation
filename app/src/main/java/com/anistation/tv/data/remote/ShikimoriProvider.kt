@@ -17,6 +17,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -31,6 +32,8 @@ import java.util.Calendar
  */
 class ShikimoriProvider(
     private val yummyProvider: YummyAnimeProvider,
+    private val aniLibriaProvider: AniLibriaProvider? = null,
+    private val cvhExtractor: CvhStreamExtractor = CvhStreamExtractor(),
 ) : AnimeProvider {
 
     companion object {
@@ -289,6 +292,39 @@ class ShikimoriProvider(
             runCatching { yummyProvider.getAnimeDetails(yummyMatch.id).episodeGroups }.getOrElse { emptyList() }
         } else {
             emptyList()
+        }.ifEmpty {
+            // Fallback directly to CVH (by MAL/Shikimori ID) + AniLibria 1080p when YummyAnime has no match
+            val cvhDeferred = async {
+                val shikiId = baseItem.shikimoriId ?: return@async emptyList()
+                withTimeoutOrNull(3_500L) {
+                    runCatching { cvhExtractor.fetchGroupsByMalId(shikiId) }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
+            val libriaDeferred = async {
+                val libria = aniLibriaProvider ?: return@async emptyList()
+                withTimeoutOrNull(3_500L) {
+                    runCatching {
+                        val matched = libria.findByExternalIds(
+                            shikimoriId = baseItem.shikimoriId,
+                            anilibriaAlias = baseItem.anilibriaAlias,
+                            title = baseItem.title,
+                        ) ?: return@runCatching emptyList()
+                        libria.getAnimeDetails(matched.id).episodeGroups.map { group ->
+                            val maxRank = group.episodes.flatMap { it.directStreams }.maxOfOrNull { it.qualityRank } ?: 1080
+                            group.copy(
+                                id = "anilibria_direct::hls",
+                                translationName = "Озвучка AniLibria",
+                                playerName = "AniLibria HLS",
+                                maxQualityHint = "${maxRank}p",
+                            )
+                        }
+                    }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
+            YummyAnimeProvider.sortEpisodeGroupsForQuality(
+                groups = (libriaDeferred.await() + cvhDeferred.await()).distinctBy { it.id },
+                preferredQuality = 2160,
+            )
         }
 
         val enrichedItem = if (yummyMatch?.anilibriaAlias != null && baseItem.anilibriaAlias == null) {

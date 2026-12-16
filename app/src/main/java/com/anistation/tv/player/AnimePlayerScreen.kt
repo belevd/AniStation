@@ -103,6 +103,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -161,7 +162,11 @@ private sealed interface PlayerQualityOption {
     data class StreamChoice(val stream: VideoStream) : PlayerQualityOption {
         override val id: String = "stream:${stream.url}"
         override val label: String = stream.qualityLabel
-        override val detail: String = if (stream.isHls) "HLS поток" else "MP4 поток"
+        override val detail: String = when {
+            stream.isDash -> "DASH поток"
+            stream.isHls -> "HLS поток"
+            else -> "MP4 поток"
+        }
         override val rank: Int = stream.qualityRank
     }
 
@@ -172,7 +177,7 @@ private sealed interface PlayerQualityOption {
         val bitrateBps: Int,
     ) : PlayerQualityOption {
         override val id: String = "track:${height}_$trackIndex"
-        override val label: String = "${height}p"
+        override val label: String = PlayerLogic.formatResolutionLabel(height)
         override val detail: String? = bitrateBps.takeIf { it > 0 }?.let {
             val mbps = it / 1_000_000.0
             if (mbps >= 1.0) String.format(java.util.Locale.US, "%.1f Мбит/с", mbps)
@@ -298,9 +303,12 @@ fun AnimePlayerScreen(
     }
     var hlsTrackOptions by remember { mutableStateOf<List<PlayerQualityOption.HlsTrackChoice>>(emptyList()) }
     var selectedHlsTrackHeight by remember { mutableStateOf<Int?>(null) } // null = Auto adaptive
+    var userSelectedAutoQuality by remember { mutableStateOf(false) }
     var activeVideoHeight by remember { mutableIntStateOf(0) }
     var fallbackIframeUrl by remember { mutableStateOf<String?>(null) }
     var useWebViewFallback by remember { mutableStateOf(false) }
+    var lastFailedEpisodeNumber by remember(request) { mutableStateOf<String?>(null) }
+    val failedGroupIndicesForEpisode = remember(request) { mutableSetOf<Int>() }
 
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -510,25 +518,57 @@ fun AnimePlayerScreen(
         return true
     }
 
-    fun applyHlsQualityPreference(preferredHeight: Int?) {
+    fun applyHlsQualityPreference(preferredHeight: Int?, tracksOverride: List<PlayerQualityOption.HlsTrackChoice> = hlsTrackOptions) {
         val builder = exoPlayer.trackSelectionParameters.buildUpon()
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
         if (preferredHeight == null || preferredHeight <= 0) {
             builder.clearVideoSizeConstraints()
+            builder.setForceHighestSupportedBitrate(false)
             selectedHlsTrackHeight = null
         } else {
-            val exactTrack = hlsTrackOptions.firstOrNull { it.height == preferredHeight }
-                ?: hlsTrackOptions.filter { it.height <= preferredHeight }.maxByOrNull { it.height }
-                ?: hlsTrackOptions.minByOrNull { kotlin.math.abs(it.height - preferredHeight) }
+            val exactTrack = tracksOverride.firstOrNull { it.height == preferredHeight }
+                ?: tracksOverride.filter { it.height <= preferredHeight }.maxByOrNull { it.height }
+                ?: tracksOverride.minByOrNull { kotlin.math.abs(it.height - preferredHeight) }
             if (exactTrack != null) {
+                builder.clearVideoSizeConstraints()
+                builder.setForceHighestSupportedBitrate(false)
                 builder.addOverride(TrackSelectionOverride(exactTrack.group.mediaTrackGroup, exactTrack.trackIndex))
                 selectedHlsTrackHeight = exactTrack.height
             } else {
                 builder.setMaxVideoSize(Int.MAX_VALUE, preferredHeight)
+                builder.setForceHighestSupportedBitrate(true)
                 selectedHlsTrackHeight = preferredHeight
             }
         }
         exoPlayer.trackSelectionParameters = builder.build()
+    }
+
+    fun trySwitchToBackupGroup(ep: com.anistation.tv.domain.model.EpisodeSource): Boolean {
+        val epKey = ep.numberLabel.trim().ifBlank { ep.numberSort.toString() }
+        if (lastFailedEpisodeNumber != epKey) {
+            failedGroupIndicesForEpisode.clear()
+            lastFailedEpisodeNumber = epKey
+        }
+        failedGroupIndicesForEpisode.add(activeGroupIndex)
+        val backup = PlayerLogic.findFallbackEpisodeGroup(
+            groups = request.episodeGroups,
+            failedGroupIndices = failedGroupIndicesForEpisode,
+            currentGroupIndex = activeGroupIndex,
+            currentEpisode = ep,
+        ) ?: return false
+
+        val (backupGroupIdx, backupEpIdx) = backup
+        val backupGroup = request.episodeGroups.getOrNull(backupGroupIdx) ?: return false
+        val currentPos = exoPlayer.currentPosition.coerceAtLeast(positionMs)
+        if (currentPos > 3_000L) {
+            pendingSeekMs = currentPos
+        }
+        val fromPlayer = ep.playerName.ifBlank { "Источник" }
+        val hintSuffix = backupGroup.maxQualityHint?.let { " ($it)" }.orEmpty()
+        showToast("$fromPlayer недоступен → ${backupGroup.playerName}$hintSuffix")
+        activeGroupIndex = backupGroupIdx
+        currentIndex = backupEpIdx
+        return true
     }
 
     fun startStreamInExoPlayer(stream: VideoStream, seekToMs: Long, resetTrackConstraint: Boolean = true) {
@@ -539,20 +579,30 @@ fun AnimePlayerScreen(
         val okFactory = OkHttpDataSource.Factory(NetworkHelper.okHttpClient)
             .setDefaultRequestProperties(headers)
         val mediaSourceFactory = DefaultMediaSourceFactory(okFactory)
-        val mediaSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(stream.url))
+        val mediaItemBuilder = MediaItem.Builder().setUri(stream.url)
+        when {
+            stream.isDash -> mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
+            stream.isHls -> mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        val mediaSource = mediaSourceFactory.createMediaSource(mediaItemBuilder.build())
 
         exoPlayer.stop()
         isPlaybackEnded = false
         hlsTrackOptions = emptyList()
         activeVideoHeight = 0
         if (resetTrackConstraint) {
+            userSelectedAutoQuality = settings.preferredQuality <= 0
             val paramsBuilder = exoPlayer.trackSelectionParameters.buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-            if (settings.preferredQuality > 0 && availableStreams.size <= 1) {
+            if (settings.preferredQuality > 0) {
                 paramsBuilder.setMaxVideoSize(Int.MAX_VALUE, settings.preferredQuality)
-                selectedHlsTrackHeight = settings.preferredQuality
+                // Immediately aim for the sharpest rendition <= preferredQuality (e.g. 1080p/2K/4K)
+                // instead of ramping slowly from 360p/480p on TV startup.
+                paramsBuilder.setForceHighestSupportedBitrate(true)
+                selectedHlsTrackHeight = if (availableStreams.size <= 1) settings.preferredQuality else null
             } else {
                 paramsBuilder.clearVideoSizeConstraints()
+                paramsBuilder.setForceHighestSupportedBitrate(false)
                 selectedHlsTrackHeight = null
             }
             exoPlayer.trackSelectionParameters = paramsBuilder.build()
@@ -601,7 +651,11 @@ fun AnimePlayerScreen(
             override fun onTracksChanged(tracks: Tracks) {
                 val parsed = extractHlsVideoTracks(tracks)
                 if (parsed.isNotEmpty()) {
+                    val isFirstTracks = hlsTrackOptions.isEmpty()
                     hlsTrackOptions = parsed
+                    if (isFirstTracks && !userSelectedAutoQuality && settings.preferredQuality > 0 && parsed.size > 1) {
+                        applyHlsQualityPreference(settings.preferredQuality, tracksOverride = parsed)
+                    }
                 }
             }
 
@@ -612,6 +666,11 @@ fun AnimePlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val ep = currentEpisode
+                if (ep != null && trySwitchToBackupGroup(ep)) {
+                    errorMessage = null
+                    return
+                }
                 if (fallbackIframeUrl != null && !useWebViewFallback) {
                     useWebViewFallback = true
                     errorMessage = null
@@ -676,6 +735,12 @@ fun AnimePlayerScreen(
             }
         }
 
+        val epKey = ep.numberLabel.trim().ifBlank { ep.numberSort.toString() }
+        if (lastFailedEpisodeNumber != null && lastFailedEpisodeNumber != epKey) {
+            failedGroupIndicesForEpisode.clear()
+            lastFailedEpisodeNumber = null
+        }
+
         when (val resolution = repository.resolveStream(request.anime.providerId, ep)) {
             is StreamResolution.Direct -> {
                 availableStreams = resolution.streams
@@ -689,7 +754,7 @@ fun AnimePlayerScreen(
                     if (preservedSeek == null && resumeMs > 10_000L) {
                         showToast("Продолжено с ${formatTimeMs(resumeMs)}")
                     }
-                } else {
+                } else if (!trySwitchToBackupGroup(ep)) {
                     errorMessage = "Потоки видео не найдены"
                 }
                 isResolving = false
@@ -697,7 +762,7 @@ fun AnimePlayerScreen(
 
             is StreamResolution.NeedsWebViewSniff -> {
                 fallbackIframeUrl = resolution.iframeUrl
-                resolveStatus = "Извлечение HLS-потока (${ep.playerName})..."
+                resolveStatus = "Извлечение HD-потока (${ep.playerName})..."
                 val sniffed = WebViewStreamSniffer.sniffStreams(
                     context = context,
                     iframeUrl = resolution.iframeUrl,
@@ -714,7 +779,7 @@ fun AnimePlayerScreen(
                             showToast("Продолжено с ${formatTimeMs(resumeMs)}")
                         }
                     }
-                } else {
+                } else if (!trySwitchToBackupGroup(ep)) {
                     // Seamless fallback to interactive embedded player
                     loadedEpisodeId = ep.id
                     useWebViewFallback = true
@@ -723,7 +788,9 @@ fun AnimePlayerScreen(
             }
 
             is StreamResolution.Error -> {
-                errorMessage = resolution.message
+                if (!trySwitchToBackupGroup(ep)) {
+                    errorMessage = resolution.message
+                }
                 isResolving = false
             }
         }
@@ -1104,11 +1171,16 @@ fun AnimePlayerScreen(
         }
     }
 
-    val currentQualityBadge = remember(availableStreams, selectedStream, selectedHlsTrackHeight, activeVideoHeight) {
+    val currentQualityBadge = remember(availableStreams, selectedStream, selectedHlsTrackHeight, activeVideoHeight, userSelectedAutoQuality) {
         when {
-            availableStreams.size > 1 -> selectedStream?.qualityLabel ?: "Качество"
-            selectedHlsTrackHeight != null -> "${selectedHlsTrackHeight}p"
-            activeVideoHeight > 0 -> "Авто (${activeVideoHeight}p)"
+            availableStreams.size > 1 -> {
+                if (activeVideoHeight > 0) PlayerLogic.formatResolutionLabel(activeVideoHeight)
+                else selectedStream?.qualityLabel ?: "Качество"
+            }
+            userSelectedAutoQuality && activeVideoHeight > 0 ->
+                "Авто (${PlayerLogic.formatResolutionLabel(activeVideoHeight)})"
+            activeVideoHeight > 0 -> PlayerLogic.formatResolutionLabel(activeVideoHeight)
+            selectedHlsTrackHeight != null -> PlayerLogic.formatResolutionLabel(selectedHlsTrackHeight!!)
             selectedStream != null -> selectedStream!!.qualityLabel
             else -> "Качество"
         }
@@ -1927,7 +1999,7 @@ fun AnimePlayerScreen(
                         Text("Качество видео", style = MaterialTheme.typography.headlineSmall)
                         if (activeVideoHeight > 0) {
                             Text(
-                                text = "Сейчас воспроизводится: ${activeVideoHeight}p",
+                                text = "Сейчас воспроизводится: ${PlayerLogic.formatResolutionLabel(activeVideoHeight)}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = AniColors.AccentCyan,
                             )
@@ -1956,16 +2028,19 @@ fun AnimePlayerScreen(
                                 onClick = {
                                     when (option) {
                                         PlayerQualityOption.Auto -> {
+                                            userSelectedAutoQuality = true
                                             applyHlsQualityPreference(null)
                                             scope.launch { repository.settingsStore.setPreferredQuality(0) }
                                             showToast("Качество: Авто")
                                         }
                                         is PlayerQualityOption.HlsTrackChoice -> {
+                                            userSelectedAutoQuality = false
                                             applyHlsQualityPreference(option.height)
                                             scope.launch { repository.settingsStore.setPreferredQuality(option.height) }
                                             showToast("Качество: ${option.label}")
                                         }
                                         is PlayerQualityOption.StreamChoice -> {
+                                            userSelectedAutoQuality = false
                                             if (option.stream.url != selectedStream?.url) {
                                                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                                                 selectedStream = option.stream
@@ -2042,7 +2117,7 @@ fun AnimePlayerScreen(
                         itemsIndexed(request.episodeGroups) { idx, group ->
                             val isCurrent = idx == activeGroupIndex
                             TvActionButton(
-                                text = "${group.displayLabel} (${group.episodes.size} сер.)",
+                                text = "${group.displayLabelWithQuality} (${group.episodes.size} сер.)",
                                 selected = isCurrent,
                                 primary = isCurrent,
                                 modifier = Modifier
@@ -2430,7 +2505,7 @@ fun AnimePlayerScreen(
                             PlayerSettingsRow(
                                 icon = Icons.Rounded.RecordVoiceOver,
                                 title = "Озвучка и плеер",
-                                subtitle = activeGroup?.displayLabel
+                                subtitle = activeGroup?.displayLabelWithQuality
                                     ?: activeEp?.translationName
                                     ?: "По умолчанию",
                                 showChevron = true,

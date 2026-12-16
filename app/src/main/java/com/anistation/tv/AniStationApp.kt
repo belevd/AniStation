@@ -11,8 +11,11 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppDatabase
 import com.anistation.tv.data.local.SettingsStore
+import com.anistation.tv.data.remote.AksorStreamExtractor
 import com.anistation.tv.data.remote.AniLibriaProvider
+import com.anistation.tv.data.remote.CvhStreamExtractor
 import com.anistation.tv.data.remote.DohProvider
+import com.anistation.tv.data.remote.KodikStreamExtractor
 import com.anistation.tv.data.remote.NetworkHelper
 import com.anistation.tv.data.remote.ShikimoriProvider
 import com.anistation.tv.data.remote.YummyAnimeProvider
@@ -45,9 +48,22 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
 
         // Register all anime catalog providers here.
         // Adding a new website is as simple as implementing AnimeProvider and adding it to this list.
-        val yummyProvider = YummyAnimeProvider(settingsStore)
+        val kodikExtractor = KodikStreamExtractor()
+        val cvhExtractor = CvhStreamExtractor()
+        val aksorExtractor = AksorStreamExtractor()
         val aniLibriaProvider = AniLibriaProvider()
-        val shikimoriProvider = ShikimoriProvider(yummyProvider)
+        val yummyProvider = YummyAnimeProvider(
+            settingsStore = settingsStore,
+            kodikExtractor = kodikExtractor,
+            cvhExtractor = cvhExtractor,
+            aksorExtractor = aksorExtractor,
+            aniLibriaProvider = aniLibriaProvider,
+        )
+        val shikimoriProvider = ShikimoriProvider(
+            yummyProvider = yummyProvider,
+            aniLibriaProvider = aniLibriaProvider,
+            cvhExtractor = cvhExtractor,
+        )
         val registry = ProviderRegistry(
             providers = listOf(
                 yummyProvider,

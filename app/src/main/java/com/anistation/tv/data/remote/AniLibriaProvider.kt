@@ -185,6 +185,7 @@ class AniLibriaProvider : AnimeProvider {
             )
         }.sortedBy { it.numberSort }
 
+        val maxRank = episodes.flatMap { it.directStreams }.maxOfOrNull { it.qualityRank } ?: 1080
         val groups = if (episodes.isNotEmpty()) {
             listOf(
                 EpisodeGroup(
@@ -192,6 +193,7 @@ class AniLibriaProvider : AnimeProvider {
                     translationName = "AniLibria",
                     playerName = "Прямой HLS",
                     episodes = episodes,
+                    maxQualityHint = "${maxRank}p",
                 ),
             )
         } else {

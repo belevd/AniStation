@@ -60,12 +60,23 @@ data class EpisodeGroup(
     val translationName: String,
     val playerName: String,
     val episodes: List<EpisodeSource>,
+    val maxQualityHint: String? = null,
 ) {
     val displayLabel: String
         get() = if (playerName.isNotBlank() && !translationName.contains(playerName, ignoreCase = true)) {
             "$translationName • $playerName"
         } else {
             translationName
+        }
+
+    val displayLabelWithQuality: String
+        get() {
+            val hint = maxQualityHint?.trim().orEmpty()
+            return if (hint.isNotEmpty() && !displayLabel.contains(hint, ignoreCase = true)) {
+                "$displayLabel • $hint"
+            } else {
+                displayLabel
+            }
         }
 }
 
@@ -89,10 +100,11 @@ data class EpisodeSource(
 
 data class VideoStream(
     val qualityLabel: String,
-    val qualityRank: Int, // 1080, 720, 480, 360, etc.
+    val qualityRank: Int, // 2160, 1440, 1080, 720, 480, 360, etc.
     val url: String,
     val headers: Map<String, String> = emptyMap(),
     val isHls: Boolean = true,
+    val isDash: Boolean = false,
 )
 
 data class TimelinePreviewTiles(
