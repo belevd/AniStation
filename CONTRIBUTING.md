@@ -23,6 +23,12 @@
 2. Зарегистрируйте его в `AniStationApp.kt` в списке `ProviderRegistry`.
 3. Добавьте юнит-тест парсинга/резолвинга в `app/src/test/`.
 
+## Локальное тестирование без ТВ
+Подробное руководство — в [`docs/LOCAL_TESTING.md`](./docs/LOCAL_TESTING.md):
+- Быстрые автотесты (unit + Robolectric Compose TV 1080p + миграции Room): `./gradlew testDebugUnitTest`
+- Интерактивный 1080p-эмулятор Android TV на Mac: `./scripts/tv-emu.sh run`
+- Визуальный smoke-прогон + HTML-галерея скриншотов: `./scripts/tv-smoke.sh --headless`
+
 ## Локальная подпись релизов
 Для единой постоянной подписи создайте `keystore.properties` в корне проекта (файл в `.gitignore`):
 ```properties

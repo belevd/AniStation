@@ -84,7 +84,7 @@ private enum class NavSection(val label: String, val icon: ImageVector) {
     SETTINGS("Настройки", Icons.Rounded.Settings),
 }
 
-private data class AnimeRoute(val providerId: String, val animeId: String)
+internal data class AnimeRoute(val providerId: String, val animeId: String)
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<AnimeRoute?>(null)
@@ -128,7 +128,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AniStationRoot(
+internal fun AniStationRoot(
     repository: AnimeRepository,
     deepLinkFlow: StateFlow<AnimeRoute?>,
     onConsumeDeepLink: () -> Unit,

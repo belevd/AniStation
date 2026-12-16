@@ -1,7 +1,9 @@
 package com.anistation.tv.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -62,6 +65,7 @@ import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.components.providerBadgeColor
 import com.anistation.tv.ui.components.providerShortName
+import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.navigation.HomeTabState
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.CancellationException
@@ -69,6 +73,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+private val HeroCardShape = RoundedCornerShape(22.dp)
+private val HeroHorizontalGradient = Brush.horizontalGradient(
+    colorStops = arrayOf(
+        0.0f to Color(0xF5090B12),
+        0.52f to Color(0xD8090B12),
+        0.82f to Color(0x55090B12),
+        1.0f to Color(0x22090B12),
+    ),
+)
+private val HeroVerticalGradient = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color(0xCC090B12)),
+)
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     repository: AnimeRepository,
@@ -167,6 +185,16 @@ fun HomeScreen(
         }
     }
 
+    val verticalBringIntoViewSpec = rememberTvEdgeBringIntoViewSpec(
+        leadingMargin = 36.dp,
+        trailingMargin = 48.dp,
+    )
+    val horizontalBringIntoViewSpec = rememberTvEdgeBringIntoViewSpec(
+        leadingMargin = 32.dp,
+        trailingMargin = 48.dp,
+    )
+
+    CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
     LazyColumn(
         state = state.listState,
         modifier = Modifier
@@ -176,7 +204,7 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
         // 1. Cinematic Hero Banner (fixed height -> zero vertical jump on D-pad navigation)
-        item(key = "hero") {
+        item(key = "hero", contentType = "hero") {
             HeroBanner(
                 itemProvider = { state.heroItem },
                 watchFocusRequester = requesterFor("hero:watch"),
@@ -190,7 +218,8 @@ fun HomeScreen(
         }
 
         // 2. Source Filter Bar (always mounted as LazyRow so chips never clip or drop focus)
-        item(key = "source_filter") {
+        item(key = "source_filter", contentType = "source_filter") {
+            CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 32.dp, vertical = 4.dp),
@@ -228,6 +257,7 @@ fun HomeScreen(
                     )
                 }
             }
+            }
         }
 
         // Inline refresh indicator when reloading over existing content
@@ -256,7 +286,7 @@ fun HomeScreen(
 
         // 3. Continue Watching Row (filtered by selected provider when active)
         if (visibleContinue.isNotEmpty()) {
-            item(key = "continue_watching") {
+            item(key = "continue_watching", contentType = "continue_watching") {
                 Column {
                     Row(
                         modifier = Modifier.padding(horizontal = 32.dp),
@@ -271,12 +301,13 @@ fun HomeScreen(
                         )
                     }
                     Spacer(Modifier.height(6.dp))
+                    CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
                     LazyRow(
                         state = state.rowStateFor("continue_watching"),
                         contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        items(visibleContinue, key = { it.compositeKey }) { entry ->
+                        items(visibleContinue, key = { it.compositeKey }, contentType = { "cw_card" }) { entry ->
                             val cardKey = "cw:${entry.compositeKey}"
                             ContinueWatchingCard(
                                 entry = entry,
@@ -287,6 +318,7 @@ fun HomeScreen(
                                 },
                             )
                         }
+                    }
                     }
                 }
             }
@@ -397,7 +429,7 @@ fun HomeScreen(
         }
 
         // 5. Provider Catalog Sections
-        items(state.sections, key = { it.id }) { section ->
+        items(state.sections, key = { it.id }, contentType = { "section_row" }) { section ->
             Column {
                 Row(
                     modifier = Modifier.padding(horizontal = 32.dp),
@@ -418,12 +450,13 @@ fun HomeScreen(
                     }
                 }
                 Spacer(Modifier.height(6.dp))
+                CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
                 LazyRow(
                     state = state.rowStateFor(section.id),
                     contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    items(section.items, key = { it.compositeKey }) { anime ->
+                    items(section.items, key = { it.compositeKey }, contentType = { "poster_card" }) { anime ->
                         val cardKey = "sec:${section.id}:${anime.compositeKey}"
                         AnimePosterCard(
                             item = anime,
@@ -442,8 +475,10 @@ fun HomeScreen(
                         )
                     }
                 }
+                }
             }
         }
+    }
     }
 }
 
@@ -461,9 +496,9 @@ private fun HeroBanner(
             .fillMaxWidth()
             .height(256.dp)
             .padding(horizontal = 32.dp, vertical = 10.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .clip(HeroCardShape)
             .background(AniColors.BgSurface)
-            .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(22.dp)),
+            .border(1.dp, AniColors.BorderSubtle, HeroCardShape),
     ) {
         if (item != null) {
             AnimeCoverImage(
@@ -471,31 +506,20 @@ private fun HeroBanner(
                 title = item.title,
                 providerId = item.providerId,
                 contentScale = ContentScale.Crop,
+                targetWidth = 640.dp,
+                targetHeight = 256.dp,
                 modifier = Modifier.fillMaxSize(),
             )
             // Cinema gradient overlay (left dark for typography, right artwork visible)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            colorStops = arrayOf(
-                                0.0f to Color(0xF5090B12),
-                                0.52f to Color(0xD8090B12),
-                                0.82f to Color(0x55090B12),
-                                1.0f to Color(0x22090B12),
-                            ),
-                        ),
-                    ),
+                    .background(HeroHorizontalGradient),
             )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0xCC090B12)),
-                        ),
-                    ),
+                    .background(HeroVerticalGradient),
             )
 
             Column(
