@@ -91,7 +91,8 @@ data class AppSettings(
     }
 }
 
-class SettingsStore(private val context: Context) {
+class SettingsStore(private val dataStore: DataStore<Preferences>) {
+    constructor(context: Context) : this(context.dataStore)
     private object Keys {
         val ENABLED_PROVIDERS = stringSetPreferencesKey("enabled_providers")
         val PREFERRED_QUALITY = intPreferencesKey("preferred_quality")
@@ -111,7 +112,7 @@ class SettingsStore(private val context: Context) {
         val YUMMY_AVATAR_URL = stringPreferencesKey("yummy_avatar_url")
     }
 
-    val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+    val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
         AppSettings(
             enabledProviders = prefs[Keys.ENABLED_PROVIDERS] ?: setOf("yummy", "anilibria", "shikimori"),
             preferredQuality = prefs[Keys.PREFERRED_QUALITY] ?: 1080,
@@ -137,7 +138,7 @@ class SettingsStore(private val context: Context) {
     suspend fun current(): AppSettings = settingsFlow.first()
 
     suspend fun toggleProvider(providerId: String, enabled: Boolean) {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = (prefs[Keys.ENABLED_PROVIDERS] ?: setOf("yummy", "anilibria", "shikimori")).toMutableSet()
             if (enabled) {
                 current.add(providerId)
@@ -149,39 +150,39 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setPreferredQuality(quality: Int) {
-        context.dataStore.edit { it[Keys.PREFERRED_QUALITY] = quality }
+        dataStore.edit { it[Keys.PREFERRED_QUALITY] = quality }
     }
 
     suspend fun setAutoSkipOpening(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.AUTO_SKIP_OPENING] = enabled }
+        dataStore.edit { it[Keys.AUTO_SKIP_OPENING] = enabled }
     }
 
     suspend fun setAutoPlayNext(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.AUTO_PLAY_NEXT] = enabled }
+        dataStore.edit { it[Keys.AUTO_PLAY_NEXT] = enabled }
     }
 
     suspend fun setAspectRatioMode(mode: Int) {
-        context.dataStore.edit { it[Keys.ASPECT_RATIO_MODE] = mode }
+        dataStore.edit { it[Keys.ASPECT_RATIO_MODE] = mode }
     }
 
     suspend fun setSkipFillers(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.SKIP_FILLERS] = enabled }
+        dataStore.edit { it[Keys.SKIP_FILLERS] = enabled }
     }
 
     suspend fun setSubtitleSizeSp(sizeSp: Int) {
-        context.dataStore.edit { it[Keys.SUBTITLE_SIZE_SP] = sizeSp }
+        dataStore.edit { it[Keys.SUBTITLE_SIZE_SP] = sizeSp }
     }
 
     suspend fun setSubtitleBgOpacity(opacity: Int) {
-        context.dataStore.edit { it[Keys.SUBTITLE_BG_OPACITY] = opacity }
+        dataStore.edit { it[Keys.SUBTITLE_BG_OPACITY] = opacity }
     }
 
     suspend fun setDohProviderId(id: String) {
-        context.dataStore.edit { it[Keys.DOH_PROVIDER_ID] = id.trim().ifEmpty { "off" } }
+        dataStore.edit { it[Keys.DOH_PROVIDER_ID] = id.trim().ifEmpty { "off" } }
     }
 
     suspend fun setActiveProfileId(id: String) {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val currentProfiles = AppSettings.parseProfiles(
                 prefs[Keys.PROFILES_SERIALIZED]?.takeIf { it.isNotBlank() }
                     ?: AppSettings.DEFAULT_PROFILES_SERIALIZED,
@@ -205,7 +206,7 @@ class SettingsStore(private val context: Context) {
             id = "p_${System.currentTimeMillis()}",
             name = cleanName,
         )
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = AppSettings.parseProfiles(
                 prefs[Keys.PROFILES_SERIALIZED]?.takeIf { it.isNotBlank() }
                     ?: AppSettings.DEFAULT_PROFILES_SERIALIZED,
@@ -218,7 +219,7 @@ class SettingsStore(private val context: Context) {
 
     suspend fun deleteProfile(id: String) {
         if (id == AppSettings.DEFAULT_PROFILE_ID) return
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = AppSettings.parseProfiles(
                 prefs[Keys.PROFILES_SERIALIZED]?.takeIf { it.isNotBlank() }
                     ?: AppSettings.DEFAULT_PROFILES_SERIALIZED,
@@ -233,7 +234,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun saveYummyAppToken(token: String) {
-        context.dataStore.edit { it[Keys.YUMMY_APP_TOKEN] = token.trim() }
+        dataStore.edit { it[Keys.YUMMY_APP_TOKEN] = token.trim() }
     }
 
     suspend fun saveYummySession(
@@ -243,7 +244,7 @@ class SettingsStore(private val context: Context) {
         nickname: String,
         avatarUrl: String,
     ) {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.YUMMY_USER_TOKEN] = userToken.trim()
             if (!appToken.isNullOrBlank()) {
                 prefs[Keys.YUMMY_APP_TOKEN] = appToken.trim()
@@ -255,7 +256,7 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun clearYummySession() {
-        context.dataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.YUMMY_USER_TOKEN] = ""
             prefs[Keys.YUMMY_USER_ID] = 0L
             prefs[Keys.YUMMY_NICKNAME] = ""

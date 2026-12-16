@@ -11,6 +11,7 @@ captures/
 
 # Local IDE & machine config
 local.properties
+.tv-test-artifacts/
 .idea/
 *.iml
 .DS_Store
