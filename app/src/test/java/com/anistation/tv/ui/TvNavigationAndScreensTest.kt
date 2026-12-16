@@ -232,9 +232,11 @@ class TvNavigationAndScreensTest {
 
         val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
         composeRule.waitUntil(timeoutMillis = 10_000) {
-            state.hasLoadedOnce && state.errorMsg != null && !state.isLoading
+            state.hasLoadedOnce &&
+                state.errorMsg != null &&
+                !state.isLoading &&
+                state.listState.layoutInfo.visibleItemsInfo.any { it.key == "error" }
         }
-        composeRule.waitForIdle()
         composeRule.onNode(verticalList).performScrollToKey("error")
         composeRule.onNodeWithText("Повторить").assertIsDisplayed()
 
@@ -243,9 +245,10 @@ class TvNavigationAndScreensTest {
         composeRule.onNodeWithText("Повторить").performClick()
 
         composeRule.waitUntil(timeoutMillis = 10_000) {
-            state.sections.isNotEmpty() && !state.isLoading
+            state.sections.isNotEmpty() &&
+                !state.isLoading &&
+                state.listState.layoutInfo.visibleItemsInfo.any { it.key == "yummy-popular" }
         }
-        composeRule.waitForIdle()
         composeRule.onNode(verticalList).performScrollToKey("yummy-popular")
         composeRule.onNodeWithText("Популярное сейчас").assertIsDisplayed()
     }

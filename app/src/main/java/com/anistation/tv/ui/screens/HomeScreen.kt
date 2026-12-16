@@ -236,6 +236,11 @@ fun HomeScreen(
         trailingMargin = 48.dp,
     )
 
+    val isLoading = state.isLoading
+    val errorMsg = state.errorMsg
+    val hasLoadedOnce = state.hasLoadedOnce
+    val sections = state.sections
+
     CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
     LazyColumn(
         state = state.listState,
@@ -295,7 +300,7 @@ fun HomeScreen(
                 }
                 item(key = "filter_refresh") {
                     TvChip(
-                        text = if (state.isLoading) "Обновление..." else "Обновить",
+                        text = if (isLoading) "Обновление..." else "Обновить",
                         selected = false,
                         onClick = { reload(force = true) },
                     )
@@ -305,7 +310,7 @@ fun HomeScreen(
         }
 
         // Inline refresh indicator when reloading over existing content
-        if (state.isLoading && state.sections.isNotEmpty()) {
+        if (isLoading && sections.isNotEmpty()) {
             item(key = "refreshing_inline") {
                 Row(
                     modifier = Modifier
@@ -379,7 +384,7 @@ fun HomeScreen(
         }
 
         // 4. Loading / Error / Empty States
-        if (state.isLoading && state.sections.isEmpty()) {
+        if (isLoading && sections.isEmpty()) {
             item(key = "loading") {
                 Box(
                     modifier = Modifier
@@ -398,7 +403,7 @@ fun HomeScreen(
                     }
                 }
             }
-        } else if (state.errorMsg != null && state.sections.isEmpty()) {
+        } else if (errorMsg != null && sections.isEmpty()) {
             item(key = "error") {
                 Column(
                     modifier = Modifier
@@ -411,7 +416,7 @@ fun HomeScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        text = state.errorMsg.orEmpty(),
+                        text = errorMsg,
                         style = MaterialTheme.typography.titleMedium,
                         color = AniColors.AccentCoral,
                         textAlign = TextAlign.Center,
@@ -439,7 +444,7 @@ fun HomeScreen(
                     }
                 }
             }
-        } else if (state.hasLoadedOnce && state.sections.isEmpty()) {
+        } else if (hasLoadedOnce && sections.isEmpty()) {
             item(key = "empty") {
                 Column(
                     modifier = Modifier
@@ -483,7 +488,7 @@ fun HomeScreen(
         }
 
         // 5. Provider Catalog Sections
-        items(state.sections, key = { it.id }, contentType = { "section_row" }) { section ->
+        items(sections, key = { it.id }, contentType = { "section_row" }) { section ->
             Column {
                 Row(
                     modifier = Modifier.padding(horizontal = 32.dp),
