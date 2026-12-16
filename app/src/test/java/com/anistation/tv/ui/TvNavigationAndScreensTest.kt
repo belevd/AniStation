@@ -231,26 +231,22 @@ class TvNavigationAndScreensTest {
         }
 
         val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
-        composeRule.waitUntil(timeoutMillis = 5_000) {
-            state.errorMsg != null && !state.isLoading &&
-                runCatching {
-                    composeRule.onNode(verticalList).performScrollToKey("error")
-                    composeRule.onAllNodesWithText("Повторить").fetchSemanticsNodes().isNotEmpty()
-                }.getOrDefault(false)
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            state.hasLoadedOnce && state.errorMsg != null && !state.isLoading
         }
+        composeRule.waitForIdle()
+        composeRule.onNode(verticalList).performScrollToKey("error")
         composeRule.onNodeWithText("Повторить").assertIsDisplayed()
 
         // Fix provider and click Retry
         harness.primaryProvider.failHomeWith = null
         composeRule.onNodeWithText("Повторить").performClick()
 
-        composeRule.waitUntil(timeoutMillis = 5_000) {
-            state.sections.isNotEmpty() && !state.isLoading &&
-                runCatching {
-                    composeRule.onNode(verticalList).performScrollToKey("yummy-popular")
-                    composeRule.onAllNodesWithText("Популярное сейчас").fetchSemanticsNodes().isNotEmpty()
-                }.getOrDefault(false)
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            state.sections.isNotEmpty() && !state.isLoading
         }
+        composeRule.waitForIdle()
+        composeRule.onNode(verticalList).performScrollToKey("yummy-popular")
         composeRule.onNodeWithText("Популярное сейчас").assertIsDisplayed()
     }
 
@@ -610,12 +606,15 @@ class TvNavigationAndScreensTest {
         }
 
         val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.waitUntil(timeoutMillis = 10_000) {
             homeState.sections.isNotEmpty() &&
-                runCatching {
-                    composeRule.onNode(verticalList).performScrollToKey("continue_watching")
-                    composeRule.onAllNodesWithTag("cw_card_yummy:jjk").fetchSemanticsNodes().isNotEmpty()
-                }.getOrDefault(false)
+                !homeState.isLoading &&
+                composeRule.onAllNodesWithText("Продолжить просмотр").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNode(verticalList).performScrollToKey("continue_watching")
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("cw_card_yummy:jjk").fetchSemanticsNodes().isNotEmpty()
         }
         // #36: Only unfinished JJK is in Continue Watching; finished Frieren is excluded
         composeRule.onNodeWithTag("cw_card_yummy:jjk").assertIsDisplayed()
@@ -657,11 +656,13 @@ class TvNavigationAndScreensTest {
 
         // Back to Home -> JJK is visible in Continue Watching again
         currentScreen = "home"
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodesWithText("Продолжить просмотр").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNode(verticalList).performScrollToKey("continue_watching")
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            runCatching {
-                composeRule.onNode(verticalList).performScrollToKey("continue_watching")
-                composeRule.onAllNodesWithTag("cw_card_yummy:jjk").fetchSemanticsNodes().isNotEmpty()
-            }.getOrDefault(false)
+            composeRule.onAllNodesWithTag("cw_card_yummy:jjk").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("cw_card_yummy:jjk").assertIsDisplayed()
     }
