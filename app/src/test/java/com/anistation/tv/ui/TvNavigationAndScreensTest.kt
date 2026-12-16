@@ -102,9 +102,9 @@ class TvNavigationAndScreensTest {
         }
         composeRule.onAllNodesWithText("Пн", substring = true).onFirst().assertIsDisplayed()
 
-        composeRule.onNodeWithText("Аккаунт").performClick()
+        composeRule.onNodeWithText("Настройки").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
-            composeRule.onAllNodesWithText("Основной", substring = true).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Аккаунт", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
 
         // Return to Home via first-press Back from secondary tab (TV guardrail)
