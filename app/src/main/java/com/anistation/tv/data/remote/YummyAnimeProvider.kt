@@ -394,11 +394,13 @@ class YummyAnimeProvider(
         }
 
         if (kodikExtractor.canHandle(iframeUrl)) {
-            val extracted = runCatching { kodikExtractor.extract(iframeUrl) }.getOrElse { emptyList() }
-            if (extracted.isNotEmpty()) {
+            val extracted = runCatching { kodikExtractor.extractWithMetadata(iframeUrl) }
+                .getOrElse { KodikExtractionResult(emptyList()) }
+            if (extracted.streams.isNotEmpty()) {
                 return StreamResolution.Direct(
-                    streams = extracted,
+                    streams = extracted.streams,
                     fallbackIframeUrl = iframeUrl,
+                    previewTiles = extracted.previewTiles,
                 )
             }
         }

@@ -133,15 +133,15 @@ class AppDatabaseMigrationTest {
         openHelper.writableDatabase.close()
         openHelper.close()
 
-        // Open with Room v3 + explicit migrations ONLY (no destructive fallback!).
+        // Open with Room v4 + explicit migrations ONLY (no destructive fallback!).
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
 
         try {
             val watchState = migratedDb.watchHistoryDao().getAnimeWatchState("yummy:frieren")
-            assertNotNull("Watch state must survive v1 -> v3 migration", watchState)
+            assertNotNull("Watch state must survive v1 -> v4 migration", watchState)
             assertEquals("Фрирен", watchState!!.title)
             assertEquals("5", watchState.lastEpisodeNumber)
             assertEquals(320_000L, watchState.positionMs)
@@ -150,13 +150,31 @@ class AppDatabaseMigrationTest {
             assertEquals("default", watchState.profileId)
 
             val epProgress = migratedDb.watchHistoryDao().getEpisodeProgress("yummy:frieren", "5")
-            assertNotNull("Episode progress must survive v1 -> v3 migration", epProgress)
+            assertNotNull("Episode progress must survive v1 -> v4 migration", epProgress)
             assertEquals("default", epProgress!!.profileId)
 
             val libEntry = migratedDb.libraryDao().getEntry("yummy:frieren")
-            assertNotNull("Library entry must survive v1 -> v3 migration", libEntry)
+            assertNotNull("Library entry must survive v1 -> v4 migration", libEntry)
             assertEquals("default", libEntry!!.profileId)
             assertTrue(libEntry.isFavorite)
+
+            // Verify new v4 anime_dubbing_preference table is operational
+            migratedDb.watchHistoryDao().upsertDubbingPreference(
+                AnimeDubbingPreferenceEntity(
+                    compositeKey = "yummy:frieren",
+                    providerId = "yummy",
+                    animeId = "frieren",
+                    groupId = "Субтитры Манипулятор::Kodik",
+                    translationName = "Субтитры Манипулятор",
+                    playerName = "Kodik",
+                    updatedAtMs = 1_700_000_001_000L,
+                    profileId = "default",
+                ),
+            )
+            val savedPref = migratedDb.watchHistoryDao().getDubbingPreference("yummy:frieren")
+            assertNotNull("Dubbing preference table must work after v1 -> v4 migration", savedPref)
+            assertEquals("Субтитры Манипулятор", savedPref!!.translationName)
+            assertEquals("Kodik", savedPref.playerName)
         } finally {
             migratedDb.close()
             SQLiteDatabase.deleteDatabase(dbFile)
@@ -212,6 +230,36 @@ class AppDatabaseMigrationTest {
             val deletedScopedKey = "${customProfile.id}::yummy:one-piece"
             assertNull(harness.database.watchHistoryDao().getAnimeWatchState(deletedScopedKey))
             assertNull(harness.database.libraryDao().getEntry(deletedScopedKey))
+        }
+    }
+
+    @Test
+    fun dubbingPreferencesPersistPerAnimeAndDoNotOverwriteEachOther() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        TestTvHarness(context).use { harness ->
+            val repo = harness.repository
+            repo.saveDubbingPreference(
+                providerId = "yummy",
+                animeId = "bleach",
+                groupId = "Субтитры Манипулятор::Kodik",
+                translationName = "Субтитры Манипулятор",
+                playerName = "Kodik",
+            )
+            repo.saveDubbingPreference(
+                providerId = "yummy",
+                animeId = "one-piece",
+                groupId = "SHIZA Project::Kodik",
+                translationName = "SHIZA Project",
+                playerName = "Kodik",
+            )
+
+            val bleachPref = repo.getDubbingPreference("yummy", "bleach")
+            val onePiecePref = repo.getDubbingPreference("yummy", "one-piece")
+            assertNotNull(bleachPref)
+            assertNotNull(onePiecePref)
+            assertEquals("Субтитры Манипулятор", bleachPref!!.translationName)
+            assertEquals("Kodik", bleachPref.playerName)
+            assertEquals("SHIZA Project", onePiecePref!!.translationName)
         }
     }
 }

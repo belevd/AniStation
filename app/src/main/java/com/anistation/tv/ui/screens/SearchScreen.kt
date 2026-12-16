@@ -1,10 +1,18 @@
 package com.anistation.tv.ui.screens
 
+import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -17,24 +25,32 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,10 +63,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.TvActionButton
@@ -60,6 +81,50 @@ import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+private val SearchBarRowHeight = 56.dp
+
+internal enum class VoiceSearchBackend {
+    RECOGNIZER_INTENT,
+    SPEECH_RECOGNIZER,
+    UNAVAILABLE,
+}
+
+internal fun detectVoiceSearchBackend(context: Context): VoiceSearchBackend {
+    val intent = buildVoiceRecognitionIntent()
+    val hasIntentActivity = runCatching {
+        intent.resolveActivity(context.packageManager) != null
+    }.getOrDefault(false)
+    if (hasIntentActivity) return VoiceSearchBackend.RECOGNIZER_INTENT
+
+    val hasService = runCatching {
+        SpeechRecognizer.isRecognitionAvailable(context)
+    }.getOrDefault(false)
+    if (hasService) return VoiceSearchBackend.SPEECH_RECOGNIZER
+
+    return VoiceSearchBackend.UNAVAILABLE
+}
+
+internal fun buildVoiceRecognitionIntent(): Intent =
+    Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        putExtra(RecognizerIntent.EXTRA_PROMPT, "Назовите аниме")
+    }
+
+internal fun voiceErrorMessage(errorCode: Int): String = when (errorCode) {
+    SpeechRecognizer.ERROR_AUDIO -> "Не удалось записать звук с микрофона"
+    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Нет разрешения на использование микрофона"
+    SpeechRecognizer.ERROR_NETWORK,
+    SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+    -> "Ошибка сети при распознавании речи"
+    SpeechRecognizer.ERROR_NO_MATCH,
+    SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+    -> "Речь не распознана. Попробуйте сказать название ещё раз"
+    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Служба распознавания занята. Попробуйте через секунду"
+    else -> "Не удалось выполнить голосовой ввод (код $errorCode)"
+}
 
 private val QuickQueries = listOf(
     "One Piece",
@@ -80,18 +145,62 @@ fun SearchScreen(
     onOpenAnime: (providerId: String, animeId: String) -> Unit,
     onOpenSettings: () -> Unit = {},
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var requestSeq by remember { mutableIntStateOf(0) }
 
+    val voiceBackend = remember(context) { detectVoiceSearchBackend(context) }
+    val isVoiceAvailable = voiceBackend != VoiceSearchBackend.UNAVAILABLE
+
+    var isVoiceListening by remember { mutableStateOf(false) }
+    var voicePartialText by remember { mutableStateOf("") }
+    var voiceFeedbackMessage by remember { mutableStateOf<String?>(null) }
+    var voiceFeedbackIsError by remember { mutableStateOf(false) }
+    var activeRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+
+    val voiceButtonFocus = remember { FocusRequester() }
+    val voiceCancelFocus = remember { FocusRequester() }
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
+
+    fun restoreFocusToVoiceButton() {
+        scope.launch {
+            withFrameNanos {}
+            runCatching { voiceButtonFocus.requestFocus() }
+        }
+    }
+
+    fun stopInAppVoiceRecognition(feedback: String? = null, isError: Boolean = false) {
+        runCatching {
+            activeRecognizer?.cancel()
+            activeRecognizer?.destroy()
+        }
+        activeRecognizer = null
+        isVoiceListening = false
+        voicePartialText = ""
+        if (feedback != null) {
+            voiceFeedbackMessage = feedback
+            voiceFeedbackIsError = isError
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                activeRecognizer?.cancel()
+                activeRecognizer?.destroy()
+            }
+            activeRecognizer = null
+        }
+    }
 
     fun executeSearch(q: String) {
         val trimmed = q.trim()
         if (trimmed.isEmpty()) return
         searchJob?.cancel()
         val seq = ++requestSeq
+        voiceFeedbackMessage = null
         state.query = trimmed
         state.isSearching = true
         state.errorMsg = null
@@ -116,16 +225,168 @@ fun SearchScreen(
         }
     }
 
-    val voiceLauncher = rememberLauncherForActivityResult(
+    fun startInAppSpeechRecognizer() {
+        stopInAppVoiceRecognition()
+        val recognizer = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+        if (recognizer == null) {
+            voiceFeedbackMessage = "Голосовой ввод недоступен на этом устройстве"
+            voiceFeedbackIsError = true
+            restoreFocusToVoiceButton()
+            return
+        }
+
+        activeRecognizer = recognizer
+        isVoiceListening = true
+        voicePartialText = ""
+        voiceFeedbackMessage = null
+
+        recognizer.setRecognitionListener(
+            object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) = Unit
+                override fun onBeginningOfSpeech() = Unit
+                override fun onRmsChanged(rmsdB: Float) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() = Unit
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    val partial = partialResults
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                    if (!partial.isNullOrBlank()) {
+                        voicePartialText = partial
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    val spoken = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        ?.firstOrNull()
+                        ?.trim()
+                    stopInAppVoiceRecognition()
+                    if (!spoken.isNullOrBlank()) {
+                        executeSearch(spoken)
+                    } else {
+                        voiceFeedbackMessage = "Речь не распознана. Попробуйте ещё раз"
+                        voiceFeedbackIsError = true
+                    }
+                    restoreFocusToVoiceButton()
+                }
+
+                override fun onError(error: Int) {
+                    stopInAppVoiceRecognition(
+                        feedback = voiceErrorMessage(error),
+                        isError = true,
+                    )
+                    restoreFocusToVoiceButton()
+                }
+            },
+        )
+
+        runCatching {
+            recognizer.startListening(buildVoiceRecognitionIntent())
+        }.onFailure {
+            stopInAppVoiceRecognition(
+                feedback = "Не удалось запустить распознавание речи на этом ТВ",
+                isError = true,
+            )
+            restoreFocusToVoiceButton()
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startInAppSpeechRecognizer()
+        } else {
+            voiceFeedbackMessage = "Нет разрешения на микрофон для голосового поиска"
+            voiceFeedbackIsError = true
+            restoreFocusToVoiceButton()
+        }
+    }
+
+    val voiceActivityLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val spoken = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-            if (!spoken.isNullOrBlank()) {
-                executeSearch(spoken)
+        isVoiceListening = false
+        when (result.resultCode) {
+            Activity.RESULT_OK -> {
+                val spoken = result.data
+                    ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                    ?.firstOrNull()
+                    ?.trim()
+                if (!spoken.isNullOrBlank()) {
+                    executeSearch(spoken)
+                } else {
+                    voiceFeedbackMessage = "Речь не распознана. Попробуйте ещё раз"
+                    voiceFeedbackIsError = true
+                }
             }
+            Activity.RESULT_CANCELED -> {
+                voiceFeedbackMessage = "Голосовой ввод отменён"
+                voiceFeedbackIsError = false
+            }
+            else -> {
+                voiceFeedbackMessage = "Ошибка системного голосового ввода"
+                voiceFeedbackIsError = true
+            }
+        }
+        restoreFocusToVoiceButton()
+    }
+
+    fun triggerVoiceSearch() {
+        when (voiceBackend) {
+            VoiceSearchBackend.UNAVAILABLE -> {
+                voiceFeedbackMessage =
+                    "Голосовой ввод не поддерживается системой на этом ТВ — используйте клавиатуру или быстрые запросы ниже"
+                voiceFeedbackIsError = true
+            }
+            VoiceSearchBackend.RECOGNIZER_INTENT -> {
+                voiceFeedbackMessage = null
+                isVoiceListening = true
+                runCatching {
+                    voiceActivityLauncher.launch(buildVoiceRecognitionIntent())
+                }.onFailure {
+                    isVoiceListening = false
+                    if (runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)) {
+                        val hasPerm = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO,
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasPerm) startInAppSpeechRecognizer()
+                        else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    } else {
+                        voiceFeedbackMessage = "Системный голосовой ввод недоступен на этом устройстве"
+                        voiceFeedbackIsError = true
+                        restoreFocusToVoiceButton()
+                    }
+                }
+            }
+            VoiceSearchBackend.SPEECH_RECOGNIZER -> {
+                val hasPerm = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasPerm) {
+                    startInAppSpeechRecognizer()
+                } else {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        }
+    }
+
+    BackHandler(enabled = isVoiceListening && activeRecognizer != null) {
+        stopInAppVoiceRecognition(feedback = "Голосовой ввод отменён", isError = false)
+        restoreFocusToVoiceButton()
+    }
+
+    LaunchedEffect(isVoiceListening, activeRecognizer) {
+        if (isVoiceListening && activeRecognizer != null) {
+            withFrameNanos {}
+            runCatching { voiceCancelFocus.requestFocus() }
         }
     }
 
@@ -146,172 +407,285 @@ fun SearchScreen(
         }
     }
 
-    LazyColumn(
-        state = state.listState,
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(AniColors.BgObsidian),
-        contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        item(key = "search_header") {
-            Column {
-                Text("Поиск по всем каталогам", style = MaterialTheme.typography.headlineMedium)
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    OutlinedTextField(
-                        value = state.query,
-                        onValueChange = { state.query = it },
-                        placeholder = { Text("Введите название аниме (например, One Piece)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AniColors.AccentCoral,
-                            unfocusedBorderColor = AniColors.BorderSubtle,
-                            focusedContainerColor = AniColors.BgSurface,
-                            unfocusedContainerColor = AniColors.BgSurface,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                        ),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { executeSearch(state.query) }),
-                    )
-                    TvActionButton(
-                        text = "Найти",
-                        icon = Icons.Rounded.Search,
-                        primary = true,
-                        onClick = { executeSearch(state.query) },
-                    )
-                    TvActionButton(
-                        text = "Голос",
-                        icon = Icons.Rounded.Mic,
-                        onClick = {
-                            runCatching {
-                                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ru-RU")
-                                    putExtra(RecognizerIntent.EXTRA_PROMPT, "Назовите аниме")
-                                }
-                                voiceLauncher.launch(intent)
-                            }
-                        },
-                    )
-                }
-
-                Spacer(Modifier.height(12.dp))
-                LazyRow(
-                    contentPadding = PaddingValues(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(QuickQueries, key = { it }) { preset ->
-                        TvChip(
-                            text = preset,
-                            selected = state.query.equals(preset, ignoreCase = true),
-                            onClick = { executeSearch(preset) },
+        LazyColumn(
+            state = state.listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            item(key = "search_header") {
+                Column {
+                    Text("Поиск по всем каталогам", style = MaterialTheme.typography.headlineMedium)
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = state.query,
+                            onValueChange = {
+                                state.query = it
+                                if (voiceFeedbackMessage != null) voiceFeedbackMessage = null
+                            },
+                            placeholder = { Text("Введите название аниме (например, One Piece)") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(SearchBarRowHeight)
+                                .testTag("search_input"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AniColors.AccentCoral,
+                                unfocusedBorderColor = AniColors.BorderSubtle,
+                                focusedContainerColor = AniColors.BgSurface,
+                                unfocusedContainerColor = AniColors.BgSurface,
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                            ),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { executeSearch(state.query) }),
                         )
+                        TvActionButton(
+                            text = "Найти",
+                            icon = Icons.Rounded.Search,
+                            primary = true,
+                            modifier = Modifier
+                                .height(SearchBarRowHeight)
+                                .testTag("search_submit_button"),
+                            onClick = { executeSearch(state.query) },
+                        )
+                        TvActionButton(
+                            text = when {
+                                isVoiceListening -> "Слушаю..."
+                                isVoiceAvailable -> "Голос"
+                                else -> "Голос недоступен"
+                            },
+                            icon = if (isVoiceAvailable) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                            selected = isVoiceListening,
+                            muted = !isVoiceAvailable,
+                            modifier = Modifier
+                                .height(SearchBarRowHeight)
+                                .focusRequester(voiceButtonFocus)
+                                .testTag("search_voice_button"),
+                            onClick = {
+                                if (isVoiceListening && activeRecognizer != null) {
+                                    stopInAppVoiceRecognition(feedback = "Голосовой ввод отменён", isError = false)
+                                } else {
+                                    triggerVoiceSearch()
+                                }
+                            },
+                        )
+                    }
+
+                    if (voiceFeedbackMessage != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(AniColors.BgSurface)
+                                .border(
+                                    width = 1.dp,
+                                    color = if (voiceFeedbackIsError) AniColors.AccentCoral.copy(alpha = 0.7f) else AniColors.BorderSubtle,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("search_voice_feedback"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isVoiceAvailable) Icons.Rounded.Info else Icons.Rounded.MicOff,
+                                contentDescription = null,
+                                tint = if (voiceFeedbackIsError) AniColors.AccentCoral else AniColors.AccentCyan,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = voiceFeedbackMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (voiceFeedbackIsError) Color.White else AniColors.TextSecondary,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+                    LazyRow(
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(QuickQueries, key = { it }) { preset ->
+                            TvChip(
+                                text = preset,
+                                selected = state.query.equals(preset, ignoreCase = true),
+                                onClick = { executeSearch(preset) },
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.isSearching) {
+                item(key = "searching") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = AniColors.AccentCoral)
+                            Spacer(Modifier.height(10.dp))
+                            Text("Ищем «${state.query}» во всех источниках...", color = AniColors.TextSecondary)
+                        }
+                    }
+                }
+            } else if (state.errorMsg != null) {
+                item(key = "search_error") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(AniColors.BgSurface)
+                            .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = state.errorMsg.orEmpty(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AniColors.AccentCoral,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TvActionButton(
+                                text = "Повторить",
+                                icon = Icons.Rounded.Refresh,
+                                primary = true,
+                                onClick = { executeSearch(state.query) },
+                            )
+                            TvActionButton(
+                                text = "Настройки DNS (DoH)",
+                                icon = Icons.Rounded.Settings,
+                                onClick = onOpenSettings,
+                            )
+                        }
+                    }
+                }
+            } else if (state.hasSearched) {
+                val nonEmpty = state.resultsByProvider.entries.filter { it.value.isNotEmpty() }
+                if (nonEmpty.isEmpty()) {
+                    item(key = "no_results") {
+                        Text(
+                            text = "По запросу «${state.query}» ничего не найдено. Попробуйте написать название на русском или английском.",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AniColors.TextSecondary,
+                        )
+                    }
+                } else {
+                    items(nonEmpty, key = { it.key.id }) { (provider, list) ->
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(4.dp)
+                                        .height(20.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Color(provider.accentColorHex)),
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = "${provider.displayName} (${list.size})",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            LazyRow(
+                                state = state.rowStateFor(provider.id),
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                items(list, key = { it.compositeKey }) { anime ->
+                                    val cardKey = "search:${provider.id}:${anime.compositeKey}"
+                                    AnimePosterCard(
+                                        item = anime,
+                                        focusRequester = requesterFor(cardKey),
+                                        onClick = {
+                                            state.lastFocusedKey = cardKey
+                                            onOpenAnime(anime.providerId, anime.id)
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        if (state.isSearching) {
-            item(key = "searching") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp),
-                    contentAlignment = Alignment.Center,
+        // In-app SpeechRecognizer listening overlay (when device uses RecognitionService without external UI)
+        if (isVoiceListening && activeRecognizer != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xCC04060C)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = AniColors.BgSurface,
+                    border = BorderStroke(1.5.dp, AniColors.AccentCoral),
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = AniColors.AccentCoral)
-                        Spacer(Modifier.height(10.dp))
-                        Text("Ищем «${state.query}» во всех источниках...", color = AniColors.TextSecondary)
-                    }
-                }
-            }
-        } else if (state.errorMsg != null) {
-            item(key = "search_error") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(AniColors.BgSurface)
-                        .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = state.errorMsg.orEmpty(),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = AniColors.AccentCoral,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TvActionButton(
-                            text = "Повторить",
-                            icon = Icons.Rounded.Refresh,
-                            primary = true,
-                            onClick = { executeSearch(state.query) },
-                        )
-                        TvActionButton(
-                            text = "Настройки DNS (DoH)",
-                            icon = Icons.Rounded.Settings,
-                            onClick = onOpenSettings,
-                        )
-                    }
-                }
-            }
-        } else if (state.hasSearched) {
-            val nonEmpty = state.resultsByProvider.entries.filter { it.value.isNotEmpty() }
-            if (nonEmpty.isEmpty()) {
-                item(key = "no_results") {
-                    Text(
-                        text = "По запросу «${state.query}» ничего не найдено. Попробуйте написать название на русском или английском.",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = AniColors.TextSecondary,
-                    )
-                }
-            } else {
-                items(nonEmpty, key = { it.key.id }) { (provider, list) ->
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .width(4.dp)
-                                    .height(20.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(Color(provider.accentColorHex)),
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = "${provider.displayName} (${list.size})",
-                                style = MaterialTheme.typography.headlineSmall,
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        LazyRow(
-                            state = state.rowStateFor(provider.id),
-                            contentPadding = PaddingValues(vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    Column(
+                        modifier = Modifier
+                            .width(440.dp)
+                            .padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(AniColors.AccentCoral.copy(alpha = 0.2f))
+                                .border(2.dp, AniColors.AccentCoral, CircleShape),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            items(list, key = { it.compositeKey }) { anime ->
-                                val cardKey = "search:${provider.id}:${anime.compositeKey}"
-                                AnimePosterCard(
-                                    item = anime,
-                                    focusRequester = requesterFor(cardKey),
-                                    onClick = {
-                                        state.lastFocusedKey = cardKey
-                                        onOpenAnime(anime.providerId, anime.id)
-                                    },
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = null,
+                                tint = AniColors.AccentCoral,
+                                modifier = Modifier.size(34.dp),
+                            )
                         }
+                        Text(
+                            text = "Слушаю... Назовите аниме",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = voicePartialText.ifBlank { "Говорите в микрофон пульта" },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (voicePartialText.isNotBlank()) AniColors.AccentCyan else AniColors.TextSecondary,
+                            fontWeight = if (voicePartialText.isNotBlank()) FontWeight.SemiBold else FontWeight.Normal,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        TvActionButton(
+                            text = "Отмена",
+                            icon = Icons.Rounded.Close,
+                            modifier = Modifier.focusRequester(voiceCancelFocus),
+                            onClick = {
+                                stopInAppVoiceRecognition(feedback = "Голосовой ввод отменён", isError = false)
+                                restoreFocusToVoiceButton()
+                            },
+                        )
                     }
                 }
             }

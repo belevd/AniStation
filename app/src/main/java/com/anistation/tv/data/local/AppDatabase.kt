@@ -12,8 +12,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AnimeWatchStateEntity::class,
         EpisodeProgressEntity::class,
         LibraryAnimeEntity::class,
+        AnimeDubbingPreferenceEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -36,13 +37,35 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `anime_dubbing_preference` (
+                        `compositeKey` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `animeId` TEXT NOT NULL,
+                        `groupId` TEXT NOT NULL,
+                        `translationName` TEXT NOT NULL,
+                        `playerName` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        `profileId` TEXT NOT NULL DEFAULT 'default',
+                        PRIMARY KEY(`compositeKey`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_anime_dubbing_preference_profileId` ON `anime_dubbing_preference` (`profileId`)",
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
             "anistation_tv.db",
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
-            .fallbackToDestructiveMigration()
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .build()
     }
 }

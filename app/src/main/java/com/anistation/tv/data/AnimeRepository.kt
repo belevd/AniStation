@@ -1,5 +1,6 @@
 package com.anistation.tv.data
 
+import com.anistation.tv.data.local.AnimeDubbingPreferenceEntity
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.AppDatabase
 import com.anistation.tv.data.local.AppSettings
@@ -11,6 +12,7 @@ import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.CatalogFilter
 import com.anistation.tv.domain.model.CatalogSection
+import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.GenreOption
 import com.anistation.tv.domain.model.ScheduleEntry
@@ -93,6 +95,58 @@ class AnimeRepository(
             db.libraryDao().observeEntry(scopedKey(profileId, providerId, animeId))
         }
 
+    fun observeDubbingPreference(providerId: String, animeId: String): Flow<AnimeDubbingPreferenceEntity?> =
+        activeProfileIdFlow.flatMapLatest { profileId ->
+            db.watchHistoryDao().observeDubbingPreference(scopedKey(profileId, providerId, animeId))
+        }
+
+    suspend fun getDubbingPreference(providerId: String, animeId: String): AnimeDubbingPreferenceEntity? {
+        val profileId = settingsStore.current().activeProfileId
+        return db.watchHistoryDao().getDubbingPreference(scopedKey(profileId, providerId, animeId))
+    }
+
+    suspend fun saveDubbingPreference(
+        providerId: String,
+        animeId: String,
+        groupId: String,
+        translationName: String,
+        playerName: String,
+    ) {
+        val trimmedTrans = translationName.trim()
+        val trimmedPlayer = playerName.trim()
+        if (trimmedTrans.isBlank() && groupId.isBlank()) return
+        val profileId = settingsStore.current().activeProfileId
+        val key = scopedKey(profileId, providerId, animeId)
+        db.watchHistoryDao().upsertDubbingPreference(
+            AnimeDubbingPreferenceEntity(
+                compositeKey = key,
+                providerId = providerId,
+                animeId = animeId,
+                groupId = groupId.ifBlank { "$trimmedTrans::$trimmedPlayer" },
+                translationName = trimmedTrans,
+                playerName = trimmedPlayer,
+                updatedAtMs = System.currentTimeMillis(),
+                profileId = profileId,
+            ),
+        )
+    }
+
+    fun saveDubbingPreferenceAsync(
+        providerId: String,
+        animeId: String,
+        group: EpisodeGroup,
+    ) {
+        syncScope.launch {
+            saveDubbingPreference(
+                providerId = providerId,
+                animeId = animeId,
+                groupId = group.id,
+                translationName = group.translationName,
+                playerName = group.playerName,
+            )
+        }
+    }
+
     suspend fun getEpisodeProgress(providerId: String, animeId: String, episodeNumber: String): EpisodeProgressEntity? {
         val profileId = settingsStore.current().activeProfileId
         return db.watchHistoryDao().getEpisodeProgress(scopedKey(profileId, providerId, animeId), episodeNumber)
@@ -102,6 +156,7 @@ class AnimeRepository(
         if (profileId == AppSettings.DEFAULT_PROFILE_ID) return
         db.watchHistoryDao().deleteWatchStatesForProfile(profileId)
         db.watchHistoryDao().deleteEpisodeProgressForProfile(profileId)
+        db.watchHistoryDao().deleteDubbingPreferencesForProfile(profileId)
         db.libraryDao().deleteLibraryForProfile(profileId)
         settingsStore.deleteProfile(profileId)
     }
@@ -334,6 +389,21 @@ class AnimeRepository(
                 profileId = profileId,
             ),
         )
+
+        if (episode.translationName.isNotBlank()) {
+            db.watchHistoryDao().upsertDubbingPreference(
+                AnimeDubbingPreferenceEntity(
+                    compositeKey = key,
+                    providerId = anime.providerId,
+                    animeId = anime.id,
+                    groupId = "${episode.translationName}::${episode.playerName}",
+                    translationName = episode.translationName,
+                    playerName = episode.playerName,
+                    updatedAtMs = now,
+                    profileId = profileId,
+                ),
+            )
+        }
 
         runCatching {
             onWatchNextUpdate?.invoke(anime, episode, positionMs, safeDuration, isCompleted)

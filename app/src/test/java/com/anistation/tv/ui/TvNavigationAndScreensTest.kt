@@ -5,13 +5,18 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import com.anistation.tv.AniStationRoot
 import com.anistation.tv.AnimeRoute
@@ -19,11 +24,16 @@ import com.anistation.tv.testing.TestTvHarness
 import com.anistation.tv.ui.components.TvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.components.calculateGridColumns
 import com.anistation.tv.ui.components.formatTimeMs
+import com.anistation.tv.ui.navigation.DetailsScreenState
 import com.anistation.tv.ui.navigation.HomeTabState
 import com.anistation.tv.ui.navigation.NavigationStateStore
+import com.anistation.tv.ui.navigation.SearchTabState
+import com.anistation.tv.ui.screens.DetailsScreen
 import com.anistation.tv.ui.screens.HomeScreen
+import com.anistation.tv.ui.screens.SearchScreen
 import com.anistation.tv.ui.theme.AniStationTheme
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -56,6 +66,7 @@ class TvNavigationAndScreensTest {
 
     @After
     fun tearDown() {
+        runCatching { composeRule.activityRule.scenario.moveToState(Lifecycle.State.DESTROYED) }
         harness.close()
     }
 
@@ -241,5 +252,107 @@ class TvNavigationAndScreensTest {
         assertEquals(296f, spec.calculateScrollDistance(offset = 1440f, size = 312f, containerSize = 1552f), 0.01f)
         // Card before leading safe edge scrolls left cleanly to margin
         assertEquals(-164f, spec.calculateScrollDistance(offset = -100f, size = 312f, containerSize = 1552f), 0.01f)
+    }
+
+    @Test
+    fun searchBarElementsShareUniformHeightAndVoiceButtonShowsFeedbackWhenUnavailable() {
+        val state = SearchTabState()
+
+        composeRule.setContent {
+            AniStationTheme {
+                SearchScreen(
+                    repository = harness.repository,
+                    state = state,
+                    onOpenAnime = { _, _ -> },
+                )
+            }
+        }
+
+        val inputBounds = composeRule.onNodeWithTag("search_input").getUnclippedBoundsInRoot()
+        val submitBounds = composeRule.onNodeWithTag("search_submit_button").getUnclippedBoundsInRoot()
+        val voiceBounds = composeRule.onNodeWithTag("search_voice_button").getUnclippedBoundsInRoot()
+
+        // #32: Search input and adjacent buttons must have identical outer height & vertical alignment
+        assertEquals(inputBounds.height.value, submitBounds.height.value, 1.5f)
+        assertEquals(inputBounds.height.value, voiceBounds.height.value, 1.5f)
+        assertEquals(inputBounds.top.value, submitBounds.top.value, 1.5f)
+        assertEquals(inputBounds.top.value, voiceBounds.top.value, 1.5f)
+
+        // #31: Clicking voice button on a device without speech recognition shows clear feedback (not silent no-op)
+        composeRule.onNodeWithTag("search_voice_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithText("Голосовой ввод", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("search_voice_feedback").assertIsDisplayed()
+    }
+
+    @Test
+    fun homeHeroBannerScrollsFullyIntoViewWhenFocusedFromBelow() {
+        val state = HomeTabState()
+
+        composeRule.setContent {
+            AniStationTheme {
+                HomeScreen(
+                    repository = harness.repository,
+                    state = state,
+                    onOpenAnime = { _, _ -> },
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            state.sections.isNotEmpty() && state.heroItem != null
+        }
+
+        // Scroll partway down so HeroBanner is partially off-screen above the viewport
+        composeRule.runOnIdle {
+            runBlocking { state.listState.scrollToItem(index = 0, scrollOffset = 180) }
+        }
+        composeRule.waitForIdle()
+        assertTrue(state.listState.firstVisibleItemScrollOffset > 0)
+
+        // Move focus into the hero button -> HomeScreen must restore full HeroBanner visibility (scroll to 0, 0)
+        composeRule.onNodeWithTag("home_hero_watch_button").requestFocus()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            state.listState.firstVisibleItemIndex == 0 && state.listState.firstVisibleItemScrollOffset == 0
+        }
+        assertEquals(0, state.listState.firstVisibleItemIndex)
+        assertEquals(0, state.listState.firstVisibleItemScrollOffset)
+        composeRule.onNodeWithTag("home_hero_banner").assertIsDisplayed()
+    }
+
+    @Test
+    fun detailsScreenRestoresPersistedDubbingAcrossReopen() {
+        // Persist a dubbing choice (e.g. chosen earlier or inside player) before opening DetailsScreen fresh
+        runBlocking {
+            harness.repository.saveDubbingPreference(
+                providerId = "yummy",
+                animeId = "one-piece",
+                groupId = "Субтитры::Kodik",
+                translationName = "Субтитры",
+                playerName = "Kodik",
+            )
+        }
+
+        val freshState = DetailsScreenState()
+        composeRule.setContent {
+            AniStationTheme {
+                DetailsScreen(
+                    providerId = "yummy",
+                    animeId = "one-piece",
+                    repository = harness.repository,
+                    savedState = freshState,
+                    onBack = {},
+                    onPlay = {},
+                    onOpenAnime = { _, _ -> },
+                )
+            }
+        }
+
+        // #26: Fresh DetailsScreen must automatically restore "Субтитры" instead of reverting to default group 0
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Озвучка: Субтитры", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Озвучка: Субтитры", substring = true).assertIsDisplayed()
     }
 }

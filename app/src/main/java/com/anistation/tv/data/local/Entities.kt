@@ -76,3 +76,22 @@ data class LibraryAnimeEntity(
     val updatedAtMs: Long,
     val profileId: String = "default",
 )
+
+/**
+ * Remembers the user's explicitly selected translation/dubbing & player per anime (and per profile),
+ * independent of whether watch progress has crossed the playback save threshold yet.
+ */
+@Entity(
+    tableName = "anime_dubbing_preference",
+    indices = [Index(value = ["profileId"])],
+)
+data class AnimeDubbingPreferenceEntity(
+    @PrimaryKey val compositeKey: String,
+    val providerId: String,
+    val animeId: String,
+    val groupId: String,
+    val translationName: String,
+    val playerName: String,
+    val updatedAtMs: Long,
+    val profileId: String = "default",
+)
