@@ -20,7 +20,7 @@ Follow these steps in order whenever cutting a new `vX.Y.Z` release of AniStatio
 ## 2. Run Tests, Lint & Signed Release Build
 > [!IMPORTANT]
 > **Worktree signing pitfall:** gitignored signing files (`release-keystore.jks`, `keystore.properties`, `local.properties`) live only in the primary checkout `/Users/belevd/Projects/AniStation`, not in git worktrees. Running `assembleRelease` inside a worktree silently falls back to the debug key.
-> If working in a git worktree: commit the feature + version/changelog bump on the worktree branch first, verify `/Users/belevd/Projects/AniStation` is clean on `main`, merge `--no-ff` there, and run the release build, verification, tag, and push **from `/Users/belevd/Projects/AniStation`** (only tag/push after APK verification passes).
+> Either build from `/Users/belevd/Projects/AniStation` after merging `--no-ff`, **or** (for pre-merge verification builds inside a worktree) export `KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD` from `/Users/belevd/Projects/AniStation/keystore.properties` without copying secret files into the worktree.
 
 Run from `/Users/belevd/Projects/AniStation`:
 ```bash
@@ -33,6 +33,8 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:/opt/homebrew/bin:$PATH
 
 ## 3. Export & Verify APK Artifact
 ```bash
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
+export PATH="$JAVA_HOME/bin:$PATH"
 rm -f AniStation-v*.apk
 cp app/build/outputs/apk/release/app-release.apk "AniStation-v<VERSION>.apk"
 /Users/belevd/Library/Android/sdk/build-tools/35.0.0/aapt2 dump badging "AniStation-v<VERSION>.apk" | head -n 3
@@ -62,4 +64,11 @@ git -C /Users/belevd/Projects/AniStation worktree remove <worktree-path>
 git -C /Users/belevd/Projects/AniStation worktree prune
 git -C /Users/belevd/Projects/AniStation branch -d <branch>
 ```
-Pushing tag `v<VERSION>` automatically triggers `.github/workflows/release.yml`, which builds, signs with repository secrets, and publishes the APK asset to GitHub Releases for in-app OTA updates.
+## 5. Verify GitHub Release (OTA) & Close Issues
+The user updates the TV directly via GitHub Releases OTA. After pushing tag `v<VERSION>`, wait for the `Release APK` workflow to finish and confirm the asset is published before reporting complete:
+```bash
+RUN_ID="$(gh run list --workflow 'Release APK' --limit 1 --json databaseId --jq '.[0].databaseId')"
+gh run watch "$RUN_ID" --exit-status
+gh release view "v<VERSION>" --json tagName,url,assets
+```
+Then close resolved GitHub issues referencing the release tag and merge commit (`gh issue close <N> --comment "..."`), and perform worktree cleanup as the final shell action.
