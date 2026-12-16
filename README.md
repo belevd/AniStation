@@ -14,6 +14,9 @@
   </a>
   <img src="https://img.shields.io/badge/Android%20TV%20%2F%20YaOS-API%2024%2B-22C55E?style=for-the-badge&logo=android&logoColor=white" alt="Android TV / YaOS" />
   <img src="https://img.shields.io/badge/Kotlin-Compose%20TV-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" alt="Kotlin & Compose for TV" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/github/license/belevd/AniStation?label=Лицензия&color=F59E0B&style=for-the-badge" alt="License: GPL-3.0" />
+  </a>
 </p>
 
 <p align="center">
@@ -201,6 +204,12 @@
 - 🧪 **[docs/LOCAL_TESTING.md](docs/LOCAL_TESTING.md)** — тестирование без физического ТВ и локальный эмулятор
 - 📐 **[docs/adr/README.md](docs/adr/README.md)** — архитектурные решения (ADR-0001…0007)
 - 🐛 **[GitHub Issues](https://github.com/belevd/AniStation/issues)** — баги, идеи и бэклог
+
+---
+
+## 📄 Лицензия
+
+Проект распространяется под лицензией **[GNU General Public License v3.0 (GPL-3.0)](LICENSE)** — свободное использование, изучение и модификация кода при сохранении открытости производных работ под той же лицензией.
 
 ---
 
