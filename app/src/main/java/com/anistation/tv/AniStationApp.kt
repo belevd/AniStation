@@ -2,12 +2,14 @@ package com.anistation.tv
 
 import android.app.Application
 import android.content.Context
+import androidx.work.ExistingPeriodicWorkPolicy
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import com.anistation.tv.background.OngoingEpisodeTrackerScheduler
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppDatabase
 import com.anistation.tv.data.local.SettingsStore
@@ -41,8 +43,14 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
 
         appScope.launch {
             runCatching {
-                val dohId = settingsStore.current().dohProviderId
-                NetworkHelper.configureDoh(DohProvider.fromId(dohId))
+                val settings = settingsStore.current()
+                NetworkHelper.configureDoh(DohProvider.fromId(settings.dohProviderId))
+                OngoingEpisodeTrackerScheduler.syncSchedule(
+                    context = this@AniStationApp,
+                    enabled = settings.ongoingTrackerEnabled,
+                    intervalHours = settings.ongoingTrackerIntervalHours,
+                    policy = ExistingPeriodicWorkPolicy.UPDATE,
+                )
             }
         }
 
@@ -78,6 +86,9 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
             settingsStore = settingsStore,
             onWatchNextUpdate = { anime, ep, pos, dur, completed ->
                 WatchNextManager.updateWatchNext(this, anime, ep, pos, dur, completed)
+            },
+            onWatchNextRemove = { compositeKey ->
+                WatchNextManager.removeWatchNext(this, compositeKey)
             },
         )
     }

@@ -688,6 +688,46 @@ fun Modifier.tvLongClickable(
         )
 }
 
+/**
+ * Guards a newly opened dialog/overlay (for example, opened via hardware D-pad long-press) against
+ * stale `KeyDown (repeatCount > 0)` and orphan `KeyUp` events delivered when the user releases the
+ * held select key (#51). Until a fresh `KeyDown (repeatCount == 0)` for `DPAD_CENTER` / `ENTER` /
+ * `NUMPAD_ENTER` arrives inside this dialog, repeated `KeyDown` and orphan `KeyUp` events are consumed.
+ */
+fun Modifier.consumeStaleSelectKeyEvents(): Modifier = composed {
+    var hasSeenFreshSelectDown by remember { mutableStateOf(false) }
+
+    onPreviewKeyEvent { event ->
+        val native = event.nativeKeyEvent
+        if (!isTvSelectKeyCode(native.keyCode)) {
+            return@onPreviewKeyEvent false
+        }
+        when (event.type) {
+            KeyEventType.KeyDown -> {
+                if (!native.isLongPress && native.repeatCount == 0) {
+                    hasSeenFreshSelectDown = true
+                    false
+                } else if (!hasSeenFreshSelectDown) {
+                    true
+                } else {
+                    false
+                }
+            }
+
+            KeyEventType.KeyUp -> {
+                if (!hasSeenFreshSelectDown) {
+                    true
+                } else {
+                    hasSeenFreshSelectDown = false
+                    false
+                }
+            }
+
+            else -> false
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ContinueWatchingCard(

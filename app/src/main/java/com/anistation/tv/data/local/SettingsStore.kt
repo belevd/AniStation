@@ -60,6 +60,8 @@ data class AppSettings(
     val dubbingQualityFilter: String = DubbingQualityFilter.ALL.storedKey,
     val dubbingPlayerFilter: String = DubbingPickerLogic.PLAYER_AUTO,
     val searchHistoryJson: String = "",
+    val ongoingTrackerEnabled: Boolean = true,
+    val ongoingTrackerIntervalHours: Int = DEFAULT_ONGOING_TRACKER_INTERVAL_HOURS,
 ) {
     val searchHistory: List<String>
         get() = parseSearchHistory(searchHistoryJson)
@@ -93,8 +95,13 @@ data class AppSettings(
         const val DEFAULT_PROFILE_ID = "default"
         const val DEFAULT_PROFILES_SERIALIZED = "default:Основной|guest:Гость"
         const val MAX_SEARCH_HISTORY = 12
+        const val DEFAULT_ONGOING_TRACKER_INTERVAL_HOURS = 6
+        val ALLOWED_ONGOING_TRACKER_INTERVALS = listOf(2, 4, 6, 12, 24)
         private val historyJson = Json { ignoreUnknownKeys = true }
         private val stringListSerializer = ListSerializer(String.serializer())
+
+        fun sanitizeOngoingTrackerIntervalHours(hours: Int): Int =
+            if (hours in ALLOWED_ONGOING_TRACKER_INTERVALS) hours else DEFAULT_ONGOING_TRACKER_INTERVAL_HOURS
 
         fun parseSearchHistory(raw: String): List<String> {
             if (raw.isBlank()) return emptyList()
@@ -167,6 +174,8 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val DUBBING_QUALITY_FILTER = stringPreferencesKey("dubbing_quality_filter")
         val DUBBING_PLAYER_FILTER = stringPreferencesKey("dubbing_player_filter")
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
+        val ONGOING_TRACKER_ENABLED = booleanPreferencesKey("ongoing_tracker_enabled")
+        val ONGOING_TRACKER_INTERVAL_HOURS = intPreferencesKey("ongoing_tracker_interval_hours")
     }
 
     val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
@@ -203,6 +212,10 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             dubbingPlayerFilter = prefs[Keys.DUBBING_PLAYER_FILTER]?.takeIf { it.isNotBlank() }
                 ?: DubbingPickerLogic.PLAYER_AUTO,
             searchHistoryJson = prefs[Keys.SEARCH_HISTORY_JSON].orEmpty(),
+            ongoingTrackerEnabled = prefs[Keys.ONGOING_TRACKER_ENABLED] ?: true,
+            ongoingTrackerIntervalHours = AppSettings.sanitizeOngoingTrackerIntervalHours(
+                prefs[Keys.ONGOING_TRACKER_INTERVAL_HOURS] ?: AppSettings.DEFAULT_ONGOING_TRACKER_INTERVAL_HOURS,
+            ),
         )
     }
 
@@ -401,6 +414,111 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
     suspend fun clearSearchHistory() {
         dataStore.edit { prefs ->
             prefs[Keys.SEARCH_HISTORY_JSON] = ""
+        }
+    }
+
+    suspend fun setOngoingTrackerEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.ONGOING_TRACKER_ENABLED] = enabled }
+    }
+
+    suspend fun setOngoingTrackerIntervalHours(hours: Int) {
+        val sanitized = AppSettings.sanitizeOngoingTrackerIntervalHours(hours)
+        dataStore.edit { it[Keys.ONGOING_TRACKER_INTERVAL_HOURS] = sanitized }
+    }
+
+    /**
+     * Atomically restores profiles and settings from a backup without touching secret YummyAnime session tokens.
+     */
+    suspend fun applyBackupPreferences(
+        profiles: List<LocalProfile>,
+        activeProfileId: String,
+        enabledProviders: Set<String>?,
+        preferredQuality: Int?,
+        autoSkipOpening: Boolean?,
+        autoPlayNextEpisode: Boolean?,
+        aspectRatioMode: Int?,
+        skipFillers: Boolean?,
+        subtitleSizeSp: Int?,
+        subtitleBgOpacity: Int?,
+        audioBoostDb: Int?,
+        debugHudEnabled: Boolean?,
+        autoCheckUpdates: Boolean?,
+        ongoingTrackerEnabled: Boolean?,
+        ongoingTrackerIntervalHours: Int?,
+        dohProviderId: String?,
+        dubbingTypeFilter: String?,
+        dubbingQualityFilter: String?,
+        dubbingPlayerFilter: String?,
+        searchHistory: List<String>,
+        replaceAll: Boolean,
+    ) {
+        dataStore.edit { prefs ->
+            val currentProfiles = AppSettings.parseProfiles(
+                prefs[Keys.PROFILES_SERIALIZED]?.takeIf { it.isNotBlank() }
+                    ?: AppSettings.DEFAULT_PROFILES_SERIALIZED,
+            )
+            val resolvedProfiles = if (replaceAll) {
+                profiles.ifEmpty { listOf(LocalProfile(AppSettings.DEFAULT_PROFILE_ID, "Основной")) }
+            } else {
+                (currentProfiles + profiles).distinctBy { it.id }
+            }
+            val serializedProfiles = AppSettings.serializeProfiles(resolvedProfiles)
+            val finalProfiles = AppSettings.parseProfiles(serializedProfiles)
+            prefs[Keys.PROFILES_SERIALIZED] = serializedProfiles
+
+            if (replaceAll) {
+                val targetActive = activeProfileId.takeIf { id -> finalProfiles.any { it.id == id } }
+                    ?: AppSettings.DEFAULT_PROFILE_ID
+                prefs[Keys.ACTIVE_PROFILE_ID] = targetActive
+
+                if (enabledProviders != null && enabledProviders.isNotEmpty()) {
+                    prefs[Keys.ENABLED_PROVIDERS] = enabledProviders
+                }
+                if (preferredQuality != null) prefs[Keys.PREFERRED_QUALITY] = preferredQuality
+                if (autoSkipOpening != null) prefs[Keys.AUTO_SKIP_OPENING] = autoSkipOpening
+                if (autoPlayNextEpisode != null) prefs[Keys.AUTO_PLAY_NEXT] = autoPlayNextEpisode
+                if (aspectRatioMode != null) prefs[Keys.ASPECT_RATIO_MODE] = aspectRatioMode
+                if (skipFillers != null) prefs[Keys.SKIP_FILLERS] = skipFillers
+                if (subtitleSizeSp != null) prefs[Keys.SUBTITLE_SIZE_SP] = subtitleSizeSp
+                if (subtitleBgOpacity != null) prefs[Keys.SUBTITLE_BG_OPACITY] = subtitleBgOpacity
+                if (audioBoostDb != null) {
+                    prefs[Keys.AUDIO_BOOST_DB] = AudioBoostPreset.fromGainDb(audioBoostDb).gainDb
+                }
+                if (debugHudEnabled != null) prefs[Keys.DEBUG_HUD_ENABLED] = debugHudEnabled
+                if (autoCheckUpdates != null) prefs[Keys.AUTO_CHECK_UPDATES] = autoCheckUpdates
+                if (ongoingTrackerEnabled != null) prefs[Keys.ONGOING_TRACKER_ENABLED] = ongoingTrackerEnabled
+                if (ongoingTrackerIntervalHours != null) {
+                    prefs[Keys.ONGOING_TRACKER_INTERVAL_HOURS] =
+                        AppSettings.sanitizeOngoingTrackerIntervalHours(ongoingTrackerIntervalHours)
+                }
+                if (dohProviderId != null) {
+                    prefs[Keys.DOH_PROVIDER_ID] = dohProviderId.trim().ifEmpty { "off" }
+                }
+                if (dubbingTypeFilter != null) prefs[Keys.DUBBING_TYPE_FILTER] = dubbingTypeFilter
+                if (dubbingQualityFilter != null) prefs[Keys.DUBBING_QUALITY_FILTER] = dubbingQualityFilter
+                if (dubbingPlayerFilter != null) prefs[Keys.DUBBING_PLAYER_FILTER] = dubbingPlayerFilter
+                prefs[Keys.SEARCH_HISTORY_JSON] = AppSettings.serializeSearchHistory(
+                    searchHistory.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+                )
+            } else {
+                val currentActive = prefs[Keys.ACTIVE_PROFILE_ID]?.takeIf { it.isNotBlank() }
+                    ?: AppSettings.DEFAULT_PROFILE_ID
+                if (finalProfiles.none { it.id == currentActive }) {
+                    prefs[Keys.ACTIVE_PROFILE_ID] = AppSettings.DEFAULT_PROFILE_ID
+                }
+                if (!enabledProviders.isNullOrEmpty()) {
+                    val currentEnabled = prefs[Keys.ENABLED_PROVIDERS] ?: setOf("yummy", "anilibria", "shikimori")
+                    prefs[Keys.ENABLED_PROVIDERS] = currentEnabled + enabledProviders
+                }
+                val currentHistory = AppSettings.parseSearchHistory(prefs[Keys.SEARCH_HISTORY_JSON].orEmpty())
+                val mergedHistory = buildList {
+                    currentHistory.forEach { add(it) }
+                    searchHistory.map { it.trim() }.filter { it.isNotEmpty() }.forEach { item ->
+                        if (none { it.equals(item, ignoreCase = true) }) add(item)
+                    }
+                }.take(AppSettings.MAX_SEARCH_HISTORY)
+                prefs[Keys.SEARCH_HISTORY_JSON] = AppSettings.serializeSearchHistory(mergedHistory)
+            }
         }
     }
 }

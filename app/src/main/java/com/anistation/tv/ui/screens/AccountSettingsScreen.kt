@@ -96,7 +96,9 @@ import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.anistation.tv.BuildConfig
 import com.anistation.tv.auth.CompanionAuthServer
+import com.anistation.tv.background.OngoingEpisodeTrackerScheduler
 import com.anistation.tv.data.AnimeRepository
+import com.anistation.tv.data.BackupImportMode
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.LocalProfile
 import com.anistation.tv.data.remote.DohProvider
@@ -139,6 +141,8 @@ private enum class ActiveSettingsDialog {
     AUDIO_BOOST_PICKER,
     DOH_PICKER,
     WIFI_UPDATER_QR,
+    BACKUP_QR,
+    ONGOING_TRACKER_INTERVAL_PICKER,
 }
 
 private val QUALITY_OPTIONS = listOf(
@@ -201,6 +205,12 @@ fun AccountSettingsScreen(
     var isRunningDiagnostics by remember { mutableStateOf(false) }
     var diagnosticsResults by remember { mutableStateOf<List<EndpointDiagnostic>>(emptyList()) }
 
+    // Backup & ongoing tracker feedback state (#47, #49)
+    var backupStatus by remember { mutableStateOf<String?>(null) }
+    var backupError by remember { mutableStateOf<String?>(null) }
+    var isCheckingOngoingNow by remember { mutableStateOf(false) }
+    var ongoingStatus by remember { mutableStateOf<String?>(null) }
+
     val companionServer = remember(context) {
         CompanionAuthServer(
             onCredentialsLogin = { l, p, appTok -> repository.loginYummy(l, p, appTok) },
@@ -229,13 +239,37 @@ fun AccountSettingsScreen(
                         }
                 }
             },
+            onBackupExport = {
+                runCatching { repository.exportBackupJson(BuildConfig.VERSION_NAME) }
+            },
+            onBackupPreview = { rawJson ->
+                repository.previewBackupJson(rawJson)
+            },
+            onBackupImport = { rawJson, mode ->
+                repository.importBackupJson(rawJson, mode)
+            },
+            onBackupImportSuccess = { summary ->
+                scope.launch {
+                    val updated = repository.settingsStore.current()
+                    OngoingEpisodeTrackerScheduler.syncSchedule(
+                        context = context,
+                        enabled = updated.ongoingTrackerEnabled,
+                        intervalHours = updated.ongoingTrackerIntervalHours,
+                    )
+                    val modeLabel = BackupImportMode.fromWire(summary.mode)?.labelRu ?: summary.mode
+                    backupError = null
+                    backupStatus = "Импорт завершён ($modeLabel): профилей ${summary.profilesCount}, в библиотеке ${summary.libraryCount}, серий ${summary.episodeProgressCount}"
+                }
+            },
         )
     }
     val serverState by companionServer.state.collectAsState()
 
     // Start local Wi-Fi companion server ONLY while a QR dialog is open
     val shouldRunCompanionServer =
-        activeDialog == ActiveSettingsDialog.QR_AUTH || activeDialog == ActiveSettingsDialog.WIFI_UPDATER_QR
+        activeDialog == ActiveSettingsDialog.QR_AUTH ||
+            activeDialog == ActiveSettingsDialog.WIFI_UPDATER_QR ||
+            activeDialog == ActiveSettingsDialog.BACKUP_QR
     DisposableEffect(companionServer, shouldRunCompanionServer) {
         if (shouldRunCompanionServer) {
             companionServer.start()
@@ -253,6 +287,12 @@ fun AccountSettingsScreen(
     }
     val updaterQrBitmap = remember(updaterUrl) {
         if (updaterUrl.isNotBlank()) CompanionAuthServer.generateQrBitmap(updaterUrl, 400) else null
+    }
+    val backupUrl = remember(serverState.url) {
+        if (serverState.url.isNotBlank()) "${serverState.url}/#backup" else ""
+    }
+    val backupQrBitmap = remember(backupUrl) {
+        if (backupUrl.isNotBlank()) CompanionAuthServer.generateQrBitmap(backupUrl, 400) else null
     }
 
     val tabRequesters = remember {
@@ -544,6 +584,35 @@ fun AccountSettingsScreen(
                     }
                     authError?.let { err ->
                         item(key = "auth_error") {
+                            SettingsFeedbackBanner(text = err, color = AniColors.AccentCoral)
+                        }
+                    }
+
+                    item(key = "section_backup") {
+                        Spacer(Modifier.height(6.dp))
+                        SettingsSectionLabel("Резервное копирование и перенос")
+                    }
+                    item(key = "account_backup_qr_row") {
+                        SettingsActionRow(
+                            title = "Экспорт и импорт данных (Wi-Fi QR)",
+                            subtitle = "Перенос профилей, истории, прогресса серий, библиотеки и настроек в JSON (без токенов Yummy)",
+                            icon = Icons.Rounded.QrCode2,
+                            valueText = "Открыть QR",
+                            valueAccent = true,
+                            modifier = Modifier.testTag("settings_backup_qr_row"),
+                            onClick = {
+                                backupError = null
+                                activeDialog = ActiveSettingsDialog.BACKUP_QR
+                            },
+                        )
+                    }
+                    backupStatus?.let { status ->
+                        item(key = "backup_status") {
+                            SettingsFeedbackBanner(text = status, color = AniColors.AccentEmerald)
+                        }
+                    }
+                    backupError?.let { err ->
+                        item(key = "backup_error") {
                             SettingsFeedbackBanner(text = err, color = AniColors.AccentCoral)
                         }
                     }
@@ -979,6 +1048,83 @@ fun AccountSettingsScreen(
                             SettingsFeedbackBanner(text = err, color = AniColors.AccentGold)
                         }
                     }
+
+                    item(key = "updates_section_ongoing") {
+                        Spacer(Modifier.height(6.dp))
+                        SettingsSectionLabel("Фоновый трекер онгоингов")
+                    }
+
+                    item(key = "updates_ongoing_tracker_toggle") {
+                        SettingsToggleRow(
+                            title = "Фоновая проверка новых серий",
+                            subtitle = "Обновление значков «+N нов.» и ленты Android TV Watch Next при наличии сети",
+                            icon = Icons.Rounded.Sync,
+                            enabled = settings.ongoingTrackerEnabled,
+                            modifier = Modifier.testTag("settings_ongoing_tracker_toggle"),
+                            onToggle = {
+                                val nextEnabled = !settings.ongoingTrackerEnabled
+                                scope.launch {
+                                    repository.settingsStore.setOngoingTrackerEnabled(nextEnabled)
+                                    OngoingEpisodeTrackerScheduler.syncSchedule(
+                                        context = context,
+                                        enabled = nextEnabled,
+                                        intervalHours = settings.ongoingTrackerIntervalHours,
+                                    )
+                                }
+                            },
+                        )
+                    }
+
+                    item(key = "updates_ongoing_tracker_interval") {
+                        SettingsActionRow(
+                            title = "Интервал проверки онгоингов",
+                            subtitle = if (settings.ongoingTrackerEnabled) {
+                                "Периодическая проверка через WorkManager при подключении к сети"
+                            } else {
+                                "Включите фоновую проверку выше, чтобы запланировать расписание"
+                            },
+                            icon = Icons.Rounded.Tune,
+                            valueText = if (settings.ongoingTrackerEnabled) {
+                                "Раз в ${settings.ongoingTrackerIntervalHours} ч"
+                            } else {
+                                "Выкл"
+                            },
+                            valueAccent = settings.ongoingTrackerEnabled,
+                            modifier = Modifier.testTag("settings_ongoing_tracker_interval"),
+                            onClick = { activeDialog = ActiveSettingsDialog.ONGOING_TRACKER_INTERVAL_PICKER },
+                        )
+                    }
+
+                    item(key = "updates_ongoing_check_now") {
+                        SettingsActionRow(
+                            title = "Проверить новые серии сейчас",
+                            subtitle = "Проверить активные тайтлы из «Продолжить просмотр» и «Смотрю» вручную",
+                            icon = Icons.Rounded.CloudDownload,
+                            valueText = if (isCheckingOngoingNow) "Проверка..." else "Запустить",
+                            modifier = Modifier.testTag("settings_ongoing_check_now"),
+                            onClick = {
+                                if (!isCheckingOngoingNow) {
+                                    scope.launch {
+                                        isCheckingOngoingNow = true
+                                        ongoingStatus = null
+                                        val res = runCatching { repository.checkForNewEpisodes(force = true) }.getOrNull()
+                                        ongoingStatus = if (res != null) {
+                                            "Проверено тайтлов: ${res.checkedCount} • Новые серии найдены: ${res.updatedTitlesCount}"
+                                        } else {
+                                            "Не удалось проверить новые серии"
+                                        }
+                                        isCheckingOngoingNow = false
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    ongoingStatus?.let { status ->
+                        item(key = "ongoing_status") {
+                            SettingsFeedbackBanner(text = status, color = AniColors.AccentEmerald)
+                        }
+                    }
                 }
             }
         }
@@ -1172,6 +1318,52 @@ fun AccountSettingsScreen(
                 url = updaterUrl,
                 statusMessage = serverState.statusMessage,
                 errorMessage = serverState.error,
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.BACKUP_QR -> {
+            QrCompanionDialog(
+                title = "Резервная копия по Wi-Fi",
+                description = "Отсканируйте QR-код телефоном в той же Wi-Fi сети, чтобы скачать JSON-бэкап или перенести профили, историю, прогресс, библиотеку и настройки с другого ТВ.",
+                qrBitmap = backupQrBitmap,
+                url = backupUrl,
+                statusMessage = serverState.statusMessage,
+                errorMessage = serverState.error,
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.ONGOING_TRACKER_INTERVAL_PICKER -> {
+            val intervalOptions = AppSettings.ALLOWED_ONGOING_TRACKER_INTERVALS.map { hours ->
+                PickerOption(
+                    value = hours,
+                    title = "Раз в $hours ч",
+                    subtitle = when (hours) {
+                        2 -> "Частое обновление для активных онгоингов"
+                        4 -> "Оптимальный баланс для ежедневного просмотра"
+                        6 -> "Рекомендуемый интервал по умолчанию (4 раза в сутки)"
+                        12 -> "Дважды в день при наличии интернета"
+                        else -> "Экономный режим: раз в сутки"
+                    },
+                )
+            }
+            SettingsOptionPickerDialog(
+                title = "Интервал проверки онгоингов",
+                icon = Icons.Rounded.Tune,
+                options = intervalOptions,
+                selectedValue = settings.ongoingTrackerIntervalHours,
+                onSelect = { hours ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch {
+                        repository.settingsStore.setOngoingTrackerIntervalHours(hours)
+                        OngoingEpisodeTrackerScheduler.syncSchedule(
+                            context = context,
+                            enabled = settings.ongoingTrackerEnabled,
+                            intervalHours = hours,
+                        )
+                    }
+                },
                 onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
             )
         }

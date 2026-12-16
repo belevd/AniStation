@@ -42,6 +42,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+
+data class EpisodeCheckResult(
+    val checkedCount: Int,
+    val updatedTitlesCount: Int,
+    val failedCount: Int,
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AnimeRepository(
@@ -49,11 +56,13 @@ class AnimeRepository(
     private val db: AppDatabase,
     val settingsStore: SettingsStore,
     private val onWatchNextUpdate: ((AnimeItem, EpisodeSource, Long, Long, Boolean) -> Unit)? = null,
+    private val onWatchNextRemove: ((compositeKey: String) -> Unit)? = null,
     private val checkLatestRelease: suspend (String) -> Result<ReleaseUpdateInfo> = { currentVersion ->
         GitHubUpdateChecker.checkLatestRelease(currentVersion)
     },
     val jikanMetadataService: JikanMetadataService = JikanMetadataService(cacheDao = db.jikanCacheDao()),
 ) {
+    val backupManager: BackupManager = BackupManager(db = db, settingsStore = settingsStore)
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -382,16 +391,22 @@ class AnimeRepository(
         return result
     }
 
-    suspend fun checkForNewEpisodes(force: Boolean = false) {
+    suspend fun checkForNewEpisodes(force: Boolean = false): EpisodeCheckResult {
         val now = System.currentTimeMillis()
         val profileId = settingsStore.current().activeProfileId
-        if (!force && lastEpisodeCheckProfileId == profileId && now - lastEpisodeCheckMs < EPISODE_CHECK_COOLDOWN_MS) return
+        if (!force && lastEpisodeCheckProfileId == profileId && now - lastEpisodeCheckMs < EPISODE_CHECK_COOLDOWN_MS) {
+            return EpisodeCheckResult(checkedCount = 0, updatedTitlesCount = 0, failedCount = 0)
+        }
 
-        val entries = db.watchHistoryDao().getRecentWatchStatesForEpisodeCheck(limit = 15, profileId = profileId)
-        if (entries.isEmpty()) return
+        val entries = db.watchHistoryDao().getRecentWatchStatesForEpisodeCheck(limit = 25, profileId = profileId)
+        if (entries.isEmpty()) {
+            return EpisodeCheckResult(checkedCount = 0, updatedTitlesCount = 0, failedCount = 0)
+        }
         lastEpisodeCheckMs = now
         lastEpisodeCheckProfileId = profileId
 
+        val updatedTitles = AtomicInteger(0)
+        val failedChecks = AtomicInteger(0)
         val semaphore = Semaphore(3)
         coroutineScope {
             entries.map { entry ->
@@ -406,6 +421,9 @@ class AnimeRepository(
                                         d.item.episodesAired ?: 0,
                                     )
                                 }
+                        }.onFailure { err ->
+                            if (err is CancellationException) throw err
+                            failedChecks.incrementAndGet()
                         }.getOrNull() ?: return@withPermit
                         if (latestAired <= 0) return@withPermit
 
@@ -432,6 +450,49 @@ class AnimeRepository(
                                         isSeriesCompleted = false,
                                     )
                                 }
+                                if (newCount > 0 && (newCount > entry.newEpisodesCount || entry.isSeriesCompleted)) {
+                                    updatedTitles.incrementAndGet()
+                                    val animeItem = AnimeItem(
+                                        providerId = entry.providerId,
+                                        id = entry.animeId,
+                                        title = entry.title,
+                                        posterUrl = entry.posterUrl,
+                                        episodesAired = latestAired,
+                                    )
+                                    val nextNum = (safeLastEp + 1).coerceIn(1, latestAired)
+                                    val transWithBadge = buildString {
+                                        if (entry.lastTranslationName.isNotBlank()) {
+                                            append(entry.lastTranslationName).append(" • ")
+                                        }
+                                        append("+$newCount нов.")
+                                    }
+                                    val watchNextEp = if (entry.isCompleted) {
+                                        EpisodeSource(
+                                            id = "${entry.animeId}_ep_$nextNum",
+                                            numberSort = nextNum.toDouble(),
+                                            numberLabel = nextNum.toString(),
+                                            translationName = transWithBadge,
+                                            playerName = entry.lastPlayerName,
+                                        )
+                                    } else {
+                                        EpisodeSource(
+                                            id = entry.lastEpisodeId,
+                                            numberSort = entry.lastEpisodeSort,
+                                            numberLabel = entry.lastEpisodeNumber,
+                                            translationName = transWithBadge,
+                                            playerName = entry.lastPlayerName,
+                                        )
+                                    }
+                                    runCatching {
+                                        onWatchNextUpdate?.invoke(
+                                            animeItem,
+                                            watchNextEp,
+                                            if (entry.isCompleted) 0L else entry.positionMs,
+                                            entry.durationMs,
+                                            entry.isCompleted,
+                                        )
+                                    }
+                                }
                             }
                             else -> {
                                 val completedSeries = entry.isSeriesCompleted ||
@@ -450,7 +511,27 @@ class AnimeRepository(
                 }
             }.awaitAll()
         }
+        return EpisodeCheckResult(
+            checkedCount = entries.size,
+            updatedTitlesCount = updatedTitles.get(),
+            failedCount = failedChecks.get(),
+        )
     }
+
+    suspend fun getLocalSearchSnapshot(): Pair<List<AnimeWatchStateEntity>, List<LibraryAnimeEntity>> {
+        val profileId = settingsStore.current().activeProfileId
+        return db.watchHistoryDao().getAllWatchStatesForProfile(profileId) to
+            db.libraryDao().getAllForProfile(profileId)
+    }
+
+    suspend fun exportBackupJson(appVersion: String): String =
+        backupManager.exportJson(appVersion = appVersion)
+
+    fun previewBackupJson(rawJson: String): Result<BackupPreview> =
+        backupManager.preview(rawJson)
+
+    suspend fun importBackupJson(rawJson: String, mode: BackupImportMode): Result<BackupImportSummary> =
+        backupManager.importJson(rawJson, mode)
 
     suspend fun resolveStream(providerId: String, episode: EpisodeSource): StreamResolution {
         val provider = registry.get(providerId)
@@ -590,6 +671,10 @@ class AnimeRepository(
             runCatching {
                 onWatchNextUpdate?.invoke(anime, episode, positionMs, safeDuration, isCompleted)
             }
+        } else if (isSeriesCompleted && !isRewatchingAlreadyWatchedEpisode) {
+            runCatching {
+                onWatchNextRemove?.invoke(anime.compositeKey)
+            }
         }
 
         if (pushCloud && anime.providerId == YummyAnimeProvider.ID && episode.remoteVideoId != null) {
@@ -727,6 +812,10 @@ class AnimeRepository(
             )
         }
 
+        if (seriesCompleted) {
+            runCatching { onWatchNextRemove?.invoke(anime.compositeKey) }
+        }
+
         return toMark.size
     }
 
@@ -738,10 +827,12 @@ class AnimeRepository(
         val key = scopedKey(profileId, providerId, animeId)
         db.watchHistoryDao().deleteEpisodeProgress(key)
         db.watchHistoryDao().deleteAnimeWatchState(key)
+        runCatching { onWatchNextRemove?.invoke("$providerId:$animeId") }
     }
 
     suspend fun removeFromContinueWatching(compositeKey: String) {
         db.watchHistoryDao().setDismissedFromContinueWatching(compositeKey, true)
+        runCatching { onWatchNextRemove?.invoke(compositeKey.substringAfter("::")) }
     }
 
     suspend fun setDismissedFromContinueWatching(providerId: String, animeId: String, dismissed: Boolean) {
@@ -800,6 +891,8 @@ class AnimeRepository(
         // Changing status away from DROPPED (or explicitly setting WATCHING) restores Continue Watching visibility
         if ((wasDropped && listType != WatchListType.DROPPED) || listType == WatchListType.WATCHING) {
             db.watchHistoryDao().setDismissedFromContinueWatching(key, false)
+        } else if (listType == WatchListType.DROPPED) {
+            runCatching { onWatchNextRemove?.invoke(anime.compositeKey) }
         }
 
         if (anime.providerId == YummyAnimeProvider.ID) {

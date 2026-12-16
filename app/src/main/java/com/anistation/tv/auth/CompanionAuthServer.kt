@@ -5,6 +5,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.core.content.FileProvider
+import com.anistation.tv.data.BackupImportMode
+import com.anistation.tv.data.BackupImportSummary
+import com.anistation.tv.data.BackupManager
+import com.anistation.tv.data.BackupPreview
 import com.anistation.tv.domain.model.YummyAccount
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -60,6 +64,10 @@ class CompanionAuthServer(
     private val apkCacheDir: File? = null,
     private val onApkUploaded: ((File) -> Unit)? = null,
     private val onSearchQueryReceived: (suspend (query: String) -> Result<Int>)? = null,
+    private val onBackupExport: (suspend () -> Result<String>)? = null,
+    private val onBackupPreview: (suspend (rawJson: String) -> Result<BackupPreview>)? = null,
+    private val onBackupImport: (suspend (rawJson: String, mode: BackupImportMode) -> Result<BackupImportSummary>)? = null,
+    private val onBackupImportSuccess: ((BackupImportSummary) -> Unit)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
@@ -116,6 +124,7 @@ class CompanionAuthServer(
             val method = parts.getOrNull(0) ?: "GET"
             val path = parts.getOrNull(1) ?: "/"
             val cleanPath = path.substringBefore('?')
+            val queryParams = parseFormUrlEncoded(path.substringAfter('?', ""))
 
             var contentLength = 0L
             var expectContinue = false
@@ -196,6 +205,18 @@ class CompanionAuthServer(
 
                 method == "POST" && cleanPath.startsWith("/upload-apk") -> {
                     handleApkUpload(client, input, contentLength)
+                }
+
+                method == "GET" && (cleanPath == "/backup/export" || cleanPath == "/backup/export/") -> {
+                    handleBackupExport(client)
+                }
+
+                method == "POST" && (cleanPath == "/backup/preview" || cleanPath == "/backup/preview/") -> {
+                    handleBackupPreview(client, input, contentLength)
+                }
+
+                method == "POST" && (cleanPath == "/backup/import" || cleanPath == "/backup/import/") -> {
+                    handleBackupImport(client, input, contentLength, queryParams)
                 }
 
                 else -> {
@@ -295,6 +316,144 @@ class CompanionAuthServer(
             if (count != null) put("count", count)
             put("message", message)
         }.toString()
+
+    private fun buildBackupMessageJson(ok: Boolean, message: String): String =
+        buildJsonObject {
+            put("ok", ok)
+            put("message", message)
+        }.toString()
+
+    private suspend fun handleBackupExport(client: Socket) {
+        val exporter = onBackupExport
+        if (exporter == null) {
+            writeJsonResponse(client, 503, buildBackupMessageJson(false, "Экспорт резервной копии недоступен"))
+            return
+        }
+        exporter.invoke().onSuccess { jsonPayload ->
+            val fileName = BackupManager.buildBackupFileName()
+            _state.value = _state.value.copy(
+                statusMessage = "Резервная копия $fileName скачана на телефон",
+                error = null,
+            )
+            writeJsonDownloadResponse(client, fileName, jsonPayload)
+        }.onFailure { err ->
+            val errMsg = err.message?.takeIf { it.isNotBlank() } ?: "Не удалось сформировать резервную копию"
+            _state.value = _state.value.copy(statusMessage = errMsg, error = errMsg)
+            writeJsonResponse(client, 500, buildBackupMessageJson(false, errMsg))
+        }
+    }
+
+    private suspend fun handleBackupPreview(
+        client: Socket,
+        input: InputStream,
+        contentLength: Long,
+    ) {
+        val previewer = onBackupPreview
+        if (previewer == null) {
+            writeJsonResponse(client, 503, buildBackupMessageJson(false, "Предпросмотр резервной копии недоступен"))
+            return
+        }
+        if (contentLength <= 0L) {
+            writeJsonResponse(client, 400, buildBackupMessageJson(false, "Файл резервной копии пуст"))
+            return
+        }
+        if (contentLength > MAX_BACKUP_SIZE_BYTES) {
+            writeJsonResponse(client, 413, buildBackupMessageJson(false, "Размер файла бэкапа превышает 10 МБ"))
+            return
+        }
+
+        client.soTimeout = 30_000
+        val rawJson = String(readExactBytes(input, contentLength.toInt()), Charsets.UTF_8)
+        previewer.invoke(rawJson).onSuccess { preview ->
+            val body = buildJsonObject {
+                put("ok", true)
+                put("message", "Резервная копия проверена и готова к импорту")
+                put(
+                    "preview",
+                    buildJsonObject {
+                        put("schemaVersion", preview.schemaVersion)
+                        put("appVersion", preview.appVersion)
+                        put("exportedAtMs", preview.exportedAtMs)
+                        put("profilesCount", preview.profilesCount)
+                        put("watchStatesCount", preview.watchStatesCount)
+                        put("libraryCount", preview.libraryCount)
+                        put("episodeProgressCount", preview.episodeProgressCount)
+                        put("dubbingPreferencesCount", preview.dubbingPreferencesCount)
+                        put("activeProfileName", preview.activeProfileName)
+                    },
+                )
+            }.toString()
+            writeJsonResponse(client, 200, body)
+        }.onFailure { err ->
+            val errMsg = err.message?.takeIf { it.isNotBlank() } ?: "Некорректный файл резервной копии"
+            writeJsonResponse(client, 400, buildBackupMessageJson(false, errMsg))
+        }
+    }
+
+    private suspend fun handleBackupImport(
+        client: Socket,
+        input: InputStream,
+        contentLength: Long,
+        queryParams: Map<String, String>,
+    ) {
+        val importer = onBackupImport
+        if (importer == null) {
+            writeJsonResponse(client, 503, buildBackupMessageJson(false, "Импорт резервной копии недоступен"))
+            return
+        }
+
+        val mode = BackupImportMode.fromWire(queryParams["mode"])
+        if (mode == null) {
+            writeJsonResponse(client, 400, buildBackupMessageJson(false, "Неизвестный режим импорта"))
+            return
+        }
+        if (mode == BackupImportMode.REPLACE && queryParams["confirm"]?.lowercase() != "true") {
+            writeJsonResponse(
+                client,
+                400,
+                buildBackupMessageJson(false, "Для режима «Заменить полностью» требуется явное подтверждение"),
+            )
+            return
+        }
+        if (contentLength <= 0L) {
+            writeJsonResponse(client, 400, buildBackupMessageJson(false, "Файл резервной копии пуст"))
+            return
+        }
+        if (contentLength > MAX_BACKUP_SIZE_BYTES) {
+            writeJsonResponse(client, 413, buildBackupMessageJson(false, "Размер файла бэкапа превышает 10 МБ"))
+            return
+        }
+
+        client.soTimeout = 30_000
+        _state.value = _state.value.copy(statusMessage = "Импорт резервной копии (${mode.labelRu})...", error = null)
+        val rawJson = String(readExactBytes(input, contentLength.toInt()), Charsets.UTF_8)
+
+        importer.invoke(rawJson, mode).onSuccess { summary ->
+            val statusMsg = "Импорт выполнен (${mode.labelRu}): профилей ${summary.profilesCount}, в библиотеке ${summary.libraryCount}, серий ${summary.episodeProgressCount}"
+            _state.value = _state.value.copy(statusMessage = statusMsg, error = null)
+            val body = buildJsonObject {
+                put("ok", true)
+                put("message", statusMsg)
+                put(
+                    "summary",
+                    buildJsonObject {
+                        put("mode", summary.mode)
+                        put("profilesCount", summary.profilesCount)
+                        put("watchStatesCount", summary.watchStatesCount)
+                        put("libraryCount", summary.libraryCount)
+                        put("episodeProgressCount", summary.episodeProgressCount)
+                        put("dubbingPreferencesCount", summary.dubbingPreferencesCount)
+                    },
+                )
+            }.toString()
+            writeJsonResponse(client, 200, body)
+            onBackupImportSuccess?.invoke(summary)
+        }.onFailure { err ->
+            val errMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка импорта резервной копии"
+            _state.value = _state.value.copy(statusMessage = errMsg, error = errMsg)
+            writeJsonResponse(client, 400, buildBackupMessageJson(false, errMsg))
+        }
+    }
 
     private fun handleApkUpload(client: Socket, input: InputStream, contentLength: Long) {
         val cacheDir = apkCacheDir
@@ -425,6 +584,7 @@ class CompanionAuthServer(
         200 -> "OK"
         400 -> "Bad Request"
         413 -> "Payload Too Large"
+        500 -> "Internal Server Error"
         503 -> "Service Unavailable"
         else -> "Error"
     }
@@ -448,6 +608,21 @@ class CompanionAuthServer(
         val headers = buildString {
             append("HTTP/1.1 $statusCode ${reasonPhrase(statusCode)}\r\n")
             append("Content-Type: application/json; charset=utf-8\r\n")
+            append("Content-Length: ${bytes.size}\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        val out = socket.getOutputStream()
+        out.write(headers.toByteArray(Charsets.US_ASCII))
+        out.write(bytes)
+        out.flush()
+    }
+
+    private fun writeJsonDownloadResponse(socket: Socket, fileName: String, json: String) {
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val headers = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: application/json; charset=utf-8\r\n")
+            append("Content-Disposition: attachment; filename=\"$fileName\"\r\n")
             append("Content-Length: ${bytes.size}\r\n")
             append("Connection: close\r\n\r\n")
         }
@@ -578,16 +753,25 @@ class CompanionAuthServer(
             .card { width:100%; max-width:460px; background:#141824; border:1px solid #262E45; border-radius:20px; padding:24px; box-shadow:0 20px 50px rgba(0,0,0,.5); }
             h1 { margin:0 0 6px; font-size:22px; color:#FF4D6D; }
             p { margin:0 0 18px; color:#94A3B8; font-size:14px; line-height:1.5; }
-            .tabs { display:flex; gap:6px; margin-bottom:18px; }
-            .tab { flex:1; padding:10px 8px; border-radius:12px; border:1px solid #2A334D; background:#1B2133; color:#CBD5E1; font-size:13px; font-weight:600; cursor:pointer; }
+            .tabs { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:18px; }
+            .tab { flex:1 1 calc(25% - 6px); min-width:96px; padding:10px 8px; border-radius:12px; border:1px solid #2A334D; background:#1B2133; color:#CBD5E1; font-size:12px; font-weight:600; cursor:pointer; }
             .tab.active { background:#FF4D6D; border-color:#FF4D6D; color:#fff; }
             label { display:block; font-size:13px; color:#CBD5E1; margin:12px 0 6px; font-weight:600; }
             input { width:100%; box-sizing:border-box; padding:12px 14px; border-radius:12px; border:1px solid #2E3752; background:#0E121D; color:#fff; font-size:15px; }
             input[type="file"] { padding:10px; font-size:14px; }
+            input[type="radio"], input[type="checkbox"] { width:auto; padding:0; margin:0 8px 0 0; accent-color:#FF4D6D; }
             input:focus { outline:none; border-color:#FF4D6D; }
             .btn { margin-top:20px; width:100%; padding:14px; border-radius:14px; border:none; background:#FF4D6D; color:#fff; font-size:16px; font-weight:700; cursor:pointer; }
+            .btn-sec { margin-top:10px; display:block; width:100%; box-sizing:border-box; padding:13px; border-radius:14px; border:1px solid #2E3752; background:#1B2133; color:#F8FAFC; font-size:15px; font-weight:700; text-align:center; text-decoration:none; cursor:pointer; }
             .btn:disabled { opacity:0.55; cursor:not-allowed; }
             .hint { margin-top:14px; padding:12px; background:#0E121D; border-radius:12px; font-size:12px; color:#94A3B8; line-height:1.5; }
+            .preview-box { margin-top:14px; padding:14px; background:#0E121D; border:1px solid #2A334D; border-radius:14px; font-size:13px; color:#CBD5E1; line-height:1.55; }
+            .preview-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
+            .preview-stat { background:#141824; border:1px solid #262E45; border-radius:10px; padding:8px 10px; }
+            .preview-stat b { display:block; color:#fff; font-size:16px; }
+            .mode-card { display:flex; align-items:flex-start; margin-top:10px; padding:12px; background:#0E121D; border:1px solid #2A334D; border-radius:12px; cursor:pointer; font-weight:500; }
+            .mode-card small { display:block; color:#94A3B8; font-size:12px; margin-top:3px; line-height:1.4; }
+            .confirm-box { margin-top:12px; padding:12px; background:rgba(245,158,11,0.12); border:1px solid #F59E0B; border-radius:12px; color:#FDE68A; font-size:13px; line-height:1.45; }
             .progress-wrap { margin-top:16px; background:#0E121D; border:1px solid #262E45; border-radius:12px; padding:12px; }
             .progress-bar-bg { width:100%; height:10px; background:#1E293B; border-radius:999px; overflow:hidden; margin-top:8px; }
             .progress-bar-fill { width:0%; height:100%; background:#FF4D6D; border-radius:999px; transition:width 0.12s linear; }
@@ -605,6 +789,7 @@ class CompanionAuthServer(
               <button type="button" class="tab active" id="t1" onclick="setMode('password')">Логин и пароль</button>
               <button type="button" class="tab" id="t2" onclick="setMode('token')">Через токен</button>
               <button type="button" class="tab" id="t3" onclick="setMode('update')">Обновить APK</button>
+              <button type="button" class="tab" id="t4" onclick="setMode('backup')">Бэкап</button>
             </div>
             <div id="authSection">
               <form method="POST" action="/auth">
@@ -645,23 +830,177 @@ class CompanionAuthServer(
                 Файл передаётся напрямую по локальной Wi-Fi сети (до 150 МБ). После загрузки на экране телевизора автоматически откроется системный установщик Android.
               </div>
             </div>
+            <div id="backupBox" class="hidden">
+              <label>Экспорт данных с этого ТВ</label>
+              <a class="btn-sec" href="/backup/export" id="exportBackupBtn">Скачать резервную копию (.json)</a>
+              <div class="hint">
+                Сохраняет профили, историю, прогресс серий, библиотеку, озвучки и настройки. Секретные токены <b>yummyani.me</b> в файл не попадают.
+              </div>
+              <label style="margin-top:18px;">Импорт резервной копии на ТВ</label>
+              <input type="file" id="backupFile" accept=".json,application/json" onchange="previewBackupFile()" />
+              <div id="backupPreview" class="preview-box hidden">
+                <div id="backupPreviewMeta" style="color:#94A3B8;font-size:12px;"></div>
+                <div class="preview-grid">
+                  <div class="preview-stat"><b id="pvProfiles">0</b>Профилей</div>
+                  <div class="preview-stat"><b id="pvLibrary">0</b>В библиотеке</div>
+                  <div class="preview-stat"><b id="pvEpisodes">0</b>Серий в прогрессе</div>
+                  <div class="preview-stat"><b id="pvHistory">0</b>Тайтлов в истории</div>
+                </div>
+              </div>
+              <label class="mode-card">
+                <input type="radio" name="backupMode" value="merge" checked onchange="onBackupModeChange()" />
+                <div>
+                  <b>Объединить (по умолчанию)</b>
+                  <small>Добавляет отсутствующие записи; при конфликте берёт более свежую; отметки просмотренных серий сохраняются.</small>
+                </div>
+              </label>
+              <label class="mode-card">
+                <input type="radio" name="backupMode" value="replace" onchange="onBackupModeChange()" />
+                <div>
+                  <b>Заменить полностью</b>
+                  <small>Перезаписывает локальные профили, историю, прогресс, библиотеку, озвучки и настройки данными из файла.</small>
+                </div>
+              </label>
+              <div id="replaceConfirmWrap" class="confirm-box hidden">
+                <label style="margin:0;color:#FDE68A;display:flex;align-items:center;cursor:pointer;">
+                  <input type="checkbox" id="replaceConfirmCheck" onchange="updateImportBtnState()" />
+                  <span>Подтверждаю полную замену локальных данных на ТВ</span>
+                </label>
+              </div>
+              <button class="btn" type="button" id="importBackupBtn" disabled onclick="importBackup()">Применить резервную копию</button>
+              <div id="backupStatus" class="status-box hidden"></div>
+            </div>
           </div>
           <script>
+            var loadedBackupRaw = '';
+            var backupPreviewValid = false;
+
             function setMode(m) {
               var isUpdate = (m === 'update');
-              if (!isUpdate) {
+              var isBackup = (m === 'backup');
+              var isAuth = !isUpdate && !isBackup;
+              if (isAuth) {
                 document.getElementById('modeInput').value = m;
               }
-              document.getElementById('authSection').classList.toggle('hidden', isUpdate);
+              document.getElementById('authSection').classList.toggle('hidden', !isAuth);
               document.getElementById('updateBox').classList.toggle('hidden', !isUpdate);
+              document.getElementById('backupBox').classList.toggle('hidden', !isBackup);
               document.getElementById('pwdBox').classList.toggle('hidden', m !== 'password');
               document.getElementById('tokBox').classList.toggle('hidden', m !== 'token');
               document.getElementById('t1').classList.toggle('active', m === 'password');
               document.getElementById('t2').classList.toggle('active', m === 'token');
               document.getElementById('t3').classList.toggle('active', isUpdate);
-              document.getElementById('subtitle').innerHTML = isUpdate
-                ? 'Быстрая установка новой версии <b>AniStation TV</b> по Wi-Fi без флешки и ADB.'
-                : 'Подключение аккаунта <b>yummyani.me</b> для синхронизации истории просмотров и ваших списков.';
+              document.getElementById('t4').classList.toggle('active', isBackup);
+              if (isUpdate) {
+                document.getElementById('subtitle').innerHTML = 'Быстрая установка новой версии <b>AniStation TV</b> по Wi-Fi без флешки и ADB.';
+              } else if (isBackup) {
+                document.getElementById('subtitle').innerHTML = 'Резервное копирование и перенос данных <b>AniStation TV</b> между телевизорами по Wi-Fi.';
+              } else {
+                document.getElementById('subtitle').innerHTML = 'Подключение аккаунта <b>yummyani.me</b> для синхронизации истории просмотров и ваших списков.';
+              }
+            }
+
+            function selectedBackupMode() {
+              var radios = document.getElementsByName('backupMode');
+              for (var i = 0; i < radios.length; i++) {
+                if (radios[i].checked) return radios[i].value;
+              }
+              return 'merge';
+            }
+
+            function showBackupStatus(ok, text) {
+              var box = document.getElementById('backupStatus');
+              box.className = 'status-box ' + (ok ? 'status-ok' : 'status-err');
+              box.textContent = text;
+            }
+
+            function updateImportBtnState() {
+              var mode = selectedBackupMode();
+              var confirmOk = (mode !== 'replace') || document.getElementById('replaceConfirmCheck').checked;
+              document.getElementById('importBackupBtn').disabled = !(backupPreviewValid && confirmOk);
+            }
+
+            function onBackupModeChange() {
+              var isReplace = (selectedBackupMode() === 'replace');
+              document.getElementById('replaceConfirmWrap').classList.toggle('hidden', !isReplace);
+              if (!isReplace) {
+                document.getElementById('replaceConfirmCheck').checked = false;
+              }
+              updateImportBtnState();
+            }
+
+            function previewBackupFile() {
+              var input = document.getElementById('backupFile');
+              var file = input.files && input.files[0];
+              backupPreviewValid = false;
+              loadedBackupRaw = '';
+              document.getElementById('backupPreview').classList.add('hidden');
+              updateImportBtnState();
+              if (!file) return;
+              if (file.size > 10 * 1024 * 1024) {
+                showBackupStatus(false, 'Файл бэкапа превышает лимит 10 МБ.');
+                return;
+              }
+              var reader = new FileReader();
+              reader.onload = function() {
+                var raw = String(reader.result || '');
+                fetch('/backup/preview', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                  body: raw
+                }).then(function(res) {
+                  return res.json().catch(function() { return { ok: false, message: 'Ошибка ответа сервера' }; });
+                }).then(function(data) {
+                  if (data.ok && data.preview) {
+                    loadedBackupRaw = raw;
+                    backupPreviewValid = true;
+                    var pv = data.preview;
+                    document.getElementById('pvProfiles').textContent = pv.profilesCount;
+                    document.getElementById('pvLibrary').textContent = pv.libraryCount;
+                    document.getElementById('pvEpisodes').textContent = pv.episodeProgressCount;
+                    document.getElementById('pvHistory').textContent = pv.watchStatesCount;
+                    var dt = pv.exportedAtMs ? new Date(pv.exportedAtMs).toLocaleString('ru-RU') : '—';
+                    document.getElementById('backupPreviewMeta').textContent = 'Схема v' + pv.schemaVersion + ' • AniStation ' + pv.appVersion + ' • ' + dt;
+                    document.getElementById('backupPreview').classList.remove('hidden');
+                    showBackupStatus(true, data.message || 'Файл проверен и готов к импорту.');
+                  } else {
+                    showBackupStatus(false, data.message || 'Некорректный файл бэкапа.');
+                  }
+                  updateImportBtnState();
+                }).catch(function() {
+                  showBackupStatus(false, 'Нет связи с ТВ. Проверьте Wi-Fi.');
+                  updateImportBtnState();
+                });
+              };
+              reader.readAsText(file, 'UTF-8');
+            }
+
+            function importBackup() {
+              if (!backupPreviewValid || !loadedBackupRaw) {
+                showBackupStatus(false, 'Сначала выберите корректный JSON-файл.');
+                return;
+              }
+              var mode = selectedBackupMode();
+              var confirmFlag = (mode === 'replace') ? '&confirm=true' : '';
+              if (mode === 'replace' && !document.getElementById('replaceConfirmCheck').checked) {
+                showBackupStatus(false, 'Подтвердите полную замену локальных данных.');
+                return;
+              }
+              var btn = document.getElementById('importBackupBtn');
+              btn.disabled = true;
+              fetch('/backup/import?mode=' + encodeURIComponent(mode) + confirmFlag, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                body: loadedBackupRaw
+              }).then(function(res) {
+                return res.json().catch(function() { return { ok: false, message: 'Ошибка ответа сервера' }; });
+              }).then(function(data) {
+                showBackupStatus(!!data.ok, data.message || 'Готово');
+                updateImportBtnState();
+              }).catch(function() {
+                showBackupStatus(false, 'Нет связи с ТВ при импорте.');
+                updateImportBtnState();
+              });
             }
 
             function showUploadStatus(ok, text) {
@@ -736,14 +1075,15 @@ class CompanionAuthServer(
               xhr.send(file);
             }
 
-            if (window.location.hash === '#update') {
-              setMode('update');
-            }
-            window.addEventListener('hashchange', function() {
+            function applyHashMode() {
               if (window.location.hash === '#update') {
                 setMode('update');
+              } else if (window.location.hash === '#backup') {
+                setMode('backup');
               }
-            });
+            }
+            applyHashMode();
+            window.addEventListener('hashchange', applyHashMode);
           </script>
         </body>
         </html>
@@ -777,6 +1117,7 @@ class CompanionAuthServer(
     companion object {
         private const val MAX_HEADER_BYTES = 32_768
         private const val MAX_APK_SIZE_BYTES = 150L * 1024L * 1024L
+        private const val MAX_BACKUP_SIZE_BYTES = 10L * 1024L * 1024L
 
         fun generateQrBitmap(content: String, sizePx: Int = 420): Bitmap? {
             if (content.isBlank()) return null
