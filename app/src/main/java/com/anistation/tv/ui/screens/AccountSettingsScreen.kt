@@ -44,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,6 +81,7 @@ import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -100,9 +102,12 @@ fun AccountSettingsScreen(
     var authError by remember { mutableStateOf<String?>(null) }
     var isBusy by remember { mutableStateOf(false) }
 
-    // Wi-Fi APK updater & GitHub release check state
+    // Wi-Fi APK updater & GitHub release OTA state
     var showWifiUpdaterQr by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableFloatStateOf(0f) }
+    var downloadProgressLabel by remember { mutableStateOf("") }
     var updateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
@@ -794,10 +799,10 @@ fun AccountSettingsScreen(
                         onClick = { showWifiUpdaterQr = !showWifiUpdaterQr },
                     )
                     TvActionButton(
-                        text = if (isCheckingUpdate) "Проверка GitHub..." else "Проверить релиз на GitHub",
+                        text = if (isCheckingUpdate) "Проверка GitHub..." else "Проверить обновления на GitHub",
                         icon = Icons.Rounded.CloudDownload,
                         onClick = {
-                            if (!isCheckingUpdate) {
+                            if (!isCheckingUpdate && !isDownloadingUpdate) {
                                 scope.launch {
                                     isCheckingUpdate = true
                                     updateError = null
@@ -892,6 +897,9 @@ fun AccountSettingsScreen(
                 }
 
                 updateInfo?.takeIf { it.hasUpdate }?.let { info ->
+                    val sizeMb = info.apkSizeBytes?.takeIf { it > 0L }?.let { bytes ->
+                        String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0))
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -899,17 +907,15 @@ fun AccountSettingsScreen(
                             .background(AniColors.BgCard)
                             .border(1.dp, AniColors.AccentEmerald.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
                             .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "Новый релиз: ${info.latestTag} (${info.latestVersion})",
+                            text = buildString {
+                                append("Новый релиз: ${info.latestTag}")
+                                if (sizeMb != null) append(" • $sizeMb")
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = AniColors.AccentEmerald,
-                        )
-                        Text(
-                            text = info.releaseUrl,
-                            color = AniColors.AccentCyan,
-                            fontSize = 12.sp,
                         )
                         if (info.notes.isNotBlank()) {
                             Text(
@@ -917,6 +923,90 @@ fun AccountSettingsScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 4,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        if (isDownloadingUpdate) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = downloadProgressLabel.ifBlank { "Загрузка APK с GitHub..." },
+                                    color = AniColors.AccentCyan,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(AniColors.BgObsidian),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(downloadProgress.coerceIn(0.03f, 1f))
+                                            .height(6.dp)
+                                            .background(AniColors.AccentCoral),
+                                    )
+                                }
+                            }
+                        } else if (!info.apkDownloadUrl.isNullOrBlank()) {
+                            TvActionButton(
+                                text = "Скачать и установить ${info.latestTag}",
+                                icon = Icons.Rounded.SystemUpdate,
+                                primary = true,
+                                onClick = {
+                                    if (!isDownloadingUpdate) {
+                                        scope.launch {
+                                            isDownloadingUpdate = true
+                                            downloadProgress = 0f
+                                            downloadProgressLabel = "Подключение к GitHub..."
+                                            updateError = null
+                                            updateStatus = null
+
+                                            val downloadResult = GitHubUpdateChecker.downloadApk(
+                                                downloadUrl = info.apkDownloadUrl,
+                                                cacheDir = context.cacheDir,
+                                                fileName = info.apkFileName ?: "AniStation-${info.latestTag}.apk",
+                                                expectedSizeBytes = info.apkSizeBytes,
+                                                onProgress = { downloaded, total ->
+                                                    val dlMb = downloaded / (1024.0 * 1024.0)
+                                                    val label = if (total > 0L) {
+                                                        val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                                        val totMb = total / (1024.0 * 1024.0)
+                                                        String.format(Locale.US, "Загрузка %d%% (%.1f / %.1f МБ)", pct, dlMb, totMb)
+                                                    } else {
+                                                        String.format(Locale.US, "Загружено %.1f МБ...", dlMb)
+                                                    }
+                                                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.35f
+                                                    scope.launch {
+                                                        downloadProgress = frac
+                                                        downloadProgressLabel = label
+                                                    }
+                                                },
+                                            )
+
+                                            isDownloadingUpdate = false
+                                            downloadResult
+                                                .onSuccess { apkFile ->
+                                                    updateStatus = "APK ${info.latestTag} загружен, запускаем системный установщик..."
+                                                    CompanionAuthServer.launchApkInstaller(context, apkFile)
+                                                        .onFailure { err ->
+                                                            updateStatus = null
+                                                            updateError = "Не удалось открыть установщик: ${err.message}"
+                                                        }
+                                                }
+                                                .onFailure { err ->
+                                                    updateError = "Ошибка загрузки с GitHub: ${err.message}"
+                                                }
+                                        }
+                                    }
+                                },
+                            )
+                        } else {
+                            Text(
+                                text = "APK-файл ещё собирается в GitHub Actions — попробуйте проверить через пару минут или установите по Wi-Fi.",
+                                color = AniColors.TextSecondary,
+                                fontSize = 12.sp,
                             )
                         }
                     }
