@@ -75,4 +75,45 @@ class EcosystemLogicTest {
             assertTrue(provider.bootstrapIps.isNotEmpty())
         }
     }
+
+    @Test
+    fun parseReleaseJson_extractsReleaseApkAssetAndMetadata() {
+        val json = """
+            {
+              "tag_name": "v1.4.2",
+              "html_url": "https://github.com/belevd/AniStation/releases/tag/v1.4.2",
+              "body": "OTA update directly from GitHub",
+              "assets": [
+                {
+                  "name": "AniStation-v1.4.2-debug.apk",
+                  "size": 12000000,
+                  "browser_download_url": "https://github.com/belevd/AniStation/releases/download/v1.4.2/AniStation-v1.4.2-debug.apk"
+                },
+                {
+                  "name": "AniStation-v1.4.2.apk",
+                  "size": 15846156,
+                  "browser_download_url": "https://github.com/belevd/AniStation/releases/download/v1.4.2/AniStation-v1.4.2.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val info = GitHubUpdateChecker.parseReleaseJson(json, currentVersion = "1.4.1")
+        assertEquals("v1.4.2", info.latestTag)
+        assertEquals("1.4.2", info.latestVersion)
+        assertTrue(info.hasUpdate)
+        assertEquals("AniStation-v1.4.2.apk", info.apkFileName)
+        assertEquals(15846156L, info.apkSizeBytes)
+        assertEquals(
+            "https://github.com/belevd/AniStation/releases/download/v1.4.2/AniStation-v1.4.2.apk",
+            info.apkDownloadUrl,
+        )
+    }
+
+    @Test
+    fun sanitizeApkFileName_cleansUnsafePathsAndEnsuresExtension() {
+        assertEquals("AniStation-v1.4.2.apk", GitHubUpdateChecker.sanitizeApkFileName("../AniStation-v1.4.2.apk"))
+        assertEquals("AniStation-update.apk", GitHubUpdateChecker.sanitizeApkFileName(null))
+        assertEquals("release_1.apk", GitHubUpdateChecker.sanitizeApkFileName("release 1"))
+    }
 }
