@@ -1,6 +1,7 @@
 package com.anistation.tv.player
 
 import android.annotation.SuppressLint
+import android.os.Looper
 import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.ViewGroup
@@ -140,8 +141,10 @@ import com.anistation.tv.ui.components.DubbingPickerEntryRow
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.formatTimeMs
 import com.anistation.tv.ui.theme.AniColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 private enum class ControlsFocusTarget {
@@ -466,9 +469,12 @@ fun AnimePlayerScreen(
     val errorPrimaryFocus = remember { FocusRequester() }
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-        }
+        ExoPlayer.Builder(context)
+            .setLooper(Looper.getMainLooper())
+            .build()
+            .apply {
+                playWhenReady = true
+            }
     }
     var audioSessionId by remember(exoPlayer) { mutableIntStateOf(exoPlayer.audioSessionId) }
 
@@ -858,7 +864,8 @@ fun AnimePlayerScreen(
 
     // Resolve stream whenever activeGroupIndex, currentIndex, or fresh-fallback sequence changes
     LaunchedEffect(activeGroupIndex, currentIndex, forceFreshResolveSeq) {
-        val ep = currentEpisode ?: return@LaunchedEffect
+        withContext(Dispatchers.Main.immediate) {
+        val ep = currentEpisode ?: return@withContext
         val preservedSeek = pendingSeekMs
         pendingSeekMs = null
 
@@ -947,7 +954,7 @@ fun AnimePlayerScreen(
                     usedPrefetchForCurrentEpisode = false
                     bypassPrefetchKey = loadKey
                     forceFreshResolveSeq += 1
-                    return@LaunchedEffect
+                    return@withContext
                 } else if (!trySwitchToBackupGroup(ep)) {
                     errorMessage = "Потоки видео не найдены"
                 }
@@ -977,7 +984,7 @@ fun AnimePlayerScreen(
                     usedPrefetchForCurrentEpisode = false
                     bypassPrefetchKey = loadKey
                     forceFreshResolveSeq += 1
-                    return@LaunchedEffect
+                    return@withContext
                 } else if (!trySwitchToBackupGroup(ep)) {
                     // Seamless fallback to interactive embedded player
                     loadedEpisodeId = ep.id
@@ -993,6 +1000,7 @@ fun AnimePlayerScreen(
                 }
                 isResolving = false
             }
+        }
         }
     }
 
@@ -1041,19 +1049,22 @@ fun AnimePlayerScreen(
 
     // Time-based sleep timer countdown
     LaunchedEffect(sleepTimerMode, sleepTimerTriggered) {
-        if (sleepTimerMode.durationMinutes == null || sleepTimerTriggered) return@LaunchedEffect
-        while (sleepTimerMode.durationMinutes != null && !sleepTimerTriggered && sleepRemainingSec > 0) {
-            delay(1000)
-            if (sleepTimerMode.durationMinutes == null || sleepTimerTriggered) break
-            sleepRemainingSec = (sleepRemainingSec - 1).coerceAtLeast(0)
-            if (sleepRemainingSec == 0) {
-                triggerSleepTimer(markCompleted = false)
+        withContext(Dispatchers.Main.immediate) {
+            if (sleepTimerMode.durationMinutes == null || sleepTimerTriggered) return@withContext
+            while (sleepTimerMode.durationMinutes != null && !sleepTimerTriggered && sleepRemainingSec > 0) {
+                delay(1000)
+                if (sleepTimerMode.durationMinutes == null || sleepTimerTriggered) break
+                sleepRemainingSec = (sleepRemainingSec - 1).coerceAtLeast(0)
+                if (sleepRemainingSec == 0) {
+                    triggerSleepTimer(markCompleted = false)
+                }
             }
         }
     }
 
     // Poll position, prefetch next episode, sample debug HUD, auto-hide controls, periodic save, and auto-skip opening
     LaunchedEffect(useWebViewFallback, activeGroupIndex, currentIndex, settings.skipFillers, settings.debugHudEnabled, showDebugHud) {
+        withContext(Dispatchers.Main.immediate) {
         var tick = 0
         while (true) {
             delay(500)
@@ -1181,6 +1192,7 @@ fun AnimePlayerScreen(
                 showControls = false
             }
         }
+        }
     }
 
     val currentPosSec = (positionMs / 1000L).toInt()
@@ -1243,22 +1255,24 @@ fun AnimePlayerScreen(
         isPlaying,
         isAnyOverlayOpen,
     ) {
-        if (nextEpisodeCountdown < 0) return@LaunchedEffect
-        val playbackEnded = isPlaybackEnded || exoPlayer.playbackState == Player.STATE_ENDED
-        if (!inEndingWindow && !playbackEnded) {
-            nextEpisodeCountdown = -1
-            endingAutoCountdownStarted = false
-            return@LaunchedEffect
-        }
-        if (isAnyOverlayOpen || (!isPlaying && !playbackEnded)) {
-            return@LaunchedEffect
-        }
-        if (nextEpisodeCountdown > 0) {
-            delay(1000)
-            nextEpisodeCountdown -= 1
-        } else if (nextEpisodeCountdown == 0) {
-            advanceToNextPlayableEpisode(markCompleted = true)
-            nextEpisodeCountdown = -1
+        withContext(Dispatchers.Main.immediate) {
+            if (nextEpisodeCountdown < 0) return@withContext
+            val playbackEnded = isPlaybackEnded || exoPlayer.playbackState == Player.STATE_ENDED
+            if (!inEndingWindow && !playbackEnded) {
+                nextEpisodeCountdown = -1
+                endingAutoCountdownStarted = false
+                return@withContext
+            }
+            if (isAnyOverlayOpen || (!isPlaying && !playbackEnded)) {
+                return@withContext
+            }
+            if (nextEpisodeCountdown > 0) {
+                delay(1000)
+                nextEpisodeCountdown -= 1
+            } else if (nextEpisodeCountdown == 0) {
+                advanceToNextPlayableEpisode(markCompleted = true)
+                nextEpisodeCountdown = -1
+            }
         }
     }
 

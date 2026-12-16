@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-16 (`versionCode = 21`)
+### Fixed
+- **Потокобезопасность обращений к `ExoPlayer` в `AnimePlayerScreen` и стабильность CI-релизов**: явная привязка `ExoPlayer.Builder.setLooper(Looper.getMainLooper())` и выполнение `LaunchedEffect`-циклов плеера в `Dispatchers.Main.immediate`, исключающие обращение к `ExoPlayer` с фоновых потоков после `suspend`-вызовов (Room / `delay`); в `.github/workflows/release.yml` шаги `testDebugUnitTest` и `lintVitalRelease assembleRelease` разделены по аналогии с `ci.yml`, а в `app/build.gradle.kts` включён подробный вывод стектрейсов тестов.
+
 ## [1.9.0] - 2026-12-16 (`versionCode = 20`)
 ### Added
 - **Фоновый трекер онгоингов (`WorkManager`) и обновление Android TV Watch Next (#47)**: добавлены `OngoingEpisodeTrackerWorker` и планировщик (`NetworkType.CONNECTED`, настройка включения и интервала `2 / 4 / 6 / 12 / 24 ч` в «Настройки → Обновления»); фоновая проверка обновляет `newEpisodesCount` для активных тайтлов из «Продолжить просмотр» / «Смотрю», возвращает досмотренные тайтлы при выходе новой серии и синхронизирует системную полосу Android TV **Watch Next**.
