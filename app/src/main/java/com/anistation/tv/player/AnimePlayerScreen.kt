@@ -35,13 +35,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.HighQuality
@@ -53,6 +56,7 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -282,6 +286,8 @@ fun AnimePlayerScreen(
     var showQualityMenu by remember { mutableStateOf(false) }
     var showSubtitleMenu by remember { mutableStateOf(false) }
     var showSleepMenu by remember { mutableStateOf(false) }
+    var showSettingsDrawer by remember { mutableStateOf(false) }
+    var returnToSettingsOnSubClose by remember { mutableStateOf(false) }
     var sleepTimerMode by remember { mutableStateOf(SleepTimerMode.OFF) }
     var sleepRemainingSec by remember { mutableIntStateOf(0) }
     var sleepRemainingEpisodes by remember { mutableIntStateOf(0) }
@@ -308,6 +314,7 @@ fun AnimePlayerScreen(
     val sleepTriggeredFocus = remember { FocusRequester() }
     val dubbingDrawerFocus = remember { FocusRequester() }
     val episodeDrawerFocus = remember { FocusRequester() }
+    val settingsDrawerFocus = remember { FocusRequester() }
     val errorPrimaryFocus = remember { FocusRequester() }
 
     val exoPlayer = remember {
@@ -319,6 +326,15 @@ fun AnimePlayerScreen(
     fun touchControls() {
         showControls = true
         lastInteractionTs = System.currentTimeMillis()
+    }
+
+    fun closeSubMenuToSettingsOrControls() {
+        if (returnToSettingsOnSubClose) {
+            returnToSettingsOnSubClose = false
+            showSettingsDrawer = true
+        } else {
+            touchControls()
+        }
     }
 
     fun showToast(message: String) {
@@ -393,6 +409,8 @@ fun AnimePlayerScreen(
         showQualityMenu = false
         showDubbingDrawer = false
         showEpisodeDrawer = false
+        showSettingsDrawer = false
+        returnToSettingsOnSubClose = false
     }
 
     fun consumeSleepEpisodeOnEnd(): Boolean {
@@ -696,6 +714,7 @@ fun AnimePlayerScreen(
                 !showQualityMenu &&
                 !showSubtitleMenu &&
                 !showSleepMenu &&
+                !showSettingsDrawer &&
                 !sleepTimerTriggered &&
                 isPlaying &&
                 errorMessage == null &&
@@ -756,6 +775,7 @@ fun AnimePlayerScreen(
         showQualityMenu ||
         showSubtitleMenu ||
         showSleepMenu ||
+        showSettingsDrawer ||
         sleepTimerTriggered
     LaunchedEffect(
         nextEpisodeCountdown,
@@ -791,22 +811,27 @@ fun AnimePlayerScreen(
             }
             showSubtitleMenu -> {
                 showSubtitleMenu = false
-                touchControls()
+                closeSubMenuToSettingsOrControls()
             }
             showSleepMenu -> {
                 showSleepMenu = false
-                touchControls()
+                closeSubMenuToSettingsOrControls()
             }
             showDubbingDrawer -> {
                 showDubbingDrawer = false
+                closeSubMenuToSettingsOrControls()
+            }
+            showQualityMenu -> {
+                showQualityMenu = false
+                closeSubMenuToSettingsOrControls()
+            }
+            showSettingsDrawer -> {
+                showSettingsDrawer = false
+                returnToSettingsOnSubClose = false
                 touchControls()
             }
             showEpisodeDrawer -> {
                 showEpisodeDrawer = false
-                touchControls()
-            }
-            showQualityMenu -> {
-                showQualityMenu = false
                 touchControls()
             }
             nextEpisodeCountdown >= 0 -> {
@@ -832,6 +857,7 @@ fun AnimePlayerScreen(
         showQualityMenu,
         showSubtitleMenu,
         showSleepMenu,
+        showSettingsDrawer,
         sleepTimerTriggered,
         showDubbingDrawer,
         showEpisodeDrawer,
@@ -854,6 +880,10 @@ fun AnimePlayerScreen(
             showQualityMenu -> {
                 withFrameNanos {}
                 runCatching { qualityMenuFocus.requestFocus() }
+            }
+            showSettingsDrawer -> {
+                withFrameNanos {}
+                runCatching { settingsDrawerFocus.requestFocus() }
             }
             showDubbingDrawer || showEpisodeDrawer -> Unit // Focused inside drawer after LazyColumn composes
             errorMessage != null -> {
@@ -913,6 +943,7 @@ fun AnimePlayerScreen(
                     !showQualityMenu &&
                     !showSubtitleMenu &&
                     !showSleepMenu &&
+                    !showSettingsDrawer &&
                     !sleepTimerTriggered
 
                 if (!showControls && noModalOpen && !useWebViewFallback && errorMessage == null) {
@@ -1144,98 +1175,138 @@ fun AnimePlayerScreen(
                         ),
                     ),
             ) {
-                // Top Bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopStart)
-                        .padding(horizontal = 32.dp, vertical = 22.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
+                // Top Bar: purely informational in Media3 mode; minimal 3-button bar in WebView fallback mode
+                val activeGroupLabel = request.episodeGroups.getOrNull(activeGroupIndex)?.displayLabel
+                    ?: activeEp?.translationName
+                if (!useWebViewFallback) {
                     Row(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopStart)
+                            .padding(horizontal = 32.dp, vertical = 22.dp),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        PlayerIconButton(
-                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Выйти",
-                            modifier = Modifier.focusRequester(topBarBackFocus),
-                            onClick = {
-                                persistProgressNow(pushCloud = true)
-                                onClose()
-                            },
-                        )
-                        Spacer(Modifier.width(16.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = request.anime.title,
                                 style = MaterialTheme.typography.headlineSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            val activeGroupLabel = request.episodeGroups.getOrNull(activeGroupIndex)?.displayLabel
-                                ?: activeEp?.translationName
                             val subtitle = buildList {
                                 activeEp?.let { add("Серия ${it.numberLabel}") }
                                 activeGroupLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
-                                if (!useWebViewFallback) add(currentQualityBadge)
-                                if (useWebViewFallback) add("WebView режим")
+                                add(currentQualityBadge)
+                                add("${playbackSpeed}x")
                             }.joinToString(" • ")
-                            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Color(0xFFCBD5E1))
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFFCBD5E1),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        val sleepPillLabel = when {
+                            sleepTimerMode.durationMinutes != null && sleepRemainingSec > 0 -> {
+                                val mins = (sleepRemainingSec + 59) / 60
+                                "Сон: ${mins}м"
+                            }
+                            sleepTimerMode.episodesCount != null && sleepRemainingEpisodes > 0 -> {
+                                if (sleepRemainingEpisodes == 1) "После серии" else "Сон: $sleepRemainingEpisodes сер."
+                            }
+                            else -> null
+                        }
+                        val hasSpeedBadge = playbackSpeed != 1.0f
+
+                        if (sleepPillLabel != null || hasSpeedBadge) {
+                            Spacer(Modifier.width(16.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (hasSpeedBadge) {
+                                    PlayerStatusPill(
+                                        icon = Icons.Rounded.Speed,
+                                        text = "${playbackSpeed}x",
+                                        accentColor = AniColors.AccentCyan,
+                                    )
+                                }
+                                if (sleepPillLabel != null) {
+                                    PlayerStatusPill(
+                                        icon = Icons.Rounded.Bedtime,
+                                        text = sleepPillLabel,
+                                        accentColor = AniColors.AccentGold,
+                                    )
+                                }
+                            }
                         }
                     }
-
-                    Spacer(Modifier.width(16.dp))
-
-                    val sleepButtonLabel = when {
-                        sleepTimerMode.durationMinutes != null && sleepRemainingSec > 0 -> {
-                            val mins = (sleepRemainingSec + 59) / 60
-                            "Сон: ${mins}м"
-                        }
-                        sleepTimerMode.episodesCount != null && sleepRemainingEpisodes > 0 -> {
-                            "Сон: $sleepRemainingEpisodes сер."
-                        }
-                        else -> "Сон"
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (fallbackIframeUrl != null) {
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopStart)
+                            .padding(horizontal = 32.dp, vertical = 22.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             TvActionButton(
-                                text = if (useWebViewFallback) "Нативный плеер" else "WebView плеер",
-                                icon = Icons.Rounded.OpenInBrowser,
+                                text = "Назад",
+                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                modifier = Modifier.focusRequester(topBarBackFocus),
                                 onClick = {
-                                    if (useWebViewFallback && selectedStream != null) {
-                                        useWebViewFallback = false
-                                    } else {
-                                        useWebViewFallback = !useWebViewFallback
-                                    }
-                                    touchControls()
+                                    persistProgressNow(pushCloud = true)
+                                    onClose()
                                 },
                             )
+                            Spacer(Modifier.width(16.dp))
+                            Column {
+                                Text(
+                                    text = request.anime.title,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val subtitle = buildList {
+                                    activeEp?.let { add("Серия ${it.numberLabel}") }
+                                    activeGroupLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                    add("WebView режим")
+                                }.joinToString(" • ")
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFFCBD5E1),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                        TvActionButton(
-                            text = sleepButtonLabel,
-                            icon = Icons.Rounded.Bedtime,
-                            selected = sleepTimerMode != SleepTimerMode.OFF,
-                            onClick = { showSleepMenu = true },
-                        )
-                        if (request.episodeGroups.size > 1) {
+
+                        Spacer(Modifier.width(16.dp))
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             TvActionButton(
-                                text = "Озвучка",
-                                icon = Icons.Rounded.RecordVoiceOver,
-                                onClick = { showDubbingDrawer = true },
+                                text = "Серии",
+                                icon = Icons.AutoMirrored.Rounded.List,
+                                onClick = { showEpisodeDrawer = true },
+                            )
+                            TvActionButton(
+                                text = "Настройки",
+                                icon = Icons.Rounded.Tune,
+                                onClick = { showSettingsDrawer = true },
                             )
                         }
-                        TvActionButton(
-                            text = "Серии (${activeEpisodes.size})",
-                            icon = Icons.AutoMirrored.Rounded.List,
-                            onClick = { showEpisodeDrawer = true },
-                        )
                     }
                 }
 
-                // Bottom Bar (for Native ExoPlayer)
+                // Bottom Bar (for Native ExoPlayer — max 8 buttons in one clean horizontal row)
                 if (!useWebViewFallback) {
                     Column(
                         modifier = Modifier
@@ -1272,7 +1343,7 @@ fun AnimePlayerScreen(
 
                         Spacer(Modifier.height(16.dp))
 
-                        // Transport Buttons Row
+                        // Transport Buttons Row (6 primary transport + 2 drawer triggers)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1340,37 +1411,19 @@ fun AnimePlayerScreen(
                                 )
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
                                 TvActionButton(
-                                    text = currentQualityBadge,
-                                    icon = Icons.Rounded.HighQuality,
-                                    onClick = { showQualityMenu = true },
+                                    text = "Серии",
+                                    icon = Icons.AutoMirrored.Rounded.List,
+                                    onClick = { showEpisodeDrawer = true },
                                 )
                                 TvActionButton(
-                                    text = "${playbackSpeed}x",
-                                    icon = Icons.Rounded.Speed,
-                                    onClick = {
-                                        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-                                        val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
-                                        playbackSpeed = speeds[nextIdx]
-                                        exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
-                                        touchControls()
-                                    },
-                                )
-                                TvActionButton(
-                                    text = "Формат: ${aspectMode.shortLabel}",
-                                    icon = Icons.Rounded.AspectRatio,
-                                    onClick = {
-                                        val nextMode = aspectMode.next()
-                                        scope.launch { repository.settingsStore.setAspectRatioMode(nextMode.storedValue) }
-                                        showToast("Формат кадра: ${nextMode.labelRu}")
-                                        touchControls()
-                                    },
-                                )
-                                TvActionButton(
-                                    text = "Субтитры",
-                                    icon = Icons.Rounded.Subtitles,
-                                    onClick = { showSubtitleMenu = true },
+                                    text = "Настройки",
+                                    icon = Icons.Rounded.Tune,
+                                    onClick = { showSettingsDrawer = true },
                                 )
                             }
                         }
@@ -1511,7 +1564,10 @@ fun AnimePlayerScreen(
                             icon = Icons.Rounded.RecordVoiceOver,
                             primary = true,
                             modifier = Modifier.focusRequester(errorPrimaryFocus),
-                            onClick = { showDubbingDrawer = true },
+                            onClick = {
+                                returnToSettingsOnSubClose = false
+                                showDubbingDrawer = true
+                            },
                         )
                     }
                     if (hasWebViewFallback) {
@@ -1610,7 +1666,7 @@ fun AnimePlayerScreen(
                                         }
                                     }
                                     showQualityMenu = false
-                                    touchControls()
+                                    closeSubMenuToSettingsOrControls()
                                 },
                             )
                         }
@@ -1620,7 +1676,7 @@ fun AnimePlayerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 showQualityMenu = false
-                                touchControls()
+                                closeSubMenuToSettingsOrControls()
                             },
                         )
                     }
@@ -1664,7 +1720,7 @@ fun AnimePlayerScreen(
                             text = "Закрыть",
                             onClick = {
                                 showDubbingDrawer = false
-                                touchControls()
+                                closeSubMenuToSettingsOrControls()
                             },
                         )
                     }
@@ -1689,7 +1745,7 @@ fun AnimePlayerScreen(
                                     }
                                     if (idx == activeGroupIndex) {
                                         showDubbingDrawer = false
-                                        touchControls()
+                                        closeSubMenuToSettingsOrControls()
                                     } else {
                                         val ep = currentEpisode
                                         val savedPos = if (useWebViewFallback) positionMs else exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -1712,6 +1768,7 @@ fun AnimePlayerScreen(
                                         activeGroupIndex = idx
                                         currentIndex = matchedIndex
                                         showDubbingDrawer = false
+                                        returnToSettingsOnSubClose = false
                                         errorMessage = null
                                         showToast("Озвучка: ${group.displayLabel}")
                                         touchControls()
@@ -1902,7 +1959,7 @@ fun AnimePlayerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 showSubtitleMenu = false
-                                touchControls()
+                                closeSubMenuToSettingsOrControls()
                             },
                         )
                     }
@@ -1976,7 +2033,7 @@ fun AnimePlayerScreen(
                                         }
                                     }
                                     showSleepMenu = false
-                                    touchControls()
+                                    closeSubMenuToSettingsOrControls()
                                 },
                             )
                         }
@@ -1986,7 +2043,7 @@ fun AnimePlayerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 showSleepMenu = false
-                                touchControls()
+                                closeSubMenuToSettingsOrControls()
                             },
                         )
                     }
@@ -1994,7 +2051,222 @@ fun AnimePlayerScreen(
             }
         }
 
-        // 14. Sleep Timer Triggered Overlay
+        // 14. Unified Player Settings Side Drawer
+        if (showSettingsDrawer && !sleepTimerTriggered) {
+            val activeGroup = request.episodeGroups.getOrNull(activeGroupIndex)
+            val sleepSettingsSubtitle = when {
+                sleepTimerMode.durationMinutes != null && sleepRemainingSec > 0 -> {
+                    val mins = (sleepRemainingSec + 59) / 60
+                    "$mins мин"
+                }
+                sleepTimerMode.episodesCount != null && sleepRemainingEpisodes > 0 -> {
+                    if (sleepRemainingEpisodes == 1) "После серии" else "Через $sleepRemainingEpisodes сер."
+                }
+                else -> "Выкл"
+            }
+            val firstFocusTarget = when {
+                request.episodeGroups.size > 1 -> "dubbing"
+                !useWebViewFallback -> "quality"
+                else -> "sleep"
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x99000000)),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(400.dp)
+                        .fillMaxHeight()
+                        .background(AniColors.BgSurface)
+                        .border(1.dp, AniColors.BorderSubtle)
+                        .padding(20.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Настройки", style = MaterialTheme.typography.headlineSmall)
+                        TvActionButton(
+                            text = "Закрыть",
+                            onClick = {
+                                showSettingsDrawer = false
+                                returnToSettingsOnSubClose = false
+                                touchControls()
+                            },
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (request.episodeGroups.size > 1) {
+                            PlayerSettingsRow(
+                                icon = Icons.Rounded.RecordVoiceOver,
+                                title = "Озвучка и плеер",
+                                subtitle = activeGroup?.displayLabel
+                                    ?: activeEp?.translationName
+                                    ?: "По умолчанию",
+                                showChevron = true,
+                                modifier = if (firstFocusTarget == "dubbing") {
+                                    Modifier.focusRequester(settingsDrawerFocus)
+                                } else {
+                                    Modifier
+                                },
+                                onClick = {
+                                    returnToSettingsOnSubClose = true
+                                    showSettingsDrawer = false
+                                    showDubbingDrawer = true
+                                },
+                            )
+                        }
+
+                        if (!useWebViewFallback) {
+                            PlayerSettingsRow(
+                                icon = Icons.Rounded.HighQuality,
+                                title = "Качество видео",
+                                subtitle = currentQualityBadge,
+                                showChevron = true,
+                                modifier = if (firstFocusTarget == "quality") {
+                                    Modifier.focusRequester(settingsDrawerFocus)
+                                } else {
+                                    Modifier
+                                },
+                                onClick = {
+                                    returnToSettingsOnSubClose = true
+                                    showSettingsDrawer = false
+                                    showQualityMenu = true
+                                },
+                            )
+
+                            PlayerSettingsRow(
+                                icon = Icons.Rounded.AspectRatio,
+                                title = "Формат кадра",
+                                subtitle = aspectMode.labelRu,
+                                active = aspectMode != VideoAspectMode.FIT,
+                                showChevron = false,
+                                onClick = {
+                                    val nextMode = aspectMode.next()
+                                    scope.launch { repository.settingsStore.setAspectRatioMode(nextMode.storedValue) }
+                                    showToast("Формат кадра: ${nextMode.labelRu}")
+                                },
+                            )
+
+                            PlayerSettingsRow(
+                                icon = Icons.Rounded.Speed,
+                                title = "Скорость воспроизведения",
+                                subtitle = "${playbackSpeed}x",
+                                active = playbackSpeed != 1.0f,
+                                showChevron = false,
+                                onClick = {
+                                    val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                    val nextIdx = (speeds.indexOf(playbackSpeed) + 1) % speeds.size
+                                    playbackSpeed = speeds[nextIdx]
+                                    exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+                                    showToast("Скорость: ${playbackSpeed}x")
+                                },
+                            )
+
+                            PlayerSettingsRow(
+                                icon = Icons.Rounded.Subtitles,
+                                title = "Субтитры",
+                                subtitle = "${settings.subtitleSizeSp} sp • ${SubtitleBgPreset.fromOpacity(settings.subtitleBgOpacity).labelRu}",
+                                showChevron = true,
+                                onClick = {
+                                    returnToSettingsOnSubClose = true
+                                    showSettingsDrawer = false
+                                    showSubtitleMenu = true
+                                },
+                            )
+                        }
+
+                        PlayerSettingsRow(
+                            icon = Icons.Rounded.Bedtime,
+                            title = "Таймер сна",
+                            subtitle = sleepSettingsSubtitle,
+                            active = sleepTimerMode != SleepTimerMode.OFF,
+                            showChevron = true,
+                            modifier = if (firstFocusTarget == "sleep") {
+                                Modifier.focusRequester(settingsDrawerFocus)
+                            } else {
+                                Modifier
+                            },
+                            onClick = {
+                                returnToSettingsOnSubClose = true
+                                showSettingsDrawer = false
+                                showSleepMenu = true
+                            },
+                        )
+
+                        if (fallbackIframeUrl != null) {
+                            PlayerSettingsRow(
+                                icon = Icons.Rounded.OpenInBrowser,
+                                title = "Режим плеера",
+                                subtitle = if (useWebViewFallback) "WebView (резервный)" else "Media3 (нативный)",
+                                active = useWebViewFallback,
+                                showChevron = false,
+                                onClick = {
+                                    if (!useWebViewFallback) {
+                                        exoPlayer.pause()
+                                        useWebViewFallback = true
+                                        showSettingsDrawer = false
+                                        returnToSettingsOnSubClose = false
+                                        showToast("Режим плеера: WebView (резервный)")
+                                        touchControls()
+                                    } else {
+                                        val stream = selectedStream
+                                        if (stream != null) {
+                                            useWebViewFallback = false
+                                            if (exoPlayer.playbackState == Player.STATE_IDLE) {
+                                                startStreamInExoPlayer(stream, positionMs)
+                                            } else {
+                                                exoPlayer.play()
+                                            }
+                                            showSettingsDrawer = false
+                                            returnToSettingsOnSubClose = false
+                                            showToast("Режим плеера: Media3 (нативный)")
+                                            touchControls()
+                                        } else {
+                                            showToast("Нативный поток недоступен для этой озвучки")
+                                        }
+                                    }
+                                },
+                            )
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(AniColors.BorderSubtle),
+                        )
+                        Spacer(Modifier.height(4.dp))
+
+                        PlayerSettingsRow(
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            title = "Выйти из плеера",
+                            subtitle = "Сохранить прогресс и закрыть",
+                            subtle = true,
+                            showChevron = false,
+                            onClick = {
+                                showSettingsDrawer = false
+                                returnToSettingsOnSubClose = false
+                                persistProgressNow(pushCloud = true)
+                                onClose()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 15. Sleep Timer Triggered Overlay
         if (sleepTimerTriggered) {
             Box(
                 modifier = Modifier
@@ -2073,6 +2345,126 @@ internal fun pickPreferredStream(streams: List<VideoStream>, preferredQuality: I
     return streams.firstOrNull { it.qualityRank == preferredQuality }
         ?: streams.filter { it.qualityRank <= preferredQuality }.maxByOrNull { it.qualityRank }
         ?: streams.minByOrNull { it.qualityRank }
+}
+
+@Composable
+private fun PlayerStatusPill(
+    icon: ImageVector,
+    text: String,
+    accentColor: Color,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color(0xCC121624))
+            .border(1.dp, accentColor.copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = accentColor,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun PlayerSettingsRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    subtle: Boolean = false,
+    showChevron: Boolean = true,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+
+    val bgColor = when {
+        focused -> Color.White
+        subtle -> Color.Transparent
+        active -> AniColors.BgCardFocused
+        else -> AniColors.BgCard
+    }
+    val borderColor = when {
+        focused -> AniColors.AccentCoral
+        active -> AniColors.AccentCoral.copy(alpha = 0.6f)
+        else -> AniColors.BorderSubtle
+    }
+    val iconTint = when {
+        focused -> AniColors.BgObsidian
+        active -> AniColors.AccentGold
+        subtle -> AniColors.TextMuted
+        else -> AniColors.TextSecondary
+    }
+    val titleColor = when {
+        focused -> AniColors.BgObsidian
+        subtle -> AniColors.TextSecondary
+        else -> AniColors.TextPrimary
+    }
+    val subtitleColor = when {
+        focused -> Color(0xFF334155)
+        active -> AniColors.AccentCyan
+        else -> AniColors.TextSecondary
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+            .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .focusable(interactionSource = interactionSource)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = subtitleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (showChevron) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = if (focused) AniColors.BgObsidian else AniColors.TextMuted,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
 }
 
 @Composable

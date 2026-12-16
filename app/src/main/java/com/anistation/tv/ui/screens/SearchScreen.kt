@@ -6,6 +6,7 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +26,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -34,23 +37,28 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.anistation.tv.data.AnimeRepository
-import com.anistation.tv.domain.model.AnimeItem
-import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
+import com.anistation.tv.ui.navigation.SearchTabState
 import com.anistation.tv.ui.theme.AniColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 private val QuickQueries = listOf(
@@ -66,24 +74,45 @@ private val QuickQueries = listOf(
 @Composable
 fun SearchScreen(
     repository: AnimeRepository,
+    state: SearchTabState,
+    isTopLayer: Boolean = true,
     initialQuery: String = "",
     onOpenAnime: (providerId: String, animeId: String) -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf(initialQuery) }
-    var isSearching by remember { mutableStateOf(false) }
-    var resultsByProvider by remember { mutableStateOf<Map<AnimeProvider, List<AnimeItem>>>(emptyMap()) }
-    var hasSearched by remember { mutableStateOf(false) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+    var requestSeq by remember { mutableIntStateOf(0) }
+
+    val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
 
     fun executeSearch(q: String) {
         val trimmed = q.trim()
         if (trimmed.isEmpty()) return
-        query = trimmed
-        scope.launch {
-            isSearching = true
-            hasSearched = true
-            resultsByProvider = runCatching { repository.searchAll(trimmed) }.getOrElse { emptyMap() }
-            isSearching = false
+        searchJob?.cancel()
+        val seq = ++requestSeq
+        state.query = trimmed
+        state.isSearching = true
+        state.errorMsg = null
+        state.hasSearched = true
+
+        searchJob = scope.launch {
+            try {
+                val results = repository.searchAll(trimmed)
+                if (seq != requestSeq) return@launch
+                state.resultsByProvider = results
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                if (seq != requestSeq) return@launch
+                state.resultsByProvider = emptyMap()
+                state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка поиска по источникам"
+            } finally {
+                if (seq == requestSeq) {
+                    state.isSearching = false
+                }
+            }
         }
     }
 
@@ -101,12 +130,24 @@ fun SearchScreen(
     }
 
     LaunchedEffect(initialQuery) {
-        if (initialQuery.isNotBlank()) {
+        if (initialQuery.isNotBlank() && (initialQuery != state.query || !state.hasSearched)) {
             executeSearch(initialQuery)
         }
     }
 
+    LaunchedEffect(isTopLayer, state.resultsByProvider.size) {
+        if (!isTopLayer) return@LaunchedEffect
+        val targetKey = state.lastFocusedKey ?: return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        val focused = focusRequesters.containsKey(targetKey) && runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
+        if (!focused) {
+            runCatching { focusRequesters.values.firstOrNull()?.requestFocus() }
+        }
+    }
+
     LazyColumn(
+        state = state.listState,
         modifier = Modifier
             .fillMaxSize()
             .background(AniColors.BgObsidian),
@@ -123,8 +164,8 @@ fun SearchScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
+                        value = state.query,
+                        onValueChange = { state.query = it },
                         placeholder = { Text("Введите название аниме (например, One Piece)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),
@@ -138,13 +179,13 @@ fun SearchScreen(
                             unfocusedTextColor = Color.White,
                         ),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { executeSearch(query) }),
+                        keyboardActions = KeyboardActions(onSearch = { executeSearch(state.query) }),
                     )
                     TvActionButton(
                         text = "Найти",
                         icon = Icons.Rounded.Search,
                         primary = true,
-                        onClick = { executeSearch(query) },
+                        onClick = { executeSearch(state.query) },
                     )
                     TvActionButton(
                         text = "Голос",
@@ -164,10 +205,10 @@ fun SearchScreen(
 
                 Spacer(Modifier.height(12.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(QuickQueries) { preset ->
+                    items(QuickQueries, key = { it }) { preset ->
                         TvChip(
                             text = preset,
-                            selected = query.equals(preset, ignoreCase = true),
+                            selected = state.query.equals(preset, ignoreCase = true),
                             onClick = { executeSearch(preset) },
                         )
                     }
@@ -175,7 +216,7 @@ fun SearchScreen(
             }
         }
 
-        if (isSearching) {
+        if (state.isSearching) {
             item(key = "searching") {
                 Box(
                     modifier = Modifier
@@ -186,16 +227,49 @@ fun SearchScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = AniColors.AccentCoral)
                         Spacer(Modifier.height(10.dp))
-                        Text("Ищем «$query» в YummyAnime и AniLibria...", color = AniColors.TextSecondary)
+                        Text("Ищем «${state.query}» во всех источниках...", color = AniColors.TextSecondary)
                     }
                 }
             }
-        } else if (hasSearched) {
-            val nonEmpty = resultsByProvider.entries.filter { it.value.isNotEmpty() }
+        } else if (state.errorMsg != null) {
+            item(key = "search_error") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AniColors.BgSurface)
+                        .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = state.errorMsg.orEmpty(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AniColors.AccentCoral,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvActionButton(
+                            text = "Повторить",
+                            icon = Icons.Rounded.Refresh,
+                            primary = true,
+                            onClick = { executeSearch(state.query) },
+                        )
+                        TvActionButton(
+                            text = "Настройки DNS (DoH)",
+                            icon = Icons.Rounded.Settings,
+                            onClick = onOpenSettings,
+                        )
+                    }
+                }
+            }
+        } else if (state.hasSearched) {
+            val nonEmpty = state.resultsByProvider.entries.filter { it.value.isNotEmpty() }
             if (nonEmpty.isEmpty()) {
                 item(key = "no_results") {
                     Text(
-                        text = "По запросу «$query» ничего не найдено. Попробуйте написать название на русском или английском.",
+                        text = "По запросу «${state.query}» ничего не найдено. Попробуйте написать название на русском или английском.",
                         style = MaterialTheme.typography.titleMedium,
                         color = AniColors.TextSecondary,
                     )
@@ -218,11 +292,19 @@ fun SearchScreen(
                             )
                         }
                         Spacer(Modifier.height(12.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        LazyRow(
+                            state = state.rowStateFor(provider.id),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
                             items(list, key = { it.compositeKey }) { anime ->
+                                val cardKey = "search:${provider.id}:${anime.compositeKey}"
                                 AnimePosterCard(
                                     item = anime,
-                                    onClick = { onOpenAnime(anime.providerId, anime.id) },
+                                    focusRequester = requesterFor(cardKey),
+                                    onClick = {
+                                        state.lastFocusedKey = cardKey
+                                        onOpenAnime(anime.providerId, anime.id)
+                                    },
                                 )
                             }
                         }

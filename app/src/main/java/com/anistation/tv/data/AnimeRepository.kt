@@ -19,6 +19,7 @@ import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.model.YummyAccount
 import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.domain.provider.ProviderRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AnimeRepository(
@@ -105,12 +107,43 @@ class AnimeRepository(
     }
 
     suspend fun loadHomeSections(providerFilterId: String? = null): List<CatalogSection> {
-        val enabled = settingsStore.current().enabledProviders
-        return if (providerFilterId != null) {
+        if (providerFilterId != null) {
             val provider = registry.get(providerFilterId) ?: return emptyList()
-            runCatching { provider.getHomeSections() }.getOrElse { emptyList() }
-        } else {
-            registry.loadMergedHomeSections(enabled)
+            return provider.getHomeSections()
+        }
+
+        val enabled = settingsStore.current().enabledProviders
+        val providers = registry.activeProviders(enabled)
+        return coroutineScope {
+            val results = providers.map { provider ->
+                async {
+                    provider to runCatching { provider.getHomeSections() }
+                }
+            }.awaitAll()
+
+            val errors = mutableListOf<Pair<AnimeProvider, Throwable>>()
+            val sections = mutableListOf<CatalogSection>()
+            for ((provider, res) in results) {
+                res.onSuccess { list ->
+                    sections.addAll(list)
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    errors.add(provider to err)
+                }
+            }
+
+            if (sections.isEmpty() && errors.isNotEmpty()) {
+                val details = errors.joinToString("\n") { (provider, err) ->
+                    val msg = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                    "${provider.displayName}: $msg"
+                }
+                throw IOException(
+                    "Не удалось загрузить каталог ни из одного источника.\n$details",
+                    errors.first().second,
+                )
+            }
+
+            sections
         }
     }
 

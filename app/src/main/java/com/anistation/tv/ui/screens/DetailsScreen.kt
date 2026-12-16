@@ -11,7 +11,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,13 +22,16 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -36,14 +42,17 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.ViewModule
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,6 +60,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,8 +80,8 @@ import coil3.compose.AsyncImage
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.EpisodeProgressEntity
-import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeItem
+import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.FillerGuide
 import com.anistation.tv.domain.model.RelatedAnimeItem
@@ -79,19 +89,31 @@ import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.player.PlayerLogic
+import com.anistation.tv.ui.components.AnimeCoverImage
 import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
+import com.anistation.tv.ui.components.calculateGridColumns
 import com.anistation.tv.ui.components.formatTimeMs
 import com.anistation.tv.ui.components.providerBadgeColor
 import com.anistation.tv.ui.components.providerShortName
+import com.anistation.tv.ui.navigation.DetailsScreenState
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
 private const val EPISODE_CHUNK_SIZE = 50
+private const val RANGE_GRID_COLUMNS = 4
 
+private enum class DetailsFocusTarget {
+    DUB_BUTTON,
+    RANGE_BUTTON,
+    JUMP_BUTTON,
+    LAST_EPISODE,
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DetailsScreen(
     providerId: String,
@@ -100,6 +122,8 @@ fun DetailsScreen(
     onBack: () -> Unit,
     onPlay: (PlaybackRequest) -> Unit,
     onOpenAnime: (providerId: String, animeId: String) -> Unit,
+    savedState: DetailsScreenState = remember(providerId, animeId) { DetailsScreenState() },
+    isTopLayer: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
@@ -111,21 +135,37 @@ fun DetailsScreen(
         episodeProgressList.associateBy { it.episodeNumber }
     }
 
-    var details by remember(providerId, animeId) { mutableStateOf<AnimeDetails?>(null) }
-    var isLoading by remember(providerId, animeId) { mutableStateOf(true) }
-    var errorMsg by remember(providerId, animeId) { mutableStateOf<String?>(null) }
-    var selectedGroupIndex by remember(providerId, animeId) { mutableIntStateOf(0) }
-    var selectedChunkIndex by remember(providerId, animeId) { mutableIntStateOf(0) }
-    var restoredFromWatchState by remember(providerId, animeId) { mutableStateOf(false) }
+    var isLoading by remember(providerId, animeId, savedState) { mutableStateOf(savedState.details == null) }
+    var errorMsg by remember(providerId, animeId, savedState) { mutableStateOf<String?>(null) }
     var showListPicker by remember(providerId, animeId) { mutableStateOf(false) }
     var showQualityPicker by remember(providerId, animeId) { mutableStateOf(false) }
+    var showDubbingDialog by remember(providerId, animeId) { mutableStateOf(false) }
+    var showRangeDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var showJumpDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var jumpInput by remember(providerId, animeId) { mutableStateOf("") }
     var alternativeSources by remember(providerId, animeId) {
         mutableStateOf<List<Pair<AnimeProvider, AnimeItem>>>(emptyList())
     }
+    var currentEpisodeColumns by remember { mutableIntStateOf(5) }
+    var focusRestoreCounter by remember(savedState) { mutableIntStateOf(0) }
+    var pendingFocusTarget by remember(savedState) { mutableStateOf<Pair<DetailsFocusTarget, Int>?>(null) }
 
-    BackHandler(enabled = !showJumpDialog, onBack = onBack)
+    val dubButtonFocusRequester = remember(savedState) { FocusRequester() }
+    val rangeButtonFocusRequester = remember(savedState) { FocusRequester() }
+    val jumpButtonFocusRequester = remember(savedState) { FocusRequester() }
+    val episodeFocusRequesters = remember(providerId, animeId, savedState) {
+        mutableMapOf<String, FocusRequester>()
+    }
+
+    fun requestFocusLater(target: DetailsFocusTarget) {
+        focusRestoreCounter += 1
+        pendingFocusTarget = target to focusRestoreCounter
+    }
+
+    BackHandler(
+        enabled = isTopLayer && !showJumpDialog && !showDubbingDialog && !showRangeDialog,
+        onBack = onBack,
+    )
 
     fun loadDetails() {
         scope.launch {
@@ -133,7 +173,7 @@ fun DetailsScreen(
             errorMsg = null
             runCatching { repository.getAnimeDetails(providerId, animeId) }
                 .onSuccess { loaded ->
-                    details = loaded
+                    savedState.details = loaded
                 }
                 .onFailure { err ->
                     errorMsg = err.message ?: "Не удалось загрузить данные аниме"
@@ -142,24 +182,29 @@ fun DetailsScreen(
         }
     }
 
-    LaunchedEffect(providerId, animeId) {
-        loadDetails()
+    LaunchedEffect(providerId, animeId, savedState) {
+        if (savedState.details != null) {
+            isLoading = false
+            errorMsg = null
+        } else {
+            loadDetails()
+        }
     }
 
-    LaunchedEffect(details) {
-        val loadedItem = details?.item ?: return@LaunchedEffect
+    LaunchedEffect(savedState.details?.item?.compositeKey) {
+        val loadedItem = savedState.details?.item ?: return@LaunchedEffect
         alternativeSources = runCatching {
             repository.findAlternativeSources(loadedItem)
         }.getOrDefault(emptyList())
     }
 
     // Restore user's last watched translation/player group & episode chunk even if Room emits watchState after details
-    LaunchedEffect(details, watchState) {
-        val loaded = details ?: return@LaunchedEffect
+    LaunchedEffect(savedState.details, watchState) {
+        val loaded = savedState.details ?: return@LaunchedEffect
         val state = watchState ?: return@LaunchedEffect
-        if (restoredFromWatchState) return@LaunchedEffect
+        if (savedState.restoredFromWatchState) return@LaunchedEffect
 
-        var resolvedGroupIndex = selectedGroupIndex
+        var resolvedGroupIndex = savedState.selectedGroupIndex
         val lastTrans = state.lastTranslationName
         val lastPlayer = state.lastPlayerName
         if (lastTrans.isNotBlank() && loaded.episodeGroups.isNotEmpty()) {
@@ -180,7 +225,7 @@ fun DetailsScreen(
             }
             if (idx >= 0) {
                 resolvedGroupIndex = idx
-                selectedGroupIndex = idx
+                savedState.selectedGroupIndex = idx
             }
         }
 
@@ -189,10 +234,47 @@ fun DetailsScreen(
         if (lastEpNum.isNotBlank() && activeEpisodes.isNotEmpty()) {
             val epIdx = activeEpisodes.indexOfFirst { it.numberLabel == lastEpNum }
             if (epIdx >= 0) {
-                selectedChunkIndex = epIdx / EPISODE_CHUNK_SIZE
+                savedState.selectedChunkIndex = epIdx / EPISODE_CHUNK_SIZE
             }
         }
-        restoredFromWatchState = true
+        savedState.restoredFromWatchState = true
+    }
+
+    // Restore focus cleanly when returning to this DetailsScreen from player or nested anime
+    LaunchedEffect(isTopLayer, savedState.details != null) {
+        if (!isTopLayer || savedState.details == null) return@LaunchedEffect
+        if (showDubbingDialog || showRangeDialog || showJumpDialog) return@LaunchedEffect
+        val targetKey = savedState.lastFocusedEpisodeKey ?: return@LaunchedEffect
+        withFrameNanos {}
+        val requester = episodeFocusRequesters[targetKey]
+        val focused = requester != null && runCatching { requester.requestFocus() }.isSuccess
+        if (!focused) {
+            withFrameNanos {}
+            runCatching { episodeFocusRequesters[targetKey]?.requestFocus() }
+        }
+    }
+
+    // Restore focus cleanly after closing picker/jump dialogs
+    LaunchedEffect(pendingFocusTarget) {
+        val (target, _) = pendingFocusTarget ?: return@LaunchedEffect
+        withFrameNanos {}
+        when (target) {
+            DetailsFocusTarget.DUB_BUTTON -> runCatching { dubButtonFocusRequester.requestFocus() }
+            DetailsFocusTarget.RANGE_BUTTON -> runCatching { rangeButtonFocusRequester.requestFocus() }
+            DetailsFocusTarget.JUMP_BUTTON -> runCatching { jumpButtonFocusRequester.requestFocus() }
+            DetailsFocusTarget.LAST_EPISODE -> {
+                val targetKey = savedState.lastFocusedEpisodeKey
+                if (targetKey != null) {
+                    val requester = episodeFocusRequesters[targetKey]
+                    val focused = requester != null && runCatching { requester.requestFocus() }.isSuccess
+                    if (!focused) {
+                        withFrameNanos {}
+                        runCatching { episodeFocusRequesters[targetKey]?.requestFocus() }
+                    }
+                }
+            }
+        }
+        pendingFocusTarget = null
     }
 
     Box(
@@ -200,7 +282,7 @@ fun DetailsScreen(
             .fillMaxSize()
             .background(AniColors.BgObsidian),
     ) {
-        if (isLoading) {
+        if (isLoading && savedState.details == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator(color = AniColors.AccentCoral)
@@ -211,7 +293,7 @@ fun DetailsScreen(
             return@Box
         }
 
-        val currentDetails = details
+        val currentDetails = savedState.details
         if (currentDetails == null || errorMsg != null) {
             Column(
                 modifier = Modifier.align(Alignment.Center),
@@ -232,11 +314,18 @@ fun DetailsScreen(
             (listOfNotNull(item.originalTitle) + currentDetails.otherTitles).distinct()
         }
         val groups = currentDetails.episodeGroups
-        val activeGroup = groups.getOrNull(selectedGroupIndex) ?: groups.firstOrNull()
+        val safeGroupIndex = savedState.selectedGroupIndex.coerceIn(0, (groups.size - 1).coerceAtLeast(0))
+        val activeGroup = groups.getOrNull(safeGroupIndex) ?: groups.firstOrNull()
         val episodes = activeGroup?.episodes.orEmpty()
         val chunks = remember(episodes) { episodes.chunked(EPISODE_CHUNK_SIZE) }
-        val safeChunkIdx = selectedChunkIndex.coerceIn(0, (chunks.size - 1).coerceAtLeast(0))
+        val safeChunkIdx = savedState.selectedChunkIndex.coerceIn(0, (chunks.size - 1).coerceAtLeast(0))
         val visibleEpisodes = chunks.getOrNull(safeChunkIdx).orEmpty()
+        val activeChunk = chunks.getOrNull(safeChunkIdx)
+        val activeFirstNum = activeChunk?.firstOrNull()?.numberLabel ?: "${safeChunkIdx * EPISODE_CHUNK_SIZE + 1}"
+        val activeLastNum = activeChunk?.lastOrNull()?.numberLabel ?: "${(safeChunkIdx + 1) * EPISODE_CHUNK_SIZE}"
+        val watchedCount = remember(episodes, progressByEp) {
+            episodes.count { ep -> progressByEp[ep.numberLabel]?.isWatched == true }
+        }
 
         val activeListStatus = libraryEntry?.listType?.let { runCatching { WatchListType.valueOf(it) }.getOrNull() }
             ?: currentDetails.userListStatus
@@ -272,12 +361,15 @@ fun DetailsScreen(
         }
 
         // Background full-bleed artwork
-        AsyncImage(
-            model = item.backdropUrl ?: item.posterUrl,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        val backdropUrl = item.backdropUrl ?: item.posterUrl
+        if (backdropUrl.isNotBlank()) {
+            AsyncImage(
+                model = backdropUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -292,436 +384,543 @@ fun DetailsScreen(
                 ),
         )
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 36.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(22.dp),
-        ) {
-            // Top bar with Back button
-            item(key = "top_nav") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TvActionButton(
-                        text = "Назад",
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        onClick = onBack,
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(providerBadgeColor(item.providerId))
-                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = providerShortName(item.providerId),
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 11.sp,
-                            color = Color.White,
-                        )
-                    }
-                }
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val episodeColumns = calculateGridColumns(
+                maxWidth = maxWidth - 72.dp,
+                minCardWidth = 136.dp,
+                spacing = 12.dp,
+            )
+            SideEffect {
+                currentEpisodeColumns = episodeColumns
             }
 
-            // Hero Header: Poster + Rich Metadata + Actions
-            item(key = "header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(28.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    AsyncImage(
-                        model = item.posterUrl,
-                        contentDescription = item.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .width(196.dp)
-                            .aspectRatio(0.70f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(16.dp)),
-                    )
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.displaySmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
+            LazyColumn(
+                state = savedState.listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 36.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp),
+            ) {
+                // Top bar with Back button
+                item(key = "top_nav") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TvActionButton(
+                            text = "Назад",
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            onClick = onBack,
                         )
-                        currentDetails.otherTitles.firstOrNull()?.let { alt ->
-                            Spacer(Modifier.height(4.dp))
-                            Text(alt, style = MaterialTheme.typography.bodyMedium, color = AniColors.TextMuted)
-                        }
-
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Spacer(Modifier.width(14.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(providerBadgeColor(item.providerId))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
-                            item.rating?.takeIf { it > 0.0 }?.let { r ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Rounded.Star, null, tint = AniColors.AccentGold, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(String.format(Locale.US, "%.2f", r), color = AniColors.AccentGold, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            item.year?.let { Text("$it г.", color = AniColors.TextPrimary) }
-                            item.status?.takeIf { it.isNotBlank() }?.let { Text("• $it", color = AniColors.TextSecondary) }
-                            if (episodes.isNotEmpty()) {
-                                Text("• ${episodes.size} сер.", color = AniColors.AccentCyan, fontWeight = FontWeight.SemiBold)
-                            }
-                            currentDetails.ageRating?.let {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(AniColors.BgCard)
-                                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Text(it, fontSize = 11.sp, color = AniColors.TextSecondary, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-
-                        if (item.genres.isNotEmpty()) {
-                            Spacer(Modifier.height(8.dp))
                             Text(
-                                text = item.genres.joinToString(" • "),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = AniColors.AccentCoral,
+                                text = providerShortName(item.providerId),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.sp,
+                                color = Color.White,
                             )
                         }
+                    }
+                }
 
-                        if (item.description.isNotBlank()) {
-                            Spacer(Modifier.height(10.dp))
+                // Hero Header: Poster + Rich Metadata + Actions
+                item(key = "header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        AnimeCoverImage(
+                            url = item.posterUrl,
+                            title = item.title,
+                            providerId = item.providerId,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .width(196.dp)
+                                .aspectRatio(0.70f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(16.dp)),
+                        )
+
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = item.description.replace("\n", " "),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = Color(0xFFCBD5E1),
-                                maxLines = 4,
+                                text = item.title,
+                                style = MaterialTheme.typography.displaySmall,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                        }
+                            currentDetails.otherTitles.firstOrNull()?.let { alt ->
+                                Spacer(Modifier.height(4.dp))
+                                Text(alt, style = MaterialTheme.typography.bodyMedium, color = AniColors.TextMuted)
+                            }
 
-                        Spacer(Modifier.height(18.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            TvActionButton(
-                                text = ctaLabel,
-                                icon = Icons.Rounded.PlayArrow,
-                                primary = true,
-                                onClick = {
-                                    if (episodes.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                item.rating?.takeIf { it > 0.0 }?.let { r ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Rounded.Star, null, tint = AniColors.AccentGold, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(String.format(Locale.US, "%.2f", r), color = AniColors.AccentGold, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                item.year?.let { Text("$it г.", color = AniColors.TextPrimary) }
+                                item.status?.takeIf { it.isNotBlank() }?.let { Text("• $it", color = AniColors.TextSecondary) }
+                                if (episodes.isNotEmpty()) {
+                                    Text("• ${episodes.size} сер.", color = AniColors.AccentCyan, fontWeight = FontWeight.SemiBold)
+                                }
+                                currentDetails.ageRating?.let {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(AniColors.BgCard)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(it, fontSize = 11.sp, color = AniColors.TextSecondary, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            if (item.genres.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    text = item.genres.joinToString(" • "),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AniColors.AccentCoral,
+                                )
+                            }
+
+                            if (item.description.isNotBlank()) {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = item.description.replace("\n", " "),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = Color(0xFFCBD5E1),
+                                    maxLines = 4,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Spacer(Modifier.height(18.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                TvActionButton(
+                                    text = ctaLabel,
+                                    icon = Icons.Rounded.PlayArrow,
+                                    primary = true,
+                                    onClick = {
+                                        if (episodes.isNotEmpty()) {
+                                            episodes.getOrNull(resumeIndex)?.let { ep ->
+                                                savedState.lastFocusedEpisodeKey = "ep_${ep.numberLabel}"
+                                            }
+                                            onPlay(
+                                                PlaybackRequest(
+                                                    anime = item,
+                                                    episodes = episodes,
+                                                    startIndex = resumeIndex,
+                                                    episodeGroups = groups,
+                                                    initialGroupIndex = safeGroupIndex,
+                                                    otherTitles = currentDetails.otherTitles,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                )
+                                TvActionButton(
+                                    text = activeListStatus?.labelRu ?: "В список",
+                                    icon = Icons.Rounded.Bookmark,
+                                    selected = activeListStatus != null,
+                                    onClick = {
+                                        showListPicker = !showListPicker
+                                        if (showListPicker) showQualityPicker = false
+                                    },
+                                )
+                                TvActionButton(
+                                    text = if (settings.preferredQuality <= 0) "Качество: Авто" else "Качество: ${settings.preferredQuality}p",
+                                    icon = Icons.Rounded.HighQuality,
+                                    selected = showQualityPicker,
+                                    onClick = {
+                                        showQualityPicker = !showQualityPicker
+                                        if (showQualityPicker) showListPicker = false
+                                    },
+                                )
+                                TvActionButton(
+                                    text = if (isFav) "В избранном" else "Избранное",
+                                    icon = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    selected = isFav,
+                                    onClick = {
+                                        scope.launch { repository.toggleFavorite(item) }
+                                    },
+                                )
+                            }
+
+                            // Cross-source switcher ("Также доступно в: ...")
+                            if (alternativeSources.isNotEmpty()) {
+                                Spacer(Modifier.height(12.dp))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = "Также доступно в:",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = AniColors.TextSecondary,
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(
+                                            items = alternativeSources,
+                                            key = { (provider, matched) -> "${provider.id}:${matched.id}" },
+                                        ) { (provider, matchedItem) ->
+                                            TvChip(
+                                                text = "Открыть в ${provider.displayName}",
+                                                selected = true,
+                                                accentColor = Color(provider.accentColorHex),
+                                                onClick = { onOpenAnime(provider.id, matchedItem.id) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Inline Quality Selector before playback
+                            if (showQualityPicker) {
+                                Spacer(Modifier.height(12.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val presets = listOf(0 to "Авто", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
+                                    items(presets) { (rank, label) ->
+                                        TvChip(
+                                            text = label,
+                                            selected = settings.preferredQuality == rank,
+                                            accentColor = AniColors.AccentCyan,
+                                            onClick = {
+                                                scope.launch {
+                                                    repository.settingsStore.setPreferredQuality(rank)
+                                                    showQualityPicker = false
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Inline List Status Picker
+                            if (showListPicker) {
+                                Spacer(Modifier.height(12.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val statuses = listOf(
+                                        WatchListType.WATCHING,
+                                        WatchListType.PLANNED,
+                                        WatchListType.COMPLETED,
+                                        WatchListType.ON_HOLD,
+                                        WatchListType.DROPPED,
+                                    )
+                                    items(statuses) { status ->
+                                        TvChip(
+                                            text = status.labelRu,
+                                            selected = activeListStatus == status,
+                                            onClick = {
+                                                scope.launch {
+                                                    repository.setAnimeListStatus(
+                                                        item,
+                                                        if (activeListStatus == status) null else status,
+                                                    )
+                                                    showListPicker = false
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Compact 3-button TV Control Panel directly above the episode grid (zero horizontal scrolling!)
+                if (groups.isNotEmpty() && activeGroup != null) {
+                    item(key = "episode_control_panel") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(AniColors.BgSurface.copy(alpha = 0.90f))
+                                .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = "Серии",
+                                        style = MaterialTheme.typography.headlineSmall,
+                                    )
+                                    val summaryParts = buildList {
+                                        add(activeGroup.displayLabel)
+                                        if (chunks.size > 1) {
+                                            add("Диапазон $activeFirstNum–$activeLastNum")
+                                        }
+                                    }
+                                    Text(
+                                        text = summaryParts.joinToString(" • "),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = AniColors.TextSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+
+                                if (episodes.isNotEmpty()) {
+                                    Spacer(Modifier.width(16.dp))
+                                    val allWatched = watchedCount >= episodes.size
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (allWatched) AniColors.AccentEmerald.copy(alpha = 0.16f)
+                                                else AniColors.BgCard,
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                color = when {
+                                                    allWatched -> AniColors.AccentEmerald.copy(alpha = 0.6f)
+                                                    watchedCount > 0 -> AniColors.AccentCyan.copy(alpha = 0.45f)
+                                                    else -> AniColors.BorderSubtle
+                                                },
+                                                shape = RoundedCornerShape(10.dp),
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (allWatched) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = AniColors.AccentEmerald,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = "Просмотрено: $watchedCount из ${episodes.size}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = when {
+                                                allWatched -> AniColors.AccentEmerald
+                                                watchedCount > 0 -> AniColors.AccentCyan
+                                                else -> AniColors.TextSecondary
+                                            },
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                TvActionButton(
+                                    text = "Озвучка: ${activeGroup.displayLabel} (${groups.size})",
+                                    icon = Icons.Rounded.RecordVoiceOver,
+                                    selected = showDubbingDialog,
+                                    modifier = Modifier
+                                        .widthIn(max = 420.dp)
+                                        .focusRequester(dubButtonFocusRequester),
+                                    onClick = { showDubbingDialog = true },
+                                )
+                                if (chunks.size > 1) {
+                                    TvActionButton(
+                                        text = "Серии: $activeFirstNum–$activeLastNum (${chunks.size})",
+                                        icon = Icons.Rounded.ViewModule,
+                                        selected = showRangeDialog,
+                                        modifier = Modifier.focusRequester(rangeButtonFocusRequester),
+                                        onClick = { showRangeDialog = true },
+                                    )
+                                }
+                                if (episodes.size > 20) {
+                                    TvActionButton(
+                                        text = "К серии №...",
+                                        icon = Icons.Rounded.Dialpad,
+                                        selected = showJumpDialog,
+                                        modifier = Modifier.focusRequester(jumpButtonFocusRequester),
+                                        onClick = {
+                                            jumpInput = ""
+                                            showJumpDialog = true
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Responsive Episode Grid
+                if (visibleEpisodes.isNotEmpty()) {
+                    val rows = visibleEpisodes.chunked(episodeColumns)
+                    itemsIndexed(
+                        items = rows,
+                        key = { rIdx, _ -> "ep_row_${safeChunkIdx}_${episodeColumns}_$rIdx" },
+                    ) { rowIndex, rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            rowItems.forEachIndexed { colIndex, ep ->
+                                val absoluteIndex = safeChunkIdx * EPISODE_CHUNK_SIZE + rowIndex * episodeColumns + colIndex
+                                val isFiller = FillerGuide.isFiller(item.title, allOtherTitles, ep.numberSort)
+                                val epKey = "ep_${ep.numberLabel}"
+                                val epFocusRequester = remember(epKey, episodeFocusRequesters) {
+                                    episodeFocusRequesters.getOrPut(epKey) { FocusRequester() }
+                                }
+                                EpisodeGridCard(
+                                    episode = ep,
+                                    progress = progressByEp[ep.numberLabel],
+                                    isLastWatched = watchState?.lastEpisodeNumber == ep.numberLabel,
+                                    isFiller = isFiller,
+                                    focusRequester = epFocusRequester,
+                                    onFocused = { savedState.lastFocusedEpisodeKey = epKey },
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        savedState.lastFocusedEpisodeKey = epKey
                                         onPlay(
                                             PlaybackRequest(
                                                 anime = item,
                                                 episodes = episodes,
-                                                startIndex = resumeIndex,
+                                                startIndex = absoluteIndex,
                                                 episodeGroups = groups,
-                                                initialGroupIndex = selectedGroupIndex.coerceIn(
-                                                    0,
-                                                    (groups.size - 1).coerceAtLeast(0),
-                                                ),
+                                                initialGroupIndex = safeGroupIndex,
                                                 otherTitles = currentDetails.otherTitles,
                                             ),
                                         )
-                                    }
-                                },
-                            )
-                            TvActionButton(
-                                text = activeListStatus?.labelRu ?: "В список",
-                                icon = Icons.Rounded.Bookmark,
-                                selected = activeListStatus != null,
-                                onClick = {
-                                    showListPicker = !showListPicker
-                                    if (showListPicker) showQualityPicker = false
-                                },
-                            )
-                            TvActionButton(
-                                text = if (settings.preferredQuality <= 0) "Качество: Авто" else "Качество: ${settings.preferredQuality}p",
-                                icon = Icons.Rounded.HighQuality,
-                                selected = showQualityPicker,
-                                onClick = {
-                                    showQualityPicker = !showQualityPicker
-                                    if (showQualityPicker) showListPicker = false
-                                },
-                            )
-                            TvActionButton(
-                                text = if (isFav) "В избранном" else "Избранное",
-                                icon = if (isFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                selected = isFav,
-                                onClick = {
-                                    scope.launch { repository.toggleFavorite(item) }
-                                },
-                            )
-                        }
-
-                        // Cross-source switcher ("Также доступно в: ...")
-                        if (alternativeSources.isNotEmpty()) {
-                            Spacer(Modifier.height(12.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = "Также доступно в:",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = AniColors.TextSecondary,
-                                )
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    items(
-                                        items = alternativeSources,
-                                        key = { (provider, matched) -> "${provider.id}:${matched.id}" },
-                                    ) { (provider, matchedItem) ->
-                                        TvChip(
-                                            text = "Открыть в ${provider.displayName}",
-                                            selected = true,
-                                            accentColor = Color(provider.accentColorHex),
-                                            onClick = { onOpenAnime(provider.id, matchedItem.id) },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Inline Quality Selector before playback
-                        if (showQualityPicker) {
-                            Spacer(Modifier.height(12.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val presets = listOf(0 to "Авто", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
-                                items(presets) { (rank, label) ->
-                                    TvChip(
-                                        text = label,
-                                        selected = settings.preferredQuality == rank,
-                                        accentColor = AniColors.AccentCyan,
-                                        onClick = {
-                                            scope.launch {
-                                                repository.settingsStore.setPreferredQuality(rank)
-                                                showQualityPicker = false
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        // Inline List Status Picker
-                        if (showListPicker) {
-                            Spacer(Modifier.height(12.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val statuses = listOf(
-                                    WatchListType.WATCHING,
-                                    WatchListType.PLANNED,
-                                    WatchListType.COMPLETED,
-                                    WatchListType.ON_HOLD,
-                                    WatchListType.DROPPED,
-                                )
-                                items(statuses) { status ->
-                                    TvChip(
-                                        text = status.labelRu,
-                                        selected = activeListStatus == status,
-                                        onClick = {
-                                            scope.launch {
-                                                repository.setAnimeListStatus(
-                                                    item,
-                                                    if (activeListStatus == status) null else status,
-                                                )
-                                                showListPicker = false
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Dubbing / Translation & Player Selector
-            if (groups.isNotEmpty()) {
-                item(key = "dub_selector") {
-                    Column {
-                        Text("Озвучка и плеер (${groups.size})", style = MaterialTheme.typography.headlineSmall)
-                        Spacer(Modifier.height(10.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            itemsIndexed(groups, key = { _, g -> g.id }) { idx, group ->
-                                TvChip(
-                                    text = "${group.displayLabel} (${group.episodes.size})",
-                                    selected = idx == selectedGroupIndex,
-                                    onClick = {
-                                        selectedGroupIndex = idx
-                                        selectedChunkIndex = 0
-                                        restoredFromWatchState = true
                                     },
                                 )
                             }
+                            // Fill remaining empty slots in last row
+                            repeat(episodeColumns - rowItems.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
+                } else {
+                    item(key = "no_episodes") {
+                        Text(
+                            text = "Видео для этого аниме пока не добавлены в выбранном источнике.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = AniColors.TextSecondary,
+                        )
+                    }
                 }
-            }
 
-            // Smart Episode Range Tabs (Essential for One Piece 1..1150+ on TV remote!)
-            if (chunks.size > 1) {
-                item(key = "episode_chunks") {
-                    Column {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                // Viewing Order & Related Anime
+                val relatedItems = currentDetails.relatedAnime.distinctBy { "${it.providerId}:${it.id}" }
+                if (relatedItems.isNotEmpty()) {
+                    item(key = "related_anime") {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             Text(
-                                text = "Диапазон серий",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = AniColors.TextSecondary,
+                                text = "Порядок просмотра и связанные",
+                                style = MaterialTheme.typography.headlineSmall,
                             )
-                            if (episodes.size > 20) {
-                                TvActionButton(
-                                    text = "К серии №...",
-                                    icon = Icons.Rounded.Dialpad,
-                                    onClick = {
-                                        jumpInput = ""
-                                        showJumpDialog = true
-                                    },
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            itemsIndexed(chunks) { cIdx, chunk ->
-                                val firstNum = chunk.firstOrNull()?.numberLabel ?: "${cIdx * EPISODE_CHUNK_SIZE + 1}"
-                                val lastNum = chunk.lastOrNull()?.numberLabel ?: "${(cIdx + 1) * EPISODE_CHUNK_SIZE}"
-                                TvChip(
-                                    text = "$firstNum–$lastNum",
-                                    selected = cIdx == safeChunkIdx,
-                                    accentColor = AniColors.AccentCyan,
-                                    onClick = {
-                                        selectedChunkIndex = cIdx
-                                        restoredFromWatchState = true
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Episode Grid (5 columns per row for smooth TV D-pad navigation)
-            if (visibleEpisodes.isNotEmpty()) {
-                item(key = "episodes_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Серии (${activeGroup?.translationName.orEmpty()})",
-                            style = MaterialTheme.typography.headlineSmall,
-                        )
-                        if (chunks.size <= 1 && episodes.size > 20) {
-                            TvActionButton(
-                                text = "К серии №...",
-                                icon = Icons.Rounded.Dialpad,
-                                onClick = {
-                                    jumpInput = ""
-                                    showJumpDialog = true
-                                },
-                            )
-                        }
-                    }
-                }
-
-                val rows = visibleEpisodes.chunked(5)
-                itemsIndexed(rows, key = { rIdx, _ -> "ep_row_${safeChunkIdx}_$rIdx" }) { rowIndex, rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        rowItems.forEachIndexed { colIndex, ep ->
-                            val absoluteIndex = safeChunkIdx * EPISODE_CHUNK_SIZE + rowIndex * 5 + colIndex
-                            val isFiller = FillerGuide.isFiller(item.title, allOtherTitles, ep.numberSort)
-                            EpisodeGridCard(
-                                episode = ep,
-                                progress = progressByEp[ep.numberLabel],
-                                isLastWatched = watchState?.lastEpisodeNumber == ep.numberLabel,
-                                isFiller = isFiller,
-                                modifier = Modifier.weight(1f),
-                                onClick = {
-                                    onPlay(
-                                        PlaybackRequest(
-                                            anime = item,
-                                            episodes = episodes,
-                                            startIndex = absoluteIndex,
-                                            episodeGroups = groups,
-                                            initialGroupIndex = selectedGroupIndex.coerceIn(
-                                                0,
-                                                (groups.size - 1).coerceAtLeast(0),
-                                            ),
-                                            otherTitles = currentDetails.otherTitles,
-                                        ),
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                items(
+                                    items = relatedItems,
+                                    key = { rel -> "${rel.providerId}:${rel.id}" },
+                                ) { rel ->
+                                    RelatedAnimeCard(
+                                        item = rel,
+                                        onClick = { onOpenAnime(rel.providerId, rel.id) },
                                     )
-                                },
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Similar / Recommended Anime
+                val recommendedItems = currentDetails.recommendations.distinctBy { it.compositeKey }
+                if (recommendedItems.isNotEmpty()) {
+                    item(key = "recommendations") {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text(
+                                text = "Похожие аниме",
+                                style = MaterialTheme.typography.headlineSmall,
                             )
-                        }
-                        // Fill remaining empty slots in last row
-                        repeat(5 - rowItems.size) {
-                            Spacer(Modifier.weight(1f))
-                        }
-                    }
-                }
-            } else {
-                item(key = "no_episodes") {
-                    Text(
-                        text = "Видео для этого аниме пока не добавлены в выбранном источнике.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AniColors.TextSecondary,
-                    )
-                }
-            }
-
-            // Viewing Order & Related Anime
-            val relatedItems = currentDetails.relatedAnime.distinctBy { "${it.providerId}:${it.id}" }
-            if (relatedItems.isNotEmpty()) {
-                item(key = "related_anime") {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text(
-                            text = "Порядок просмотра и связанные",
-                            style = MaterialTheme.typography.headlineSmall,
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            items(
-                                items = relatedItems,
-                                key = { rel -> "${rel.providerId}:${rel.id}" },
-                            ) { rel ->
-                                RelatedAnimeCard(
-                                    item = rel,
-                                    onClick = { onOpenAnime(rel.providerId, rel.id) },
-                                )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                                items(
+                                    items = recommendedItems,
+                                    key = { rec -> rec.compositeKey },
+                                ) { rec ->
+                                    AnimePosterCard(
+                                        item = rec,
+                                        onClick = { onOpenAnime(rec.providerId, rec.id) },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
+        }
 
-            // Similar / Recommended Anime
-            val recommendedItems = currentDetails.recommendations.distinctBy { it.compositeKey }
-            if (recommendedItems.isNotEmpty()) {
-                item(key = "recommendations") {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Text(
-                            text = "Похожие аниме",
-                            style = MaterialTheme.typography.headlineSmall,
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            items(
-                                items = recommendedItems,
-                                key = { rec -> rec.compositeKey },
-                            ) { rec ->
-                                AnimePosterCard(
-                                    item = rec,
-                                    onClick = { onOpenAnime(rec.providerId, rec.id) },
-                                )
-                            }
-                        }
+        if (showDubbingDialog && groups.isNotEmpty()) {
+            DubbingPickerDialog(
+                groups = groups,
+                selectedIndex = safeGroupIndex,
+                onSelect = { idx ->
+                    savedState.selectedGroupIndex = idx
+                    savedState.restoredFromWatchState = true
+                    val newEpisodes = groups.getOrNull(idx)?.episodes.orEmpty()
+                    val newChunkCount = ((newEpisodes.size + EPISODE_CHUNK_SIZE - 1) / EPISODE_CHUNK_SIZE).coerceAtLeast(1)
+                    val targetEpNum = watchState?.lastEpisodeNumber
+                        ?: savedState.lastFocusedEpisodeKey?.removePrefix("ep_")
+                    val matchedEpIdx = if (!targetEpNum.isNullOrBlank()) {
+                        newEpisodes.indexOfFirst { it.numberLabel == targetEpNum }
+                    } else {
+                        -1
                     }
-                }
-            }
+                    savedState.selectedChunkIndex = if (matchedEpIdx >= 0) {
+                        matchedEpIdx / EPISODE_CHUNK_SIZE
+                    } else {
+                        savedState.selectedChunkIndex.coerceIn(0, newChunkCount - 1)
+                    }
+                    showDubbingDialog = false
+                    requestFocusLater(DetailsFocusTarget.DUB_BUTTON)
+                },
+                onDismiss = {
+                    showDubbingDialog = false
+                    requestFocusLater(DetailsFocusTarget.DUB_BUTTON)
+                },
+            )
+        }
+
+        if (showRangeDialog && chunks.size > 1) {
+            EpisodeRangePickerDialog(
+                chunks = chunks,
+                totalEpisodes = episodes.size,
+                selectedChunkIndex = safeChunkIdx,
+                progressByEp = progressByEp,
+                lastWatchedEpisodeNumber = watchState?.lastEpisodeNumber,
+                onSelectChunk = { cIdx ->
+                    savedState.selectedChunkIndex = cIdx
+                    savedState.restoredFromWatchState = true
+                    showRangeDialog = false
+                    requestFocusLater(DetailsFocusTarget.RANGE_BUTTON)
+                },
+                onDismiss = {
+                    showRangeDialog = false
+                    requestFocusLater(DetailsFocusTarget.RANGE_BUTTON)
+                },
+            )
         }
 
         if (showJumpDialog) {
@@ -732,6 +931,9 @@ fun DetailsScreen(
                 otherTitles = allOtherTitles,
                 onInputChange = { jumpInput = it },
                 onPlayEpisode = { matchedIndex ->
+                    episodes.getOrNull(matchedIndex)?.let { ep ->
+                        savedState.lastFocusedEpisodeKey = "ep_${ep.numberLabel}"
+                    }
                     showJumpDialog = false
                     onPlay(
                         PlaybackRequest(
@@ -739,21 +941,472 @@ fun DetailsScreen(
                             episodes = episodes,
                             startIndex = matchedIndex,
                             episodeGroups = groups,
-                            initialGroupIndex = selectedGroupIndex.coerceIn(
-                                0,
-                                (groups.size - 1).coerceAtLeast(0),
-                            ),
+                            initialGroupIndex = safeGroupIndex,
                             otherTitles = currentDetails.otherTitles,
                         ),
                     )
                 },
                 onShowInList = { matchedIndex ->
-                    selectedChunkIndex = matchedIndex / EPISODE_CHUNK_SIZE
-                    restoredFromWatchState = true
+                    val targetChunk = matchedIndex / EPISODE_CHUNK_SIZE
+                    val inChunkIdx = matchedIndex % EPISODE_CHUNK_SIZE
+                    val targetRow = inChunkIdx / currentEpisodeColumns.coerceAtLeast(1)
+                    savedState.selectedChunkIndex = targetChunk
+                    savedState.restoredFromWatchState = true
+                    episodes.getOrNull(matchedIndex)?.let { ep ->
+                        savedState.lastFocusedEpisodeKey = "ep_${ep.numberLabel}"
+                    }
                     showJumpDialog = false
+                    scope.launch {
+                        // Item indices: 0 = top_nav, 1 = header, 2 = episode_control_panel, 3+ = episode rows
+                        savedState.listState.scrollToItem((3 + targetRow).coerceAtLeast(2))
+                        requestFocusLater(DetailsFocusTarget.LAST_EPISODE)
+                    }
                 },
-                onDismiss = { showJumpDialog = false },
+                onDismiss = {
+                    showJumpDialog = false
+                    requestFocusLater(DetailsFocusTarget.JUMP_BUTTON)
+                },
             )
+        }
+    }
+}
+
+@Composable
+private fun DubbingPickerDialog(
+    groups: List<EpisodeGroup>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val safeSelectedIndex = selectedIndex.coerceIn(0, (groups.size - 1).coerceAtLeast(0))
+        val listState = rememberLazyListState()
+        val itemFocusRequesters = remember(groups.size) { List(groups.size) { FocusRequester() } }
+
+        LaunchedEffect(groups.size, safeSelectedIndex) {
+            if (groups.isEmpty()) return@LaunchedEffect
+            listState.scrollToItem((safeSelectedIndex - 1).coerceAtLeast(0))
+            withFrameNanos {}
+            val focused = runCatching {
+                itemFocusRequesters[safeSelectedIndex].requestFocus()
+            }.isSuccess
+            if (!focused) {
+                listState.scrollToItem(safeSelectedIndex)
+                withFrameNanos {}
+                runCatching { itemFocusRequesters[safeSelectedIndex].requestFocus() }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(640.dp)
+                    .heightIn(max = 460.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.RecordVoiceOver,
+                            contentDescription = null,
+                            tint = AniColors.AccentCoral,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = "Озвучка и плеер",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                    }
+                    Text(
+                        text = "Всего: ${groups.size}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextMuted,
+                    )
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(
+                        items = groups,
+                        key = { idx, group -> "${group.id}_$idx" },
+                    ) { idx, group ->
+                        DubbingPickerRow(
+                            group = group,
+                            isSelected = idx == safeSelectedIndex,
+                            focusRequester = itemFocusRequesters[idx],
+                            onClick = { onSelect(idx) },
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Выберите озвучку или нажмите «Назад»",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextMuted,
+                    )
+                    TvActionButton(
+                        text = "Закрыть",
+                        onClick = onDismiss,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DubbingPickerRow(
+    group: EpisodeGroup,
+    isSelected: Boolean,
+    focusRequester: FocusRequester,
+    onClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "dubRowScale")
+
+    val bg = when {
+        focused -> Color.White
+        isSelected -> AniColors.AccentCoralSoft
+        else -> AniColors.BgCard
+    }
+    val textColor = when {
+        focused -> AniColors.BgObsidian
+        else -> Color.White
+    }
+    val borderColor = when {
+        focused -> Color.White
+        isSelected -> AniColors.AccentCoral
+        else -> AniColors.BorderSubtle
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .scale(scale)
+            .focusRequester(focusRequester)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .focusable(interactionSource = interactionSource)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = group.displayLabel,
+            style = MaterialTheme.typography.titleMedium,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(12.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(
+                        if (focused) Color(0x1A090B12)
+                        else AniColors.BgObsidian.copy(alpha = 0.65f),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "${group.episodes.size} сер.",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (focused) Color(0xFF334155) else AniColors.AccentCyan,
+                    maxLines = 1,
+                )
+            }
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Выбрано",
+                    tint = if (focused) AniColors.AccentCoral else AniColors.AccentEmerald,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeRangePickerDialog(
+    chunks: List<List<EpisodeSource>>,
+    totalEpisodes: Int,
+    selectedChunkIndex: Int,
+    progressByEp: Map<String, EpisodeProgressEntity>,
+    lastWatchedEpisodeNumber: String?,
+    onSelectChunk: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val safeChunkIdx = selectedChunkIndex.coerceIn(0, (chunks.size - 1).coerceAtLeast(0))
+        val listState = rememberLazyListState()
+        val chunkFocusRequesters = remember(chunks.size) { List(chunks.size) { FocusRequester() } }
+        val chunkRows = remember(chunks) { chunks.chunked(RANGE_GRID_COLUMNS) }
+        val targetRow = safeChunkIdx / RANGE_GRID_COLUMNS
+
+        LaunchedEffect(chunks.size, safeChunkIdx) {
+            if (chunks.isEmpty()) return@LaunchedEffect
+            listState.scrollToItem((targetRow - 1).coerceAtLeast(0))
+            withFrameNanos {}
+            val focused = runCatching {
+                chunkFocusRequesters[safeChunkIdx].requestFocus()
+            }.isSuccess
+            if (!focused) {
+                listState.scrollToItem(targetRow)
+                withFrameNanos {}
+                runCatching { chunkFocusRequesters[safeChunkIdx].requestFocus() }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(720.dp)
+                    .heightIn(max = 460.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ViewModule,
+                            contentDescription = null,
+                            tint = AniColors.AccentCyan,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = "Диапазон серий",
+                            style = MaterialTheme.typography.headlineSmall,
+                        )
+                    }
+                    Text(
+                        text = "${chunks.size} групп • $totalEpisodes сер.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextMuted,
+                    )
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    itemsIndexed(
+                        items = chunkRows,
+                        key = { rIdx, _ -> "range_row_$rIdx" },
+                    ) { rowIdx, rowChunks ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            rowChunks.forEachIndexed { colIdx, chunk ->
+                                val cIdx = rowIdx * RANGE_GRID_COLUMNS + colIdx
+                                val firstNum = chunk.firstOrNull()?.numberLabel
+                                    ?: "${cIdx * EPISODE_CHUNK_SIZE + 1}"
+                                val lastNum = chunk.lastOrNull()?.numberLabel
+                                    ?: "${(cIdx + 1) * EPISODE_CHUNK_SIZE}"
+                                val watchedInChunk = remember(chunk, progressByEp) {
+                                    chunk.count { ep -> progressByEp[ep.numberLabel]?.isWatched == true }
+                                }
+                                val containsLastWatched = remember(chunk, lastWatchedEpisodeNumber) {
+                                    lastWatchedEpisodeNumber != null &&
+                                        chunk.any { it.numberLabel == lastWatchedEpisodeNumber }
+                                }
+                                EpisodeRangeTile(
+                                    label = "$firstNum–$lastNum",
+                                    watchedCount = watchedInChunk,
+                                    totalCount = chunk.size,
+                                    isSelected = cIdx == safeChunkIdx,
+                                    containsLastWatched = containsLastWatched,
+                                    focusRequester = chunkFocusRequesters[cIdx],
+                                    onClick = { onSelectChunk(cIdx) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            repeat(RANGE_GRID_COLUMNS - rowChunks.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Выберите диапазон или нажмите «Назад»",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextMuted,
+                    )
+                    TvActionButton(
+                        text = "Закрыть",
+                        onClick = onDismiss,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EpisodeRangeTile(
+    label: String,
+    watchedCount: Int,
+    totalCount: Int,
+    isSelected: Boolean,
+    containsLastWatched: Boolean,
+    focusRequester: FocusRequester,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (focused) 1.04f else 1f, tween(120), label = "rangeTileScale")
+
+    val isCompleted = totalCount > 0 && watchedCount >= totalCount
+    val fraction = if (totalCount > 0) (watchedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val bg = when {
+        focused -> Color.White
+        containsLastWatched -> AniColors.AccentCoralSoft
+        isSelected -> AniColors.AccentCyan.copy(alpha = 0.20f)
+        isCompleted -> Color(0xFF152328)
+        else -> AniColors.BgCard
+    }
+    val borderColor = when {
+        focused -> Color.White
+        containsLastWatched -> AniColors.AccentCoral
+        isSelected -> AniColors.AccentCyan
+        isCompleted -> AniColors.AccentEmerald.copy(alpha = 0.55f)
+        else -> AniColors.BorderSubtle
+    }
+    val titleColor = if (focused) AniColors.BgObsidian else Color.White
+    val statusText = when {
+        isCompleted -> "$watchedCount/$totalCount ✓"
+        containsLastWatched -> "$watchedCount/$totalCount • тек."
+        else -> "$watchedCount/$totalCount"
+    }
+    val statusColor = when {
+        focused && isCompleted -> Color(0xFF15803D)
+        focused && containsLastWatched -> Color(0xFFBE123C)
+        focused -> Color(0xFF334155)
+        isCompleted -> AniColors.AccentEmerald
+        containsLastWatched -> AniColors.AccentCoral
+        watchedCount > 0 -> AniColors.AccentCyan
+        else -> AniColors.TextSecondary
+    }
+
+    Column(
+        modifier = modifier
+            .scale(scale)
+            .focusRequester(focusRequester)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(14.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .focusable(interactionSource = interactionSource)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = titleColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = statusText,
+            fontSize = 12.sp,
+            fontWeight = if (isCompleted || containsLastWatched) FontWeight.Bold else FontWeight.Medium,
+            color = statusColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(if (focused) Color(0x26090B12) else Color(0x26FFFFFF)),
+        ) {
+            if (fraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .height(3.dp)
+                        .background(
+                            when {
+                                isCompleted -> AniColors.AccentEmerald
+                                containsLastWatched -> AniColors.AccentCoral
+                                else -> AniColors.AccentCyan
+                            },
+                        ),
+                )
+            }
         }
     }
 }
@@ -775,6 +1428,7 @@ private fun QuickJumpEpisodeOverlay(
     ) {
         val firstKeyFocusRequester = remember { FocusRequester() }
         LaunchedEffect(Unit) {
+            withFrameNanos {}
             runCatching { firstKeyFocusRequester.requestFocus() }
         }
 
@@ -984,9 +1638,17 @@ private fun EpisodeGridCard(
     isFiller: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null,
+    onFocused: (() -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+
+    LaunchedEffect(focused) {
+        if (focused) {
+            onFocused?.invoke()
+        }
+    }
 
     val isWatched = progress?.isWatched == true
     val bg = when {
@@ -1003,9 +1665,15 @@ private fun EpisodeGridCard(
         isFiller -> AniColors.AccentGold.copy(alpha = 0.5f)
         else -> AniColors.BorderSubtle
     }
+    val focusModifier = if (focusRequester != null) {
+        Modifier.focusRequester(focusRequester)
+    } else {
+        Modifier
+    }
 
     Column(
         modifier = modifier
+            .then(focusModifier)
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
@@ -1133,9 +1801,10 @@ private fun RelatedAnimeCard(
                     shape = RoundedCornerShape(14.dp),
                 ),
         ) {
-            AsyncImage(
-                model = item.posterUrl,
-                contentDescription = item.title,
+            AnimeCoverImage(
+                url = item.posterUrl,
+                title = item.title,
+                providerId = item.providerId,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
