@@ -2,6 +2,7 @@ package com.anistation.tv.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,10 +38,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.anistation.tv.data.AnimeRepository
@@ -57,6 +63,7 @@ import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.components.calculateGridColumns
 import com.anistation.tv.ui.navigation.CatalogTabState
+import com.anistation.tv.ui.navigation.LibrarySort
 import com.anistation.tv.ui.navigation.LibraryTabSelection
 import com.anistation.tv.ui.navigation.LibraryTabState
 import com.anistation.tv.ui.navigation.YearFilterPreset
@@ -65,6 +72,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun LibraryScreen(
     repository: AnimeRepository,
@@ -75,6 +83,7 @@ fun LibraryScreen(
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val history by repository.watchHistoryFlow.collectAsState(initial = emptyList())
+    val allWatchStates by repository.allWatchStatesFlow.collectAsState(initial = emptyList())
     val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
 
     var syncStatus by remember { mutableStateOf<String?>(null) }
@@ -82,16 +91,38 @@ fun LibraryScreen(
 
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
+    val tabRequesters = remember {
+        LibraryTabSelection.entries.associateWith { FocusRequester() }
+    }
 
-    val filteredLibrary = remember(state.selectedTab, allLibrary) {
-        when (state.selectedTab) {
-            LibraryTabSelection.HISTORY -> emptyList()
-            LibraryTabSelection.WATCHING -> allLibrary.filter { it.listType == WatchListType.WATCHING.name }
-            LibraryTabSelection.PLANNED -> allLibrary.filter { it.listType == WatchListType.PLANNED.name }
-            LibraryTabSelection.COMPLETED -> allLibrary.filter { it.listType == WatchListType.COMPLETED.name }
-            LibraryTabSelection.DROPPED -> allLibrary.filter { it.listType == WatchListType.DROPPED.name }
-            LibraryTabSelection.FAVORITE -> allLibrary.filter { it.isFavorite || it.listType == WatchListType.FAVORITE.name }
-        }
+    val watchStateByKey = remember(allWatchStates) {
+        allWatchStates.associateBy { it.compositeKey }
+    }
+    val libraryByKey = remember(allLibrary) {
+        allLibrary.associateBy { it.compositeKey }
+    }
+    val tabCounts = remember(history, allLibrary) {
+        LibraryLogic.computeTabCounts(history, allLibrary)
+    }
+    val newEpisodesCountInTab = remember(state.selectedTab, history, allLibrary, watchStateByKey) {
+        LibraryLogic.countWithNewEpisodes(state.selectedTab, history, allLibrary, watchStateByKey)
+    }
+    val filteredHistory = remember(history, libraryByKey, state.sort, state.onlyWithNewEpisodes) {
+        LibraryLogic.filterAndSortHistory(
+            history = history,
+            libraryByKey = libraryByKey,
+            sort = state.sort,
+            onlyWithNewEpisodes = state.onlyWithNewEpisodes,
+        )
+    }
+    val filteredLibrary = remember(state.selectedTab, allLibrary, watchStateByKey, state.sort, state.onlyWithNewEpisodes) {
+        LibraryLogic.filterAndSortLibrary(
+            tab = state.selectedTab,
+            allLibrary = allLibrary,
+            watchStateByKey = watchStateByKey,
+            sort = state.sort,
+            onlyWithNewEpisodes = state.onlyWithNewEpisodes,
+        )
     }
 
     LaunchedEffect(isTopLayer) {
@@ -108,7 +139,24 @@ fun LibraryScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(AniColors.BgObsidian),
+            .background(AniColors.BgObsidian)
+            .focusProperties {
+                enter = { direction ->
+                    if (direction == FocusDirection.Right || direction == FocusDirection.Enter) {
+                        tabRequesters[state.selectedTab] ?: FocusRequester.Default
+                    } else {
+                        FocusRequester.Default
+                    }
+                }
+                exit = { direction ->
+                    if (direction == FocusDirection.Down) {
+                        FocusRequester.Cancel
+                    } else {
+                        FocusRequester.Default
+                    }
+                }
+            }
+            .focusGroup(),
     ) {
         val availableWidth = (maxWidth - 64.dp).coerceAtLeast(240.dp)
         val historyCols = calculateGridColumns(availableWidth, minCardWidth = 240.dp, spacing = 16.dp)
@@ -118,7 +166,7 @@ fun LibraryScreen(
             state = state.listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item(key = "lib_header") {
                 Row(
@@ -156,29 +204,92 @@ fun LibraryScreen(
             }
 
             item(key = "lib_tabs") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusProperties {
+                            enter = { direction ->
+                                if (direction == FocusDirection.Up || direction == FocusDirection.Down) {
+                                    tabRequesters[state.selectedTab] ?: FocusRequester.Default
+                                } else {
+                                    FocusRequester.Default
+                                }
+                            }
+                        }
+                        .focusGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     items(LibraryTabSelection.entries, key = { it.name }) { tab ->
+                        val count = tabCounts[tab] ?: 0
                         TvChip(
-                            text = tab.label,
+                            text = "${tab.label} ($count)",
                             selected = tab == state.selectedTab,
+                            modifier = Modifier
+                                .testTag("lib_tab_${tab.name.lowercase()}")
+                                .focusRequester(tabRequesters.getValue(tab)),
                             onClick = { state.selectedTab = tab },
                         )
                     }
                 }
             }
 
-            if (state.selectedTab == LibraryTabSelection.HISTORY) {
-                if (history.isEmpty()) {
-                    item(key = "empty_history") {
-                        Text(
-                            text = "История просмотров пока пуста. Включите любую серию — AniStation автоматически запомнит точное время остановки.",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = AniColors.TextSecondary,
+            item(key = "lib_controls") {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(LibrarySort.entries, key = { "lib_sort_${it.name}" }) { sortOption ->
+                        TvChip(
+                            text = sortOption.labelRu,
+                            selected = state.sort == sortOption,
+                            accentColor = AniColors.AccentCyan,
+                            modifier = Modifier.testTag("lib_sort_${sortOption.name.lowercase()}"),
+                            onClick = { state.sort = sortOption },
                         )
                     }
+                    item(key = "lib_controls_gap") {
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    item(key = "lib_filter_new_episodes") {
+                        val chipText = if (newEpisodesCountInTab > 0) {
+                            "Есть новые серии ($newEpisodesCountInTab)"
+                        } else {
+                            "Есть новые серии"
+                        }
+                        TvChip(
+                            text = chipText,
+                            selected = state.onlyWithNewEpisodes,
+                            accentColor = AniColors.AccentEmerald,
+                            modifier = Modifier.testTag("lib_filter_new_episodes"),
+                            onClick = { state.onlyWithNewEpisodes = !state.onlyWithNewEpisodes },
+                        )
+                    }
+                }
+            }
+
+            if (state.selectedTab == LibraryTabSelection.HISTORY) {
+                if (filteredHistory.isEmpty()) {
+                    item(key = "empty_history") {
+                        if (state.onlyWithNewEpisodes && history.isNotEmpty()) {
+                            LibraryEmptyFilteredState(
+                                tabLabel = state.selectedTab.label,
+                                onResetFilter = { state.onlyWithNewEpisodes = false },
+                            )
+                        } else {
+                            Text(
+                                text = "История просмотров пока пуста. Включите любую серию — AniStation автоматически запомнит точное время остановки.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = AniColors.TextSecondary,
+                            )
+                        }
+                    }
                 } else {
-                    val rows = history.chunked(historyCols)
-                    itemsIndexed(rows, key = { idx, _ -> "hist_row_${historyCols}_$idx" }) { _, rowItems ->
+                    val rows = filteredHistory.chunked(historyCols)
+                    itemsIndexed(
+                        rows,
+                        key = { idx, _ -> "hist_row_${state.sort.name}_${state.onlyWithNewEpisodes}_${historyCols}_$idx" },
+                    ) { _, rowItems ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -188,7 +299,9 @@ fun LibraryScreen(
                                 ContinueWatchingCard(
                                     entry = entry,
                                     cardWidth = null,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("lib_card_${entry.compositeKey}"),
                                     focusRequester = requesterFor(cardKey),
                                     onClick = {
                                         state.lastFocusedKey = cardKey
@@ -203,19 +316,29 @@ fun LibraryScreen(
                     }
                 }
             } else {
+                val totalInTab = tabCounts[state.selectedTab] ?: 0
                 if (filteredLibrary.isEmpty()) {
                     item(key = "empty_list") {
-                        Text(
-                            text = "В списке «${state.selectedTab.label}» пока нет аниме. Добавьте тайтл со страницы аниме или синхронизируйте аккаунт YummyAnime.",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = AniColors.TextSecondary,
-                        )
+                        if (state.onlyWithNewEpisodes && totalInTab > 0) {
+                            LibraryEmptyFilteredState(
+                                tabLabel = state.selectedTab.label,
+                                onResetFilter = { state.onlyWithNewEpisodes = false },
+                            )
+                        } else {
+                            Text(
+                                text = "В списке «${state.selectedTab.label}» пока нет аниме. Добавьте тайтл со страницы аниме или синхронизируйте аккаунт YummyAnime.",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = AniColors.TextSecondary,
+                            )
+                        }
                     }
                 } else {
                     val rows = filteredLibrary.chunked(posterCols)
                     itemsIndexed(
                         rows,
-                        key = { idx, _ -> "lib_row_${state.selectedTab.name}_${posterCols}_$idx" },
+                        key = { idx, _ ->
+                            "lib_row_${state.selectedTab.name}_${state.sort.name}_${state.onlyWithNewEpisodes}_${posterCols}_$idx"
+                        },
                     ) { _, rowItems ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -223,6 +346,7 @@ fun LibraryScreen(
                         ) {
                             rowItems.forEach { entry ->
                                 val cardKey = "lib:${state.selectedTab.name}:${entry.compositeKey}"
+                                val newEps = watchStateByKey[entry.compositeKey]?.newEpisodesCount ?: 0
                                 AnimePosterCard(
                                     item = AnimeItem(
                                         providerId = entry.providerId,
@@ -233,7 +357,10 @@ fun LibraryScreen(
                                         rating = entry.rating,
                                     ),
                                     cardWidth = null,
-                                    modifier = Modifier.weight(1f),
+                                    newEpisodesCount = newEps,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("lib_card_${entry.compositeKey}"),
                                     focusRequester = requesterFor(cardKey),
                                     onClick = {
                                         state.lastFocusedKey = cardKey
@@ -249,6 +376,26 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LibraryEmptyFilteredState(
+    tabLabel: String,
+    onResetFilter: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            text = "В списке «$tabLabel» нет тайтлов с новыми сериями.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = AniColors.TextSecondary,
+        )
+        TvActionButton(
+            text = "Показать все",
+            primary = true,
+            modifier = Modifier.testTag("lib_reset_new_episodes_filter"),
+            onClick = onResetFilter,
+        )
     }
 }
 

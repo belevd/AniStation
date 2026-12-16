@@ -3,9 +3,14 @@ package com.anistation.tv.player
 import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.FillerGuide
+import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.TimelinePreviewTiles
+import com.anistation.tv.domain.model.VideoStream
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -709,6 +714,242 @@ class PlayerLogicTest {
         assertTrue(PlayerLogic.shouldOpenControlsOnHiddenVerticalDpad(repeatCount = 0))
         assertFalse(PlayerLogic.shouldOpenControlsOnHiddenVerticalDpad(repeatCount = 1))
         assertFalse(PlayerLogic.shouldOpenControlsOnHiddenVerticalDpad(repeatCount = 4))
+    }
+
+    // endregion
+
+    // region Next-episode stream prefetch (#40)
+
+    @Test
+    fun shouldPrefetchNextEpisode_triggersBeforeEndingAndEndWindowOnlyWhenReady() {
+        // Too early in 24-minute episode (ending at 1320s -> prefetch at >= 1290s)
+        assertFalse(
+            PlayerLogic.shouldPrefetchNextEpisode(
+                positionSec = 1200,
+                durationSec = 1440,
+                endingStartSec = 1320,
+                hasNextEpisode = true,
+                isPlaybackReady = true,
+                isWebViewMode = false,
+            ),
+        )
+        // 30s before endingStartSec triggers prefetch
+        assertTrue(
+            PlayerLogic.shouldPrefetchNextEpisode(
+                positionSec = 1290,
+                durationSec = 1440,
+                endingStartSec = 1320,
+                hasNextEpisode = true,
+                isPlaybackReady = true,
+                isWebViewMode = false,
+            ),
+        )
+        // Without endingStartSec, triggers within 90s of duration end
+        assertFalse(
+            PlayerLogic.shouldPrefetchNextEpisode(
+                positionSec = 1349,
+                durationSec = 1440,
+                endingStartSec = null,
+                hasNextEpisode = true,
+                isPlaybackReady = true,
+                isWebViewMode = false,
+            ),
+        )
+        assertTrue(
+            PlayerLogic.shouldPrefetchNextEpisode(
+                positionSec = 1350,
+                durationSec = 1440,
+                endingStartSec = null,
+                hasNextEpisode = true,
+                isPlaybackReady = true,
+                isWebViewMode = false,
+            ),
+        )
+        // Guarded when no next episode, still resolving, or in WebView mode
+        assertFalse(PlayerLogic.shouldPrefetchNextEpisode(1380, 1440, 1320, hasNextEpisode = false, isPlaybackReady = true, isWebViewMode = false))
+        assertFalse(PlayerLogic.shouldPrefetchNextEpisode(1380, 1440, 1320, hasNextEpisode = true, isPlaybackReady = false, isWebViewMode = false))
+        assertFalse(PlayerLogic.shouldPrefetchNextEpisode(1380, 1440, 1320, hasNextEpisode = true, isPlaybackReady = true, isWebViewMode = true))
+    }
+
+    @Test
+    fun episodeStreamPrefetcher_cachesOnceAwaitsInFlightHonorsTtlAndInvalidatesOnGroupChange() = runTest {
+        var now = 1_000_000L
+        var calls = 0
+        val ep2 = episode(2.0, "2")
+        val ep3 = episode(3.0, "3")
+        val directStream = StreamResolution.Direct(
+            streams = listOf(VideoStream("1080p", 1080, "https://cdn.example/ep2.m3u8")),
+        )
+
+        val prefetcher = EpisodeStreamPrefetcher(
+            resolveStream = { _, _ ->
+                calls++
+                directStream
+            },
+            ttlMs = 60_000L,
+            nowMs = { now },
+        )
+
+        // Trigger twice -> executes resolveStream only once
+        prefetcher.triggerIfNeeded("yummy", groupIndex = 0, episode = ep2, scope = this)
+        testScheduler.advanceUntilIdle()
+        prefetcher.triggerIfNeeded("yummy", groupIndex = 0, episode = ep2, scope = this)
+        testScheduler.advanceUntilIdle()
+        assertEquals(1, calls)
+        assertTrue(prefetcher.hasActiveOrCachedFor(0, ep2.id))
+
+        // Consuming returns cached resolution and removes it (single-use)
+        val consumed = prefetcher.consumeOrAwait(0, ep2.id)
+        assertEquals(directStream, consumed)
+        assertNull(prefetcher.consumeOrAwait(0, ep2.id))
+
+        // Expired cache misses cleanly
+        prefetcher.triggerIfNeeded("yummy", groupIndex = 0, episode = ep2, scope = this)
+        testScheduler.advanceUntilIdle()
+        now += 61_000L
+        assertNull(prefetcher.consumeOrAwait(0, ep2.id))
+
+        // Changing dubbing group invalidates cached/in-flight prefetch
+        prefetcher.triggerIfNeeded("yummy", groupIndex = 0, episode = ep3, scope = this)
+        testScheduler.advanceUntilIdle()
+        prefetcher.invalidateIfGroupChanged(activeGroupIndex = 1)
+        assertFalse(prefetcher.hasActiveOrCachedFor(0, ep3.id))
+        assertNull(prefetcher.consumeOrAwait(0, ep3.id))
+
+        // In-flight prefetch is awaited without launching duplicate calls
+        val gate = CompletableDeferred<StreamResolution>()
+        var inFlightCalls = 0
+        val inFlightPrefetcher = EpisodeStreamPrefetcher(
+            resolveStream = { _, _ ->
+                inFlightCalls++
+                gate.await()
+            },
+        )
+        inFlightPrefetcher.triggerIfNeeded("yummy", groupIndex = 0, episode = ep2, scope = this)
+        testScheduler.runCurrent()
+        assertTrue(inFlightPrefetcher.hasActiveOrCachedFor(0, ep2.id))
+        gate.complete(directStream)
+        assertEquals(directStream, inFlightPrefetcher.consumeOrAwait(0, ep2.id))
+        assertEquals(1, inFlightCalls)
+
+        // Error resolutions are never cached
+        val errorPrefetcher = EpisodeStreamPrefetcher(
+            resolveStream = { _, _ -> StreamResolution.Error("500") },
+        )
+        errorPrefetcher.triggerIfNeeded("yummy", groupIndex = 0, episode = ep2, scope = this)
+        testScheduler.advanceUntilIdle()
+        assertNull(errorPrefetcher.consumeOrAwait(0, ep2.id))
+    }
+
+    // endregion
+
+    // region Audio Boost (#42)
+
+    @Test
+    fun audioBoostPreset_andControllerManageLifecycleAndUnsupportedDevicesSafely() {
+        assertEquals(AudioBoostPreset.OFF, AudioBoostPreset.fromGainDb(0))
+        assertEquals(AudioBoostPreset.DB_3, AudioBoostPreset.fromGainDb(3))
+        assertEquals(AudioBoostPreset.DB_6, AudioBoostPreset.fromGainDb(6))
+        assertEquals(AudioBoostPreset.DB_9, AudioBoostPreset.fromGainDb(9))
+        assertEquals(AudioBoostPreset.OFF, AudioBoostPreset.fromGainDb(42))
+        assertEquals(600, AudioBoostPreset.DB_6.targetGainMillibels)
+        assertEquals(AudioBoostPreset.DB_3, AudioBoostPreset.OFF.next())
+        assertEquals(AudioBoostPreset.OFF, AudioBoostPreset.DB_9.next())
+
+        data class FakeHandle(
+            val sessionId: Int,
+            var gainMb: Int = 0,
+            var isBoostEnabled: Boolean = false,
+            var released: Boolean = false,
+        ) : AudioEnhancerHandle {
+            override fun setTargetGain(gainMillibels: Int) {
+                gainMb = gainMillibels
+            }
+
+            override fun setEnabled(enabled: Boolean) {
+                this.isBoostEnabled = enabled
+            }
+
+            override fun release() {
+                released = true
+            }
+        }
+
+        val created = mutableListOf<FakeHandle>()
+        val controller = AudioBoostController { sid ->
+            FakeHandle(sid).also { created.add(it) }
+        }
+
+        // Unset session 0 -> no-op, returns true
+        assertTrue(controller.apply(audioSessionId = 0, preset = AudioBoostPreset.DB_6))
+        assertTrue(created.isEmpty())
+
+        // Valid session applies gain in millibels
+        assertTrue(controller.apply(audioSessionId = 10, preset = AudioBoostPreset.DB_6))
+        assertEquals(1, created.size)
+        assertEquals(600, created[0].gainMb)
+        assertTrue(created[0].isBoostEnabled)
+        assertTrue(controller.isEffectActive)
+
+        // Updating preset on same session reuses handle without recreating
+        assertTrue(controller.apply(audioSessionId = 10, preset = AudioBoostPreset.DB_9))
+        assertEquals(1, created.size)
+        assertEquals(900, created[0].gainMb)
+
+        // Changing audioSessionId releases old handle and creates new one
+        assertTrue(controller.apply(audioSessionId = 25, preset = AudioBoostPreset.DB_3))
+        assertTrue(created[0].released)
+        assertEquals(2, created.size)
+        assertEquals(25, created[1].sessionId)
+        assertEquals(300, created[1].gainMb)
+
+        // Turning OFF disables and releases cleanly
+        assertTrue(controller.apply(audioSessionId = 25, preset = AudioBoostPreset.OFF))
+        assertFalse(created[1].isBoostEnabled)
+        assertTrue(created[1].released)
+        assertFalse(controller.isEffectActive)
+
+        // Unsupported device throwing exception never crashes
+        val failingController = AudioBoostController {
+            throw UnsupportedOperationException("No LoudnessEnhancer HAL")
+        }
+        assertFalse(failingController.apply(audioSessionId = 10, preset = AudioBoostPreset.DB_6))
+        assertFalse(failingController.isEffectActive)
+        failingController.release()
+    }
+
+    // endregion
+
+    // region Debug HUD formatters (#44)
+
+    @Test
+    fun debugHudFormatters_normalizeCodecsBitrateFpsBufferPlayerAndCdnHost() {
+        assertEquals("1920×1080 (1080p)", PlayerLogic.formatResolutionWithDimensions(1920, 1080))
+        assertEquals("3840×2160 (2160p (4K))", PlayerLogic.formatResolutionWithDimensions(3840, 2160))
+        assertEquals("—", PlayerLogic.formatResolutionWithDimensions(0, 0))
+
+        assertEquals("H.264", PlayerLogic.formatVideoCodecLabel("video/avc", "avc1.640028"))
+        assertEquals("H.265", PlayerLogic.formatVideoCodecLabel("video/hevc", null))
+        assertEquals("AV1", PlayerLogic.formatVideoCodecLabel("video/av01", null))
+        assertEquals("VP9", PlayerLogic.formatVideoCodecLabel("video/x-vnd.on2.vp9", null))
+        assertEquals("AAC", PlayerLogic.formatAudioCodecLabel("audio/mp4a-latm", "mp4a.40.2"))
+        assertEquals("Opus", PlayerLogic.formatAudioCodecLabel("audio/opus", null))
+
+        assertEquals("4.5 Мбит/с", PlayerLogic.formatBitrate(4_500_000L))
+        assertEquals("320 Кбит/с", PlayerLogic.formatBitrate(320_000L))
+        assertEquals("—", PlayerLogic.formatBitrate(0L))
+
+        assertEquals("23.98 fps • drop: 0", PlayerLogic.formatFpsAndDrops(23.976f, 0))
+        assertEquals("60 fps • drop: 3", PlayerLogic.formatFpsAndDrops(60.0f, 3))
+        assertEquals("— fps • drop: 0", PlayerLogic.formatFpsAndDrops(-1f, 0))
+
+        assertEquals("14.5 с (62%)", PlayerLogic.formatBufferInfo(14_500L, 62))
+        assertEquals("cloud.kodik-storage.com", PlayerLogic.extractCdnDomain("https://cloud.kodik-storage.com/hls/master.m3u8?token=abc"))
+        assertEquals("—", PlayerLogic.extractCdnDomain(null))
+
+        assertEquals("CVH • HLS", PlayerLogic.formatPlayerExtractor("CVH", isWebViewFallback = false, isDash = false, isHls = true))
+        assertEquals("Aksor • DASH", PlayerLogic.formatPlayerExtractor("Aksor", isWebViewFallback = false, isDash = true, isHls = false))
+        assertEquals("WebView (iframe)", PlayerLogic.formatPlayerExtractor("Kodik", isWebViewFallback = true, isDash = false, isHls = true))
     }
 
     // endregion

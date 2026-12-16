@@ -2,6 +2,7 @@ package com.anistation.tv.ui
 
 import android.app.Application
 import android.view.KeyEvent as AndroidKeyEvent
+import android.view.ViewConfiguration
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
@@ -43,29 +44,43 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import com.anistation.tv.AniStationRoot
 import com.anistation.tv.AnimeRoute
+import com.anistation.tv.data.local.AnimeWatchStateEntity
+import com.anistation.tv.data.local.LibraryAnimeEntity
+import com.anistation.tv.data.remote.ReleaseUpdateInfo
 import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.WatchListType
+import com.anistation.tv.player.AnimePlayerScreen
 import com.anistation.tv.player.DubbingFilterState
 import com.anistation.tv.player.DubbingPickerLogic
 import com.anistation.tv.player.DubbingQualityFilter
 import com.anistation.tv.player.DubbingType
 import com.anistation.tv.player.InPlayerDubbingDrawer
+import com.anistation.tv.player.PlaybackRequest
+import com.anistation.tv.player.PlayerDebugHudOverlay
+import com.anistation.tv.player.PlayerDebugStats
 import com.anistation.tv.player.PlayerLogic
 import com.anistation.tv.player.PlayerTimelineScrubBar
 import com.anistation.tv.testing.TestTvHarness
 import com.anistation.tv.ui.components.TvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.components.calculateGridColumns
 import com.anistation.tv.ui.components.formatTimeMs
+import com.anistation.tv.ui.components.tvLongClickable
 import com.anistation.tv.ui.navigation.DetailsScreenState
 import com.anistation.tv.ui.navigation.HomeTabState
+import com.anistation.tv.ui.navigation.LibrarySort
 import com.anistation.tv.ui.navigation.LibraryTabSelection
 import com.anistation.tv.ui.navigation.LibraryTabState
 import com.anistation.tv.ui.navigation.NavigationStateStore
 import com.anistation.tv.ui.navigation.SearchTabState
+import com.anistation.tv.ui.navigation.SettingsTabSelection
+import com.anistation.tv.ui.navigation.SettingsTabState
+import com.anistation.tv.ui.screens.AccountSettingsScreen
 import com.anistation.tv.ui.screens.DetailsScreen
 import com.anistation.tv.ui.screens.HomeScreen
 import com.anistation.tv.ui.screens.LibraryScreen
@@ -140,7 +155,7 @@ class TvNavigationAndScreensTest {
 
         composeRule.onNodeWithText("Моё").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
-            composeRule.onAllNodesWithText("История").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("История (", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
 
         composeRule.onNodeWithText("Каталог").performClick()
@@ -828,5 +843,522 @@ class TvNavigationAndScreensTest {
         assertTrue(composeRule.onAllNodesWithTag("dub_picker_row_0").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithTag("dub_picker_row_7").performClick()
         assertEquals(7, playerPickedGroup)
+    }
+
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    @Test
+    fun startupSilentUpdateCheckShowsBadgesRoutesToDownloadAndAllowsDisabling() {
+        InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+        harness.latestReleaseResult = Result.success(
+            ReleaseUpdateInfo(
+                latestTag = "v9.9.0",
+                latestVersion = "9.9.0",
+                hasUpdate = true,
+                releaseUrl = "https://github.com/belevd/AniStation/releases/tag/v9.9.0",
+                notes = "Quick wins release",
+                apkDownloadUrl = "https://github.com/belevd/AniStation/releases/download/v9.9.0/AniStation-v9.9.0.apk",
+                apkFileName = "AniStation-v9.9.0.apk",
+                apkSizeBytes = 15_728_640L,
+            ),
+        )
+        val deepLinkFlow = MutableStateFlow<AnimeRoute?>(null)
+
+        var inputModeRef: androidx.compose.ui.input.InputModeManager? = null
+        composeRule.setContent {
+            inputModeRef = androidx.compose.ui.platform.LocalInputModeManager.current
+            AniStationTheme {
+                AniStationRoot(
+                    repository = harness.repository,
+                    deepLinkFlow = deepLinkFlow,
+                    onConsumeDeepLink = { deepLinkFlow.value = null },
+                )
+            }
+        }
+
+        // #38: Home loads without modal dialogs, while silent startup check shows badge on Settings rail item
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Популярное сейчас").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("nav_settings_update_badge", useUnmergedTree = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("nav_settings_update_badge", useUnmergedTree = true).assertIsDisplayed()
+
+        // Clicking Settings with TV D-pad (non-touch mode) jumps straight to Updates tab & focuses Download button
+        composeRule.runOnIdle {
+            inputModeRef?.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard)
+        }
+        composeRule.onNodeWithText("Настройки").requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Настройки").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.onNodeWithText("Настройки").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("updates_download_install_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runCatching {
+                composeRule.onNodeWithTag("updates_download_install_button").assertIsFocused()
+                true
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("settings_updates_tab_badge", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("updates_download_install_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("updates_download_install_button").assertIsFocused()
+
+        // User can toggle off automatic update checks in Settings -> Updates
+        val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+        composeRule.onNode(verticalList).performScrollToKey("updates_auto_check")
+        composeRule.onNodeWithTag("settings_auto_check_updates_toggle").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { !harness.settingsStore.current().autoCheckUpdates }
+        }
+    }
+
+    @Test
+    fun startupSilentUpdateCheckIgnoresNetworkErrorsQuietly() {
+        harness.latestReleaseResult = Result.failure(IOException("Simulated GitHub offline"))
+        val deepLinkFlow = MutableStateFlow<AnimeRoute?>(null)
+
+        composeRule.setContent {
+            AniStationTheme {
+                AniStationRoot(
+                    repository = harness.repository,
+                    deepLinkFlow = deepLinkFlow,
+                    onConsumeDeepLink = { deepLinkFlow.value = null },
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Популярное сейчас").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        assertTrue(composeRule.onAllNodesWithTag("nav_settings_update_badge").fetchSemanticsNodes().isEmpty())
+        runBlocking {
+            assertEquals(0L, harness.settingsStore.current().lastUpdateCheckAtMs)
+        }
+    }
+
+    @Test
+    fun libraryScreenDisplaysTabCountersSortsFiltersNewEpisodesAndPersistsState() {
+        runBlocking {
+            harness.database.watchHistoryDao().upsertAnimeWatchState(
+                AnimeWatchStateEntity(
+                    compositeKey = "yummy:jjk",
+                    providerId = "yummy",
+                    animeId = "jjk",
+                    title = "Магическая битва",
+                    posterUrl = "",
+                    lastEpisodeId = "jjk_5",
+                    lastEpisodeNumber = "5",
+                    lastEpisodeSort = 5.0,
+                    lastTranslationName = "AniLibria",
+                    lastPlayerName = "Kodik",
+                    lastRemoteVideoId = null,
+                    positionMs = 120_000L,
+                    durationMs = 1_440_000L,
+                    isCompleted = false,
+                    updatedAtMs = 100L,
+                    knownEpisodesCount = 22,
+                    newEpisodesCount = 2,
+                ),
+            )
+            harness.database.watchHistoryDao().upsertAnimeWatchState(
+                AnimeWatchStateEntity(
+                    compositeKey = "yummy:frieren",
+                    providerId = "yummy",
+                    animeId = "frieren",
+                    title = "Провожающая в последний путь Фрирен",
+                    posterUrl = "",
+                    lastEpisodeId = "frieren_12",
+                    lastEpisodeNumber = "12",
+                    lastEpisodeSort = 12.0,
+                    lastTranslationName = "AniLibria",
+                    lastPlayerName = "Kodik",
+                    lastRemoteVideoId = null,
+                    positionMs = 120_000L,
+                    durationMs = 1_440_000L,
+                    isCompleted = false,
+                    updatedAtMs = 200L,
+                    knownEpisodesCount = 28,
+                    newEpisodesCount = 0,
+                ),
+            )
+            harness.database.libraryDao().upsertAll(
+                listOf(
+                    LibraryAnimeEntity(
+                        compositeKey = "yummy:jjk",
+                        providerId = "yummy",
+                        animeId = "jjk",
+                        title = "Магическая битва",
+                        posterUrl = "",
+                        year = 2020,
+                        rating = 8.7,
+                        listType = WatchListType.WATCHING.name,
+                        isFavorite = true,
+                        updatedAtMs = 100L,
+                    ),
+                    LibraryAnimeEntity(
+                        compositeKey = "yummy:frieren",
+                        providerId = "yummy",
+                        animeId = "frieren",
+                        title = "Провожающая в последний путь Фрирен",
+                        posterUrl = "",
+                        year = 2023,
+                        rating = 9.3,
+                        listType = WatchListType.WATCHING.name,
+                        isFavorite = false,
+                        updatedAtMs = 200L,
+                    ),
+                    LibraryAnimeEntity(
+                        compositeKey = "yummy:bleach",
+                        providerId = "yummy",
+                        animeId = "bleach",
+                        title = "Блич",
+                        posterUrl = "",
+                        year = 2004,
+                        rating = 8.1,
+                        listType = WatchListType.WATCHING.name,
+                        isFavorite = false,
+                        updatedAtMs = 300L,
+                    ),
+                    LibraryAnimeEntity(
+                        compositeKey = "yummy:one-piece",
+                        providerId = "yummy",
+                        animeId = "one-piece",
+                        title = "Ван-Пис",
+                        posterUrl = "",
+                        year = 1999,
+                        rating = 8.9,
+                        listType = WatchListType.PLANNED.name,
+                        isFavorite = false,
+                        updatedAtMs = 50L,
+                    ),
+                ),
+            )
+        }
+
+        val libraryState = LibraryTabState()
+        composeRule.setContent {
+            AniStationTheme {
+                LibraryScreen(
+                    repository = harness.repository,
+                    state = libraryState,
+                    onOpenAnime = { _, _ -> },
+                )
+            }
+        }
+
+        // Verify counters on every tab (#39)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("История (2)").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("История (2)").assertIsDisplayed()
+        composeRule.onNodeWithText("Смотрю (3)").assertIsDisplayed()
+        composeRule.onNodeWithText("В планах (1)").assertIsDisplayed()
+        composeRule.onNodeWithText("Просмотрено (0)").assertIsDisplayed()
+
+        // Switch to "Смотрю" and verify default RECENT order: bleach (300), frieren (200), jjk (100)
+        composeRule.onNodeWithTag("lib_tab_watching").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("lib_card_yummy:bleach").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("lib_card_yummy:frieren").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("lib_card_yummy:jjk").fetchSemanticsNodes().isNotEmpty()
+        }
+        val recentBleach = composeRule.onNodeWithTag("lib_card_yummy:bleach").getUnclippedBoundsInRoot()
+        val recentFrieren = composeRule.onNodeWithTag("lib_card_yummy:frieren").getUnclippedBoundsInRoot()
+        val recentJjk = composeRule.onNodeWithTag("lib_card_yummy:jjk").getUnclippedBoundsInRoot()
+        assertTrue(recentBleach.left < recentFrieren.left)
+        assertTrue(recentFrieren.left < recentJjk.left)
+
+        // Sort by RATING: frieren (9.3) -> jjk (8.7) -> bleach (8.1)
+        composeRule.onNodeWithTag("lib_sort_rating").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            libraryState.sort == LibrarySort.RATING &&
+                composeRule.onNodeWithTag("lib_card_yummy:frieren").getUnclippedBoundsInRoot().left <
+                composeRule.onNodeWithTag("lib_card_yummy:jjk").getUnclippedBoundsInRoot().left
+        }
+        assertTrue(
+            composeRule.onNodeWithTag("lib_card_yummy:jjk").getUnclippedBoundsInRoot().left <
+                composeRule.onNodeWithTag("lib_card_yummy:bleach").getUnclippedBoundsInRoot().left,
+        )
+
+        // Sort by TITLE: Блич -> Магическая битва -> Провожающая...
+        composeRule.onNodeWithTag("lib_sort_title").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            libraryState.sort == LibrarySort.TITLE &&
+                composeRule.onNodeWithTag("lib_card_yummy:bleach").getUnclippedBoundsInRoot().left <
+                composeRule.onNodeWithTag("lib_card_yummy:jjk").getUnclippedBoundsInRoot().left
+        }
+
+        // Toggle "Есть новые серии" chip -> only jjk remains visible
+        composeRule.onNodeWithTag("lib_filter_new_episodes").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            libraryState.onlyWithNewEpisodes &&
+                composeRule.onAllNodesWithTag("lib_card_yummy:frieren").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithTag("lib_card_yummy:jjk").assertIsDisplayed()
+
+        // Switch to "В планах" while filter active -> shows empty filtered state with reset button
+        composeRule.onNodeWithTag("lib_tab_planned").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("lib_reset_new_episodes_filter").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("lib_reset_new_episodes_filter").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            !libraryState.onlyWithNewEpisodes &&
+                composeRule.onAllNodesWithTag("lib_card_yummy:one-piece").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("lib_card_yummy:one-piece").assertIsDisplayed()
+    }
+
+    @Test
+    fun playerSettingsPersistsAudioBoostAndDebugHudToggleAndGatingWorksInPlayer() {
+        val settingsState = SettingsTabState().apply {
+            selectedTab = SettingsTabSelection.PLAYER
+        }
+        var showPlayer by mutableStateOf(false)
+
+        val request = PlaybackRequest(
+            anime = AnimeItem(providerId = "yummy", id = "frieren", title = "Фрирен"),
+            episodes = listOf(
+                EpisodeSource(
+                    id = "ep_1",
+                    numberSort = 1.0,
+                    numberLabel = "1",
+                    translationName = "AniLibria",
+                    playerName = "CVH",
+                ),
+            ),
+            startIndex = 0,
+        )
+
+        composeRule.setContent {
+            AniStationTheme {
+                if (!showPlayer) {
+                    AccountSettingsScreen(
+                        repository = harness.repository,
+                        state = settingsState,
+                    )
+                } else {
+                    AnimePlayerScreen(
+                        request = request,
+                        repository = harness.repository,
+                        onClose = { showPlayer = false },
+                    )
+                }
+            }
+        }
+
+        // Default: Debug HUD is OFF, Audio Boost is OFF
+        val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithText("Качество видео по умолчанию").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNode(verticalList).performScrollToKey("player_debug_hud")
+        composeRule.onNodeWithTag("settings_debug_hud_toggle").assertIsDisplayed()
+
+        // Pick +6 dB Audio Boost (#42)
+        composeRule.onNode(verticalList).performScrollToKey("player_audio_boost")
+        composeRule.onNodeWithTag("settings_audio_boost_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_audio_boost_row").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithText("+6 дБ (Речь / Ночь)").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("+6 дБ (Речь / Ночь)").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { harness.settingsStore.current().audioBoostDb == 6 }
+        }
+
+        // Open Player while Debug HUD global setting is OFF -> no Debug HUD & no quick toggle in drawer (#44)
+        showPlayer = true
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Настройки").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(composeRule.onAllNodesWithTag("player_debug_hud").fetchSemanticsNodes().isEmpty())
+
+        composeRule.onNodeWithText("Настройки").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("player_settings_audio_boost_row").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(composeRule.onAllNodesWithTag("player_settings_debug_hud_row").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithText("+6 дБ (Речь / Ночь)").assertIsDisplayed()
+
+        // Back out to Settings, turn Debug HUD ON -> Player shows Debug HUD & quick toggle (#44)
+        showPlayer = false
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("settings_debug_hud_toggle").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNode(verticalList).performScrollToKey("player_debug_hud")
+        composeRule.onNodeWithTag("settings_debug_hud_toggle").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { harness.settingsStore.current().debugHudEnabled }
+        }
+
+        showPlayer = true
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("player_debug_hud").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("player_debug_hud").assertIsDisplayed()
+
+        // Open player settings drawer -> quick toggle is now present and hides HUD on click
+        composeRule.onNodeWithText("Настройки").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("player_settings_debug_hud_row").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("player_settings_debug_hud_row").performClick()
+        composeRule.onNodeWithText("Закрыть").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("player_debug_hud").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun playerDebugHudOverlayRendersAllTelemetryFieldsWithoutTakingFocus() {
+        composeRule.setContent {
+            AniStationTheme {
+                PlayerDebugHudOverlay(
+                    stats = PlayerDebugStats(
+                        resolutionText = "1920×1080 (1080p)",
+                        codecsText = "H.264 / AAC",
+                        bitrateText = "4.5 Мбит/с",
+                        fpsAndDropsText = "23.98 fps • drop: 0",
+                        bufferText = "12.0 с (60%)",
+                        playerExtractorText = "CVH • HLS",
+                        cdnDomainText = "cdn.example.invalid",
+                    ),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("player_debug_hud").assertIsDisplayed()
+        composeRule.onNodeWithText("1920×1080 (1080p)").assertIsDisplayed()
+        composeRule.onNodeWithText("H.264 / AAC").assertIsDisplayed()
+        composeRule.onNodeWithText("4.5 Мбит/с").assertIsDisplayed()
+        composeRule.onNodeWithText("23.98 fps • drop: 0").assertIsDisplayed()
+        composeRule.onNodeWithText("12.0 с (60%)").assertIsDisplayed()
+        composeRule.onNodeWithText("CVH • HLS").assertIsDisplayed()
+        composeRule.onNodeWithText("cdn.example.invalid").assertIsDisplayed()
+    }
+
+    @Test
+    fun tvLongClickableHandlesHardwareDpadHoldAndSuppressesTrailingClick() {
+        var shortClicks = 0
+        var longClicks = 0
+
+        composeRule.setContent {
+            AniStationTheme {
+                Box(
+                    modifier = Modifier
+                        .size(120.dp)
+                        .testTag("tv_long_click_target")
+                        .tvLongClickable(
+                            onClick = { shortClicks += 1 },
+                            onLongClick = { longClicks += 1 },
+                        ),
+                )
+            }
+        }
+
+        // 1. Short DPAD_CENTER press (< longPressTimeout) fires onClick only
+        composeRule.onNodeWithTag("tv_long_click_target").requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("tv_long_click_target").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.mainClock.advanceTimeBy(80L)
+        composeRule.onNodeWithTag("tv_long_click_target").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.waitForIdle()
+        assertEquals(1, shortClicks)
+        assertEquals(0, longClicks)
+
+        // 2. Sustained DPAD_CENTER hold past ViewConfiguration.getLongPressTimeout() triggers onLongClick and suppresses trailing KeyUp
+        composeRule.onNodeWithTag("tv_long_click_target").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.mainClock.advanceTimeBy(ViewConfiguration.getLongPressTimeout().toLong() + 100L)
+        composeRule.waitForIdle()
+        assertEquals(1, longClicks)
+        composeRule.onNodeWithTag("tv_long_click_target").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.waitForIdle()
+        assertEquals(1, shortClicks)
+        assertEquals(1, longClicks)
+
+        // 3. Hardware repeat / FLAG_LONG_PRESS on KEYCODE_ENTER triggers onLongClick once and suppresses KeyUp
+        composeRule.onNodeWithTag("tv_long_click_target").performKeyPress(
+            KeyEvent(AndroidKeyEvent(0L, 0L, AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_ENTER, 1)),
+        )
+        composeRule.onNodeWithTag("tv_long_click_target").performKeyPress(
+            KeyEvent(AndroidKeyEvent(0L, 0L, AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_ENTER, 2)),
+        )
+        composeRule.onNodeWithTag("tv_long_click_target").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_ENTER)),
+        )
+        composeRule.waitForIdle()
+        assertEquals(1, shortClicks)
+        assertEquals(2, longClicks)
+    }
+
+    @Test
+    fun continueWatchingCardOpensActionMenuOnHardwareOkLongPress() {
+        var openedAnimeId by mutableStateOf<String?>(null)
+        val jjk = AnimeItem(providerId = "yummy", id = "jjk", title = "Магическая битва", episodesAired = 24, episodesTotal = 24)
+        runBlocking {
+            harness.repository.saveWatchProgress(
+                anime = jjk,
+                episode = EpisodeSource("jjk_5", 5.0, "5", translationName = "AniLibria", playerName = "Kodik"),
+                positionMs = 420_000L,
+                durationMs = 1_440_000L,
+                pushCloud = false,
+                totalEpisodesHint = 24,
+                hasNextEpisodeHint = true,
+                remainingEpisodeNumbers = (6..24).map { it.toString() },
+            )
+        }
+        val homeState = HomeTabState()
+
+        composeRule.setContent {
+            AniStationTheme {
+                HomeScreen(
+                    repository = harness.repository,
+                    state = homeState,
+                    onOpenAnime = { _, animeId -> openedAnimeId = animeId },
+                )
+            }
+        }
+
+        val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            homeState.sections.isNotEmpty() &&
+                !homeState.isLoading &&
+                composeRule.onAllNodesWithText("Продолжить просмотр").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        composeRule.onNode(verticalList).performScrollToKey("continue_watching")
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("cw_card_yummy:jjk").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("cw_card_yummy:jjk").requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("cw_card_yummy:jjk").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.mainClock.advanceTimeBy(ViewConfiguration.getLongPressTimeout().toLong() + 100L)
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("cw_action_dismiss").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("cw_card_yummy:jjk").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.waitForIdle()
+        assertNull(openedAnimeId)
+        composeRule.onNodeWithTag("cw_action_dismiss").assertIsDisplayed()
     }
 }

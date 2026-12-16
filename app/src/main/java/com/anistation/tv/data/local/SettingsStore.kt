@@ -10,7 +10,10 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.anistation.tv.data.remote.GitHubUpdateChecker
+import com.anistation.tv.data.remote.ReleaseUpdateInfo
 import com.anistation.tv.domain.model.YummyAccount
+import com.anistation.tv.player.AudioBoostPreset
 import com.anistation.tv.player.DubbingFilterState
 import com.anistation.tv.player.DubbingPickerLogic
 import com.anistation.tv.player.DubbingQualityFilter
@@ -37,6 +40,11 @@ data class AppSettings(
     val skipFillers: Boolean = false,
     val subtitleSizeSp: Int = SubtitleSizePreset.MEDIUM.sp,
     val subtitleBgOpacity: Int = SubtitleBgPreset.SEMI.opacityPercent,
+    val audioBoostDb: Int = AudioBoostPreset.OFF.gainDb,
+    val debugHudEnabled: Boolean = false,
+    val autoCheckUpdates: Boolean = true,
+    val lastUpdateCheckAtMs: Long = 0L,
+    val cachedUpdateJson: String = "",
     val dohProviderId: String = "off",
     val activeProfileId: String = DEFAULT_PROFILE_ID,
     val profilesSerialized: String = DEFAULT_PROFILES_SERIALIZED,
@@ -55,6 +63,10 @@ data class AppSettings(
             quality = DubbingQualityFilter.fromStored(dubbingQualityFilter),
             playerKey = dubbingPlayerFilter.trim().ifBlank { DubbingPickerLogic.PLAYER_AUTO },
         )
+
+    fun cachedAvailableUpdate(currentVersion: String): ReleaseUpdateInfo? =
+        GitHubUpdateChecker.deserializeReleaseInfo(cachedUpdateJson, currentVersion)
+            ?.takeIf { it.hasUpdate }
     val profiles: List<LocalProfile>
         get() = parseProfiles(profilesSerialized)
 
@@ -115,6 +127,11 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val SKIP_FILLERS = booleanPreferencesKey("skip_fillers")
         val SUBTITLE_SIZE_SP = intPreferencesKey("subtitle_size_sp")
         val SUBTITLE_BG_OPACITY = intPreferencesKey("subtitle_bg_opacity")
+        val AUDIO_BOOST_DB = intPreferencesKey("audio_boost_db")
+        val DEBUG_HUD_ENABLED = booleanPreferencesKey("debug_hud_enabled")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val LAST_UPDATE_CHECK_AT_MS = longPreferencesKey("last_update_check_at_ms")
+        val CACHED_UPDATE_JSON = stringPreferencesKey("cached_update_json")
         val DOH_PROVIDER_ID = stringPreferencesKey("doh_provider_id")
         val ACTIVE_PROFILE_ID = stringPreferencesKey("active_profile_id")
         val PROFILES_SERIALIZED = stringPreferencesKey("profiles_serialized")
@@ -138,6 +155,13 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             skipFillers = prefs[Keys.SKIP_FILLERS] ?: false,
             subtitleSizeSp = prefs[Keys.SUBTITLE_SIZE_SP] ?: SubtitleSizePreset.MEDIUM.sp,
             subtitleBgOpacity = prefs[Keys.SUBTITLE_BG_OPACITY] ?: SubtitleBgPreset.SEMI.opacityPercent,
+            audioBoostDb = AudioBoostPreset.fromGainDb(
+                prefs[Keys.AUDIO_BOOST_DB] ?: AudioBoostPreset.OFF.gainDb,
+            ).gainDb,
+            debugHudEnabled = prefs[Keys.DEBUG_HUD_ENABLED] ?: false,
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            lastUpdateCheckAtMs = prefs[Keys.LAST_UPDATE_CHECK_AT_MS] ?: 0L,
+            cachedUpdateJson = prefs[Keys.CACHED_UPDATE_JSON].orEmpty(),
             dohProviderId = prefs[Keys.DOH_PROVIDER_ID]?.takeIf { it.isNotBlank() } ?: "off",
             activeProfileId = prefs[Keys.ACTIVE_PROFILE_ID]?.takeIf { it.isNotBlank() }
                 ?: AppSettings.DEFAULT_PROFILE_ID,
@@ -197,6 +221,30 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
 
     suspend fun setSubtitleBgOpacity(opacity: Int) {
         dataStore.edit { it[Keys.SUBTITLE_BG_OPACITY] = opacity }
+    }
+
+    suspend fun setAudioBoostDb(gainDb: Int) {
+        val normalized = AudioBoostPreset.fromGainDb(gainDb).gainDb
+        dataStore.edit { it[Keys.AUDIO_BOOST_DB] = normalized }
+    }
+
+    suspend fun setDebugHudEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.DEBUG_HUD_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun saveUpdateCheckResult(checkedAtMs: Long, info: ReleaseUpdateInfo?) {
+        dataStore.edit { prefs ->
+            prefs[Keys.LAST_UPDATE_CHECK_AT_MS] = checkedAtMs
+            prefs[Keys.CACHED_UPDATE_JSON] = if (info != null && info.hasUpdate) {
+                GitHubUpdateChecker.serializeReleaseInfo(info)
+            } else {
+                ""
+            }
+        }
     }
 
     suspend fun setDohProviderId(id: String) {

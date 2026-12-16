@@ -46,8 +46,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
@@ -98,6 +100,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -115,6 +118,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
@@ -148,6 +152,7 @@ private enum class SettingsRowTarget {
     DEFAULT,
     DUBBING,
     QUALITY,
+    AUDIO_BOOST,
     SUBTITLES,
     SLEEP,
 }
@@ -250,6 +255,7 @@ fun AnimePlayerScreen(
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
 
     val aspectMode = VideoAspectMode.fromStored(settings.aspectRatioMode)
+    val currentAudioBoost = AudioBoostPreset.fromGainDb(settings.audioBoostDb)
     val resizeModeInt = when (aspectMode) {
         VideoAspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         VideoAspectMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -316,6 +322,30 @@ fun AnimePlayerScreen(
     var lastFailedEpisodeNumber by remember(request) { mutableStateOf<String?>(null) }
     val failedGroupIndicesForEpisode = remember(request) { mutableSetOf<Int>() }
 
+    // Next-episode stream prefetch (#40)
+    val streamPrefetcher = remember(request) {
+        EpisodeStreamPrefetcher(resolveStream = repository::resolveStream)
+    }
+    DisposableEffect(streamPrefetcher) {
+        onDispose { streamPrefetcher.invalidateAll() }
+    }
+    var forceFreshResolveSeq by remember(request) { mutableIntStateOf(0) }
+    var bypassPrefetchKey by remember(request) { mutableStateOf<String?>(null) }
+    var usedPrefetchForCurrentEpisode by remember(request) { mutableStateOf(false) }
+
+    // Audio boost controller (#42)
+    val audioBoostController = remember { AudioBoostController() }
+    DisposableEffect(audioBoostController) {
+        onDispose { audioBoostController.release() }
+    }
+    var lastWarnedAudioBoostUnsupported by remember { mutableStateOf(false) }
+
+    // Optional Debug HUD state (#44)
+    var showDebugHud by remember(settings.debugHudEnabled) { mutableStateOf(settings.debugHudEnabled) }
+    var debugStats by remember { mutableStateOf(PlayerDebugStats()) }
+    var bandwidthEstimateBps by remember { mutableLongStateOf(0L) }
+    var droppedFramesAccumulated by remember { mutableIntStateOf(0) }
+
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
     var isPlaybackEnded by remember { mutableStateOf(false) }
@@ -328,6 +358,7 @@ fun AnimePlayerScreen(
     var showEpisodeDrawer by remember { mutableStateOf(false) }
     var showDubbingDrawer by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
+    var showAudioBoostMenu by remember { mutableStateOf(false) }
     var showSubtitleMenu by remember { mutableStateOf(false) }
     var showSleepMenu by remember { mutableStateOf(false) }
     var showSettingsDrawer by remember { mutableStateOf(false) }
@@ -376,6 +407,7 @@ fun AnimePlayerScreen(
     val topBarBackFocus = remember { FocusRequester() }
     val rootFocus = remember { FocusRequester() }
     val qualityMenuFocus = remember { FocusRequester() }
+    val audioBoostMenuFocus = remember { FocusRequester() }
     val subtitleMenuFocus = remember { FocusRequester() }
     val sleepMenuFocus = remember { FocusRequester() }
     val sleepTriggeredFocus = remember { FocusRequester() }
@@ -383,6 +415,7 @@ fun AnimePlayerScreen(
     val settingsDrawerFocus = remember { FocusRequester() }
     val settingsDubbingFocus = remember { FocusRequester() }
     val settingsQualityFocus = remember { FocusRequester() }
+    val settingsAudioBoostFocus = remember { FocusRequester() }
     val settingsSubtitlesFocus = remember { FocusRequester() }
     val settingsSleepFocus = remember { FocusRequester() }
     val errorPrimaryFocus = remember { FocusRequester() }
@@ -392,6 +425,7 @@ fun AnimePlayerScreen(
             playWhenReady = true
         }
     }
+    var audioSessionId by remember(exoPlayer) { mutableIntStateOf(exoPlayer.audioSessionId) }
 
     fun touchControls(target: ControlsFocusTarget? = null) {
         if (target != null) {
@@ -506,6 +540,7 @@ fun AnimePlayerScreen(
         sleepRemainingEpisodes = 0
         showControls = false
         showSubtitleMenu = false
+        showAudioBoostMenu = false
         showSleepMenu = false
         showQualityMenu = false
         showDubbingDrawer = false
@@ -688,8 +723,23 @@ fun AnimePlayerScreen(
                 }
             }
 
+            override fun onAudioSessionIdChanged(audioSessionIdValue: Int) {
+                audioSessionId = audioSessionIdValue
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 val ep = currentEpisode
+                if (ep != null && usedPrefetchForCurrentEpisode) {
+                    usedPrefetchForCurrentEpisode = false
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(positionMs)
+                    if (pos > 3_000L) {
+                        pendingSeekMs = pos
+                    }
+                    bypassPrefetchKey = "$activeGroupIndex:${ep.id}"
+                    forceFreshResolveSeq += 1
+                    errorMessage = null
+                    return
+                }
                 if (ep != null && trySwitchToBackupGroup(ep)) {
                     errorMessage = null
                     return
@@ -703,19 +753,69 @@ fun AnimePlayerScreen(
                 }
             }
         }
+        val analyticsListener = object : AnalyticsListener {
+            override fun onBandwidthEstimate(
+                eventTime: AnalyticsListener.EventTime,
+                totalLoadTimeMs: Int,
+                totalBytesLoaded: Long,
+                bitrateEstimate: Long,
+            ) {
+                if (bitrateEstimate > 0L) {
+                    bandwidthEstimateBps = bitrateEstimate
+                }
+            }
+
+            override fun onDroppedVideoFrames(
+                eventTime: AnalyticsListener.EventTime,
+                droppedFrames: Int,
+                elapsedMs: Long,
+            ) {
+                if (droppedFrames > 0) {
+                    droppedFramesAccumulated += droppedFrames
+                }
+            }
+        }
         exoPlayer.addListener(listener)
+        exoPlayer.addAnalyticsListener(analyticsListener)
         onDispose {
             persistProgressNow(pushCloud = true)
             exoPlayer.removeListener(listener)
+            exoPlayer.removeAnalyticsListener(analyticsListener)
             exoPlayer.release()
         }
     }
 
-    // Resolve stream whenever activeGroupIndex or currentIndex changes
-    LaunchedEffect(activeGroupIndex, currentIndex) {
+    // Apply LoudnessEnhancer Audio Boost whenever audioSessionId or preset changes (#42)
+    LaunchedEffect(audioSessionId, currentAudioBoost, useWebViewFallback) {
+        if (useWebViewFallback) {
+            audioBoostController.release()
+        } else {
+            val applied = audioBoostController.apply(audioSessionId, currentAudioBoost)
+            if (!applied && currentAudioBoost != AudioBoostPreset.OFF && !lastWarnedAudioBoostUnsupported) {
+                lastWarnedAudioBoostUnsupported = true
+                showToast("Усиление звука не поддерживается устройством")
+            } else if (applied) {
+                lastWarnedAudioBoostUnsupported = false
+            }
+        }
+    }
+
+    // Invalidate stale prefetch cache whenever dubbing/group changes (#40)
+    LaunchedEffect(activeGroupIndex) {
+        streamPrefetcher.invalidateIfGroupChanged(activeGroupIndex)
+    }
+
+    // Resolve stream whenever activeGroupIndex, currentIndex, or fresh-fallback sequence changes
+    LaunchedEffect(activeGroupIndex, currentIndex, forceFreshResolveSeq) {
         val ep = currentEpisode ?: return@LaunchedEffect
         val preservedSeek = pendingSeekMs
         pendingSeekMs = null
+
+        val loadKey = "$activeGroupIndex:${ep.id}"
+        val bypassPrefetch = (bypassPrefetchKey == loadKey) && (forceFreshResolveSeq > 0)
+        if (!bypassPrefetch) {
+            bypassPrefetchKey = null
+        }
 
         loadedEpisodeId = null
         completedEpisodeId = null
@@ -734,6 +834,8 @@ fun AnimePlayerScreen(
         loadedPreviewFrame = null
         isLoadingPreviewFrame = false
         quickSeekHudText = null
+        droppedFramesAccumulated = 0
+        bandwidthEstimateBps = 0L
         fallbackIframeUrl = ep.iframeUrl?.let { NetworkHelper.normalizeUrl(it) }
         nextEpisodeCountdown = -1
         openingSkippedForEpisode = false
@@ -764,7 +866,20 @@ fun AnimePlayerScreen(
             lastFailedEpisodeNumber = null
         }
 
-        when (val resolution = repository.resolveStream(request.anime.providerId, ep)) {
+        val prefetchedResolution = if (bypassPrefetch) {
+            null
+        } else {
+            streamPrefetcher.consumeOrAwait(activeGroupIndex, ep.id)
+        }
+        val resolution = if (prefetchedResolution != null) {
+            usedPrefetchForCurrentEpisode = true
+            prefetchedResolution
+        } else {
+            usedPrefetchForCurrentEpisode = false
+            repository.resolveStream(request.anime.providerId, ep)
+        }
+
+        when (resolution) {
             is StreamResolution.Direct -> {
                 availableStreams = resolution.streams
                 previewTiles = resolution.previewTiles
@@ -777,6 +892,11 @@ fun AnimePlayerScreen(
                     if (preservedSeek == null && resumeMs > 10_000L) {
                         showToast("Продолжено с ${formatTimeMs(resumeMs)}")
                     }
+                } else if (usedPrefetchForCurrentEpisode) {
+                    usedPrefetchForCurrentEpisode = false
+                    bypassPrefetchKey = loadKey
+                    forceFreshResolveSeq += 1
+                    return@LaunchedEffect
                 } else if (!trySwitchToBackupGroup(ep)) {
                     errorMessage = "Потоки видео не найдены"
                 }
@@ -802,6 +922,11 @@ fun AnimePlayerScreen(
                             showToast("Продолжено с ${formatTimeMs(resumeMs)}")
                         }
                     }
+                } else if (usedPrefetchForCurrentEpisode) {
+                    usedPrefetchForCurrentEpisode = false
+                    bypassPrefetchKey = loadKey
+                    forceFreshResolveSeq += 1
+                    return@LaunchedEffect
                 } else if (!trySwitchToBackupGroup(ep)) {
                     // Seamless fallback to interactive embedded player
                     loadedEpisodeId = ep.id
@@ -811,6 +936,7 @@ fun AnimePlayerScreen(
             }
 
             is StreamResolution.Error -> {
+                usedPrefetchForCurrentEpisode = false
                 if (!trySwitchToBackupGroup(ep)) {
                     errorMessage = resolution.message
                 }
@@ -875,23 +1001,24 @@ fun AnimePlayerScreen(
         }
     }
 
-    // Poll position, auto-hide controls, periodic save, and auto-skip opening
-    LaunchedEffect(useWebViewFallback, activeGroupIndex, currentIndex) {
+    // Poll position, prefetch next episode, sample debug HUD, auto-hide controls, periodic save, and auto-skip opening
+    LaunchedEffect(useWebViewFallback, activeGroupIndex, currentIndex, settings.skipFillers, settings.debugHudEnabled, showDebugHud) {
         var tick = 0
         while (true) {
             delay(500)
-            if (!useWebViewFallback && !isResolving && loadedEpisodeId == currentEpisode?.id) {
+            val ep = currentEpisode
+            val isPlaybackReady = !useWebViewFallback && !isResolving && loadedEpisodeId == ep?.id && errorMessage == null
+            if (isPlaybackReady && ep != null) {
                 positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val dur = exoPlayer.duration
                 if (dur > 0L) durationMs = dur
 
                 // Auto-skip opening if enabled in settings
-                val ep = currentEpisode
                 val posSec = (positionMs / 1000L).toInt()
                 if (
                     settings.autoSkipOpening &&
                     !openingSkippedForEpisode &&
-                    ep?.openingStartSec != null &&
+                    ep.openingStartSec != null &&
                     ep.openingEndSec != null &&
                     posSec in ep.openingStartSec until ep.openingEndSec
                 ) {
@@ -900,11 +1027,87 @@ fun AnimePlayerScreen(
                     showToast("Опенинг пропущен")
                 }
 
+                // Background prefetch for the next playable episode (#40)
+                val nextEp = nextEpisodeIndex?.let { activeEpisodes.getOrNull(it) }
+                if (
+                    nextEp != null &&
+                    PlayerLogic.shouldPrefetchNextEpisode(
+                        positionSec = posSec,
+                        durationSec = (durationMs / 1000L).toInt(),
+                        endingStartSec = ep.endingStartSec,
+                        hasNextEpisode = true,
+                        isPlaybackReady = true,
+                        isWebViewMode = useWebViewFallback,
+                    )
+                ) {
+                    streamPrefetcher.triggerIfNeeded(
+                        providerId = request.anime.providerId,
+                        groupIndex = activeGroupIndex,
+                        episode = nextEp,
+                        scope = scope,
+                    )
+                }
+
                 // Periodic progress save every ~10 seconds
                 tick++
                 if (tick % 20 == 0 && exoPlayer.isPlaying) {
                     persistProgressNow(pushCloud = (tick % 60 == 0))
                 }
+            }
+
+            // Sample playback telemetry for Debug HUD when enabled (#44)
+            if (settings.debugHudEnabled && showDebugHud) {
+                val vFmt = exoPlayer.videoFormat
+                val aFmt = exoPlayer.audioFormat
+                val vWidth = vFmt?.width?.takeIf { it > 0 } ?: exoPlayer.videoSize.width
+                val vHeight = vFmt?.height?.takeIf { it > 0 } ?: exoPlayer.videoSize.height
+                val vCodec = PlayerLogic.formatVideoCodecLabel(vFmt?.sampleMimeType, vFmt?.codecs)
+                val aCodec = PlayerLogic.formatAudioCodecLabel(aFmt?.sampleMimeType, aFmt?.codecs)
+                val vBitrate = vFmt?.bitrate?.takeIf { it > 0 }?.toLong()
+                    ?: hlsTrackOptions.firstOrNull { it.height == vHeight }?.bitrateBps?.takeIf { it > 0 }?.toLong()
+                    ?: bandwidthEstimateBps
+                val aBitrate = aFmt?.bitrate?.takeIf { it > 0 }?.toLong() ?: 0L
+                val totalBitrate = if (vBitrate > 0L) vBitrate + aBitrate else 0L
+                val dropped = maxOf(
+                    exoPlayer.videoDecoderCounters?.let { counters ->
+                        counters.ensureUpdated()
+                        counters.droppedBufferCount
+                    } ?: 0,
+                    droppedFramesAccumulated,
+                )
+                val bufferedAheadMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition).coerceAtLeast(0L)
+                val activeStream = selectedStream
+                val activePlayerName = ep?.playerName?.takeIf { it.isNotBlank() }
+                    ?: request.episodeGroups.getOrNull(activeGroupIndex)?.playerName
+
+                debugStats = PlayerDebugStats(
+                    resolutionText = if (useWebViewFallback) {
+                        "WebView"
+                    } else {
+                        PlayerLogic.formatResolutionWithDimensions(vWidth, vHeight)
+                    },
+                    codecsText = if (useWebViewFallback) "WebView" else "$vCodec / $aCodec",
+                    bitrateText = if (useWebViewFallback) "—" else PlayerLogic.formatBitrate(totalBitrate),
+                    fpsAndDropsText = if (useWebViewFallback) {
+                        "—"
+                    } else {
+                        PlayerLogic.formatFpsAndDrops(vFmt?.frameRate ?: -1f, dropped)
+                    },
+                    bufferText = if (useWebViewFallback) {
+                        "—"
+                    } else {
+                        PlayerLogic.formatBufferInfo(bufferedAheadMs, exoPlayer.bufferedPercentage)
+                    },
+                    playerExtractorText = PlayerLogic.formatPlayerExtractor(
+                        playerName = activePlayerName,
+                        isWebViewFallback = useWebViewFallback,
+                        isDash = activeStream?.isDash == true,
+                        isHls = activeStream?.isHls == true,
+                    ),
+                    cdnDomainText = PlayerLogic.extractCdnDomain(
+                        if (useWebViewFallback) fallbackIframeUrl else activeStream?.url ?: fallbackIframeUrl,
+                    ),
+                )
             }
 
             // Auto-hide controls after 5s of inactivity while playing (never while scrubbing timeline)
@@ -915,6 +1118,7 @@ fun AnimePlayerScreen(
                 !showEpisodeDrawer &&
                 !showDubbingDrawer &&
                 !showQualityMenu &&
+                !showAudioBoostMenu &&
                 !showSubtitleMenu &&
                 !showSleepMenu &&
                 !showSettingsDrawer &&
@@ -976,6 +1180,7 @@ fun AnimePlayerScreen(
     val isAnyOverlayOpen = showDubbingDrawer ||
         showEpisodeDrawer ||
         showQualityMenu ||
+        showAudioBoostMenu ||
         showSubtitleMenu ||
         showSleepMenu ||
         showSettingsDrawer ||
@@ -1051,6 +1256,10 @@ fun AnimePlayerScreen(
                 showSubtitleMenu = false
                 closeSubMenuToSettingsOrControls(SettingsRowTarget.SUBTITLES)
             }
+            showAudioBoostMenu -> {
+                showAudioBoostMenu = false
+                closeSubMenuToSettingsOrControls(SettingsRowTarget.AUDIO_BOOST)
+            }
             showSleepMenu -> {
                 showSleepMenu = false
                 closeSubMenuToSettingsOrControls(SettingsRowTarget.SLEEP)
@@ -1102,6 +1311,7 @@ fun AnimePlayerScreen(
     LaunchedEffect(
         showControls,
         showQualityMenu,
+        showAudioBoostMenu,
         showSubtitleMenu,
         showSleepMenu,
         showSettingsDrawer,
@@ -1121,6 +1331,10 @@ fun AnimePlayerScreen(
                 withFrameNanos {}
                 runCatching { subtitleMenuFocus.requestFocus() }
             }
+            showAudioBoostMenu -> {
+                withFrameNanos {}
+                runCatching { audioBoostMenuFocus.requestFocus() }
+            }
             showSleepMenu -> {
                 withFrameNanos {}
                 runCatching { sleepMenuFocus.requestFocus() }
@@ -1134,6 +1348,7 @@ fun AnimePlayerScreen(
                 val targetRequester = when (settingsRowFocusTarget) {
                     SettingsRowTarget.DUBBING -> settingsDubbingFocus
                     SettingsRowTarget.QUALITY -> settingsQualityFocus
+                    SettingsRowTarget.AUDIO_BOOST -> settingsAudioBoostFocus
                     SettingsRowTarget.SUBTITLES -> settingsSubtitlesFocus
                     SettingsRowTarget.SLEEP -> settingsSleepFocus
                     SettingsRowTarget.DEFAULT -> settingsDrawerFocus
@@ -1218,6 +1433,7 @@ fun AnimePlayerScreen(
                 val noModalOpen = !showEpisodeDrawer &&
                     !showDubbingDrawer &&
                     !showQualityMenu &&
+                    !showAudioBoostMenu &&
                     !showSubtitleMenu &&
                     !showSleepMenu &&
                     !showSettingsDrawer &&
@@ -1448,6 +1664,19 @@ fun AnimePlayerScreen(
             }
         }
 
+        // 3a. Optional non-interactive Debug HUD telemetry overlay (#44)
+        if (settings.debugHudEnabled && showDebugHud && !isAnyOverlayOpen && !sleepTimerTriggered) {
+            PlayerDebugHudOverlay(
+                stats = debugStats,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(
+                        top = if (showControls) 72.dp else 20.dp,
+                        end = 24.dp,
+                    ),
+            )
+        }
+
         // 3b. Brief non-interactive Quick-Seek HUD when controls are hidden (#29)
         AnimatedVisibility(
             visible = !showControls && quickSeekHudText != null && !isAnyOverlayOpen && errorMessage == null,
@@ -1570,13 +1799,21 @@ fun AnimePlayerScreen(
                             else -> null
                         }
                         val hasSpeedBadge = playbackSpeed != 1.0f
+                        val hasAudioBoostBadge = currentAudioBoost != AudioBoostPreset.OFF
 
-                        if (sleepPillLabel != null || hasSpeedBadge) {
+                        if (sleepPillLabel != null || hasSpeedBadge || hasAudioBoostBadge) {
                             Spacer(Modifier.width(16.dp))
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
+                                if (hasAudioBoostBadge) {
+                                    PlayerStatusPill(
+                                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                                        text = currentAudioBoost.shortLabel,
+                                        accentColor = AniColors.AccentEmerald,
+                                    )
+                                }
                                 if (hasSpeedBadge) {
                                     PlayerStatusPill(
                                         icon = Icons.Rounded.Speed,
@@ -2360,6 +2597,66 @@ fun AnimePlayerScreen(
             }
         }
 
+        // 12b. Audio Boost (Night Mode) Selector Modal (#42)
+        if (showAudioBoostMenu && !sleepTimerTriggered) {
+            val selectedBoostIdx = AudioBoostPreset.entries
+                .indexOf(currentAudioBoost)
+                .coerceAtLeast(0)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xBB000000)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = AniColors.BgSurface,
+                    border = BorderStroke(1.5.dp, AniColors.BorderSubtle),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .width(380.dp)
+                            .padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Усиление звука", style = MaterialTheme.typography.headlineSmall)
+                        Text(
+                            text = "Поднимает громкость тихих диалогов поверх аудиопотока (Ночной режим)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AniColors.TextSecondary,
+                        )
+                        AudioBoostPreset.entries.forEachIndexed { idx, preset ->
+                            val isSelected = preset == currentAudioBoost
+                            TvActionButton(
+                                text = preset.labelRu,
+                                selected = isSelected,
+                                primary = isSelected,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("player_audio_boost_option_${preset.gainDb}")
+                                    .then(if (idx == selectedBoostIdx) Modifier.focusRequester(audioBoostMenuFocus) else Modifier),
+                                onClick = {
+                                    scope.launch { repository.settingsStore.setAudioBoostDb(preset.gainDb) }
+                                    showToast("Усиление звука: ${preset.shortLabel}")
+                                    showAudioBoostMenu = false
+                                    closeSubMenuToSettingsOrControls(SettingsRowTarget.AUDIO_BOOST)
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        TvActionButton(
+                            text = "Закрыть",
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                showAudioBoostMenu = false
+                                closeSubMenuToSettingsOrControls(SettingsRowTarget.AUDIO_BOOST)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
         // 13. Sleep Timer Selector Modal
         if (showSleepMenu && !sleepTimerTriggered) {
             val selectedSleepIdx = SleepTimerMode.entries
@@ -2575,6 +2872,22 @@ fun AnimePlayerScreen(
                             )
 
                             PlayerSettingsRow(
+                                icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                                title = "Усиление звука",
+                                subtitle = currentAudioBoost.labelRu,
+                                active = currentAudioBoost != AudioBoostPreset.OFF,
+                                showChevron = true,
+                                modifier = Modifier
+                                    .testTag("player_settings_audio_boost_row")
+                                    .focusRequester(settingsAudioBoostFocus),
+                                onClick = {
+                                    returnToSettingsOnSubClose = true
+                                    showSettingsDrawer = false
+                                    showAudioBoostMenu = true
+                                },
+                            )
+
+                            PlayerSettingsRow(
                                 icon = Icons.Rounded.Subtitles,
                                 title = "Субтитры",
                                 subtitle = "${settings.subtitleSizeSp} sp • ${SubtitleBgPreset.fromOpacity(settings.subtitleBgOpacity).labelRu}",
@@ -2584,6 +2897,21 @@ fun AnimePlayerScreen(
                                     returnToSettingsOnSubClose = true
                                     showSettingsDrawer = false
                                     showSubtitleMenu = true
+                                },
+                            )
+                        }
+
+                        if (settings.debugHudEnabled) {
+                            PlayerSettingsRow(
+                                icon = Icons.Rounded.BugReport,
+                                title = "Статистика (Debug HUD)",
+                                subtitle = if (showDebugHud) "Вкл • поверх видео" else "Выкл",
+                                active = showDebugHud,
+                                showChevron = false,
+                                modifier = Modifier.testTag("player_settings_debug_hud_row"),
+                                onClick = {
+                                    showDebugHud = !showDebugHud
+                                    showToast(if (showDebugHud) "Debug HUD: Вкл" else "Debug HUD: Выкл")
                                 },
                             )
                         }
@@ -3137,6 +3465,64 @@ internal fun PlayerTimelineScrubBar(
                 color = Color(0xFFCBD5E1),
             )
         }
+    }
+}
+
+@Composable
+internal fun PlayerDebugHudOverlay(
+    stats: PlayerDebugStats,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .width(308.dp)
+            .testTag("player_debug_hud")
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color(0xC8090B12))
+            .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Text(
+            text = "DEBUG HUD",
+            fontSize = 10.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = AniColors.AccentCyan,
+            letterSpacing = 0.8.sp,
+        )
+        DebugHudRow("Видео", stats.resolutionText)
+        DebugHudRow("Кодеки", stats.codecsText)
+        DebugHudRow("Битрейт", stats.bitrateText)
+        DebugHudRow("Кадры", stats.fpsAndDropsText)
+        DebugHudRow("Буфер", stats.bufferText)
+        DebugHudRow("Плеер", stats.playerExtractorText)
+        DebugHudRow("CDN", stats.cdnDomainText)
+    }
+}
+
+@Composable
+private fun DebugHudRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = AniColors.TextSecondary,
+            fontWeight = FontWeight.Medium,
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = value,
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            color = Color.White,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

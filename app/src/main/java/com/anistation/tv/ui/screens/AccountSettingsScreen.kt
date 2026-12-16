@@ -31,7 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -83,6 +85,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -103,6 +106,7 @@ import com.anistation.tv.data.remote.NetworkDiagnostics
 import com.anistation.tv.data.remote.NetworkHelper
 import com.anistation.tv.data.remote.ReleaseUpdateInfo
 import com.anistation.tv.domain.provider.AnimeProvider
+import com.anistation.tv.player.AudioBoostPreset
 import com.anistation.tv.player.SubtitleBgPreset
 import com.anistation.tv.player.SubtitleSizePreset
 import com.anistation.tv.player.VideoAspectMode
@@ -132,6 +136,7 @@ private enum class ActiveSettingsDialog {
     ASPECT_PICKER,
     SUBTITLE_SIZE_PICKER,
     SUBTITLE_BG_PICKER,
+    AUDIO_BOOST_PICKER,
     DOH_PICKER,
     WIFI_UPDATER_QR,
 }
@@ -161,6 +166,7 @@ private fun SettingsTabSelection.icon(): ImageVector = when (this) {
 fun AccountSettingsScreen(
     repository: AnimeRepository,
     state: SettingsTabState = remember { SettingsTabState() },
+    initialAvailableUpdate: ReleaseUpdateInfo? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -181,9 +187,15 @@ fun AccountSettingsScreen(
     var isDownloadingUpdate by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var downloadProgressLabel by remember { mutableStateOf("") }
-    var updateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var updateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(initialAvailableUpdate) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
+
+    val cachedAvailableUpdate = remember(settings.cachedUpdateJson) {
+        settings.cachedAvailableUpdate(BuildConfig.VERSION_NAME)
+    }
+    val effectiveUpdateInfo = updateInfo ?: cachedAvailableUpdate ?: initialAvailableUpdate
+    val hasUpdateBadge = effectiveUpdateInfo?.hasUpdate == true
 
     // Network diagnostics state
     var isRunningDiagnostics by remember { mutableStateOf(false) }
@@ -246,6 +258,30 @@ fun AccountSettingsScreen(
     val tabRequesters = remember {
         SettingsTabSelection.entries.associateWith { FocusRequester() }
     }
+    val downloadUpdateFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(state.selectedTab, state.focusDownloadUpdateOnEnter) {
+        if (state.selectedTab == SettingsTabSelection.UPDATES && state.focusDownloadUpdateOnEnter) {
+            val resolvedInfo = effectiveUpdateInfo
+                ?: repository.settingsStore.current().cachedAvailableUpdate(BuildConfig.VERSION_NAME)?.also {
+                    updateInfo = it
+                }
+            if (resolvedInfo?.hasUpdate == true && !resolvedInfo.apkDownloadUrl.isNullOrBlank() && !isDownloadingUpdate) {
+                state.listStateFor(SettingsTabSelection.UPDATES).scrollToItem(0)
+                withFrameNanos {}
+                withFrameNanos {}
+                val focused = runCatching { downloadUpdateFocusRequester.requestFocus() }.isSuccess
+                if (!focused) {
+                    withFrameNanos {}
+                    runCatching { downloadUpdateFocusRequester.requestFocus() }
+                }
+            } else {
+                withFrameNanos {}
+                runCatching { tabRequesters[SettingsTabSelection.UPDATES]?.requestFocus() }
+            }
+            state.focusDownloadUpdateOnEnter = false
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -253,7 +289,7 @@ fun AccountSettingsScreen(
             .background(AniColors.BgObsidian)
             .focusProperties {
                 enter = { direction ->
-                    if (direction == FocusDirection.Right || direction == FocusDirection.Enter) {
+                    if (direction == FocusDirection.Right && !state.focusDownloadUpdateOnEnter) {
                         tabRequesters[state.selectedTab] ?: FocusRequester.Default
                     } else {
                         FocusRequester.Default
@@ -323,6 +359,8 @@ fun AccountSettingsScreen(
                         title = tab.label,
                         icon = tab.icon(),
                         selected = state.selectedTab == tab,
+                        showBadge = tab == SettingsTabSelection.UPDATES && hasUpdateBadge,
+                        badgeTag = if (tab == SettingsTabSelection.UPDATES) "settings_updates_tab_badge" else null,
                         modifier = Modifier
                             .weight(1f)
                             .focusRequester(tabRequesters.getValue(tab)),
@@ -515,6 +553,7 @@ fun AccountSettingsScreen(
                     val currentAspect = VideoAspectMode.fromStored(settings.aspectRatioMode)
                     val currentSubSize = SubtitleSizePreset.fromSp(settings.subtitleSizeSp)
                     val currentSubBg = SubtitleBgPreset.fromOpacity(settings.subtitleBgOpacity)
+                    val currentAudioBoost = AudioBoostPreset.fromGainDb(settings.audioBoostDb)
 
                     item(key = "player_quality") {
                         SettingsActionRow(
@@ -595,6 +634,33 @@ fun AccountSettingsScreen(
                             icon = Icons.Rounded.Subtitles,
                             valueText = currentSubBg.labelRu,
                             onClick = { activeDialog = ActiveSettingsDialog.SUBTITLE_BG_PICKER },
+                        )
+                    }
+
+                    item(key = "player_audio_boost") {
+                        SettingsActionRow(
+                            title = "Усиление звука (Ночной режим)",
+                            subtitle = "Повышение громкости тихой речи и озвучки поверх аудиопотока",
+                            icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                            valueText = currentAudioBoost.labelRu,
+                            valueAccent = currentAudioBoost != AudioBoostPreset.OFF,
+                            modifier = Modifier.testTag("settings_audio_boost_row"),
+                            onClick = { activeDialog = ActiveSettingsDialog.AUDIO_BOOST_PICKER },
+                        )
+                    }
+
+                    item(key = "player_debug_hud") {
+                        SettingsToggleRow(
+                            title = "Статистика воспроизведения (Debug HUD)",
+                            subtitle = "Показывать кодеки, битрейт, FPS, буфер и CDN в углу плеера",
+                            icon = Icons.Rounded.BugReport,
+                            enabled = settings.debugHudEnabled,
+                            modifier = Modifier.testTag("settings_debug_hud_toggle"),
+                            onToggle = {
+                                scope.launch {
+                                    repository.settingsStore.setDebugHudEnabled(!settings.debugHudEnabled)
+                                }
+                            },
                         )
                     }
                 }
@@ -724,40 +790,7 @@ fun AccountSettingsScreen(
                         }
                     }
 
-                    item(key = "updates_check_github") {
-                        SettingsActionRow(
-                            title = "Проверить обновления на GitHub",
-                            subtitle = "Скачивание и установка нового релиза прямо на ТВ в один клик",
-                            icon = Icons.Rounded.CloudDownload,
-                            valueText = if (isCheckingUpdate) "Проверка..." else "Проверить",
-                            valueAccent = true,
-                            onClick = {
-                                if (!isCheckingUpdate && !isDownloadingUpdate) {
-                                    scope.launch {
-                                        isCheckingUpdate = true
-                                        updateError = null
-                                        updateStatus = null
-                                        updateInfo = null
-                                        GitHubUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
-                                            .onSuccess { info ->
-                                                updateInfo = info
-                                                updateStatus = if (info.hasUpdate) {
-                                                    "Доступно обновление ${info.latestTag} (текущая v${BuildConfig.VERSION_NAME})"
-                                                } else {
-                                                    "Установлена актуальная версия v${BuildConfig.VERSION_NAME} (последний релиз ${info.latestTag})"
-                                                }
-                                            }
-                                            .onFailure { err ->
-                                                updateError = err.message ?: "Не удалось проверить релизы на GitHub"
-                                            }
-                                        isCheckingUpdate = false
-                                    }
-                                }
-                            },
-                        )
-                    }
-
-                    updateInfo?.takeIf { it.hasUpdate }?.let { info ->
+                    effectiveUpdateInfo?.takeIf { it.hasUpdate }?.let { info ->
                         item(key = "updates_available_card") {
                             val sizeMb = info.apkSizeBytes?.takeIf { it > 0L }?.let { bytes ->
                                 String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0))
@@ -816,6 +849,9 @@ fun AccountSettingsScreen(
                                         text = "Скачать и установить ${info.latestTag}",
                                         icon = Icons.Rounded.SystemUpdate,
                                         primary = true,
+                                        modifier = Modifier
+                                            .testTag("updates_download_install_button")
+                                            .focusRequester(downloadUpdateFocusRequester),
                                         onClick = {
                                             if (!isDownloadingUpdate) {
                                                 scope.launch {
@@ -873,6 +909,54 @@ fun AccountSettingsScreen(
                                 }
                             }
                         }
+                    }
+
+                    item(key = "updates_check_github") {
+                        SettingsActionRow(
+                            title = "Проверить обновления на GitHub",
+                            subtitle = "Скачивание и установка нового релиза прямо на ТВ в один клик",
+                            icon = Icons.Rounded.CloudDownload,
+                            valueText = if (isCheckingUpdate) "Проверка..." else "Проверить",
+                            valueAccent = true,
+                            onClick = {
+                                if (!isCheckingUpdate && !isDownloadingUpdate) {
+                                    scope.launch {
+                                        isCheckingUpdate = true
+                                        updateError = null
+                                        updateStatus = null
+                                        updateInfo = null
+                                        repository.checkLatestReleaseAndCache(BuildConfig.VERSION_NAME)
+                                            .onSuccess { info ->
+                                                updateInfo = info
+                                                updateStatus = if (info.hasUpdate) {
+                                                    "Доступно обновление ${info.latestTag} (текущая v${BuildConfig.VERSION_NAME})"
+                                                } else {
+                                                    "Установлена актуальная версия v${BuildConfig.VERSION_NAME} (последний релиз ${info.latestTag})"
+                                                }
+                                            }
+                                            .onFailure { err ->
+                                                updateError = err.message ?: "Не удалось проверить релизы на GitHub"
+                                            }
+                                        isCheckingUpdate = false
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    item(key = "updates_auto_check") {
+                        SettingsToggleRow(
+                            title = "Автопроверка обновлений при запуске",
+                            subtitle = "Тихая фоновая проверка раз в сутки с индикатором в меню",
+                            icon = Icons.Rounded.Sync,
+                            enabled = settings.autoCheckUpdates,
+                            modifier = Modifier.testTag("settings_auto_check_updates_toggle"),
+                            onToggle = {
+                                scope.launch {
+                                    repository.settingsStore.setAutoCheckUpdates(!settings.autoCheckUpdates)
+                                }
+                            },
+                        )
                     }
 
                     item(key = "updates_wifi_qr") {
@@ -976,6 +1060,32 @@ fun AccountSettingsScreen(
                 onSelect = { preset ->
                     activeDialog = ActiveSettingsDialog.NONE
                     scope.launch { repository.settingsStore.setSubtitleBgOpacity(preset.opacityPercent) }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.AUDIO_BOOST_PICKER -> {
+            val currentBoost = AudioBoostPreset.fromGainDb(settings.audioBoostDb)
+            SettingsOptionPickerDialog(
+                title = "Усиление звука (Ночной режим)",
+                icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                options = AudioBoostPreset.entries.map { preset ->
+                    PickerOption(
+                        value = preset,
+                        title = preset.labelRu,
+                        subtitle = when (preset) {
+                            AudioBoostPreset.OFF -> "Стандартная громкость без усиления"
+                            AudioBoostPreset.DB_3 -> "Мягкое усиление тихих диалогов (+3 дБ)"
+                            AudioBoostPreset.DB_6 -> "Комфортная речь на низкой громкости (+6 дБ)"
+                            AudioBoostPreset.DB_9 -> "Максимальное усиление тихих дорожек (+9 дБ)"
+                        },
+                    )
+                },
+                selectedValue = currentBoost,
+                onSelect = { preset ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch { repository.settingsStore.setAudioBoostDb(preset.gainDb) }
                 },
                 onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
             )
@@ -1126,6 +1236,8 @@ private fun SettingsCategoryTab(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    showBadge: Boolean = false,
+    badgeTag: String? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
@@ -1181,6 +1293,16 @@ private fun SettingsCategoryTab(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (showBadge) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .then(if (badgeTag != null) Modifier.testTag(badgeTag) else Modifier)
+                    .clip(CircleShape)
+                    .background(if (focused) AniColors.AccentCoral else AniColors.AccentEmerald),
+            )
+        }
     }
 }
 
@@ -1222,6 +1344,7 @@ private fun SettingsFeedbackBanner(
 private fun SettingsActionRow(
     title: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     subtitle: String? = null,
     icon: ImageVector? = null,
     valueText: String? = null,
@@ -1242,7 +1365,7 @@ private fun SettingsActionRow(
     val iconTint = if (focused) AniColors.BgObsidian else AniColors.AccentCoral
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
                 val s = scaleState.value
@@ -1347,6 +1470,7 @@ private fun SettingsToggleRow(
     title: String,
     enabled: Boolean,
     onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
     subtitle: String? = null,
     icon: ImageVector? = null,
     enabledLabel: String = "Вкл",
@@ -1367,7 +1491,7 @@ private fun SettingsToggleRow(
     val iconTint = if (focused) AniColors.BgObsidian else AniColors.AccentCoral
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
                 val s = scaleState.value

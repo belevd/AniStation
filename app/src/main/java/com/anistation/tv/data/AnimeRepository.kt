@@ -7,6 +7,8 @@ import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.EpisodeProgressEntity
 import com.anistation.tv.data.local.LibraryAnimeEntity
 import com.anistation.tv.data.local.SettingsStore
+import com.anistation.tv.data.remote.GitHubUpdateChecker
+import com.anistation.tv.data.remote.ReleaseUpdateInfo
 import com.anistation.tv.data.remote.YummyAnimeProvider
 import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeItem
@@ -44,6 +46,9 @@ class AnimeRepository(
     private val db: AppDatabase,
     val settingsStore: SettingsStore,
     private val onWatchNextUpdate: ((AnimeItem, EpisodeSource, Long, Long, Boolean) -> Unit)? = null,
+    private val checkLatestRelease: suspend (String) -> Result<ReleaseUpdateInfo> = { currentVersion ->
+        GitHubUpdateChecker.checkLatestRelease(currentVersion)
+    },
 ) {
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -52,6 +57,9 @@ class AnimeRepository(
 
     @Volatile
     private var lastEpisodeCheckProfileId: String? = null
+
+    @Volatile
+    private var startupUpdateCheckedThisSession: Boolean = false
 
     val settingsFlow: Flow<AppSettings> = settingsStore.settingsFlow
 
@@ -68,6 +76,10 @@ class AnimeRepository(
 
     val watchHistoryFlow: Flow<List<AnimeWatchStateEntity>> = activeProfileIdFlow.flatMapLatest { profileId ->
         db.watchHistoryDao().observeWatchHistory(limit = 60, profileId = profileId)
+    }
+
+    val allWatchStatesFlow: Flow<List<AnimeWatchStateEntity>> = activeProfileIdFlow.flatMapLatest { profileId ->
+        db.watchHistoryDao().observeAllWatchStates(profileId = profileId)
     }
 
     val allLibraryFlow: Flow<List<LibraryAnimeEntity>> = activeProfileIdFlow.flatMapLatest { profileId ->
@@ -305,6 +317,34 @@ class AnimeRepository(
                 ?: localEntry?.listType?.let { runCatching { WatchListType.valueOf(it) }.getOrNull() },
             isFavorite = details.isFavorite || (localEntry?.isFavorite == true),
         )
+    }
+
+    suspend fun checkAppUpdateOnStartup(
+        currentVersion: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): ReleaseUpdateInfo? {
+        if (startupUpdateCheckedThisSession) return null
+        val settings = settingsStore.current()
+        if (!GitHubUpdateChecker.shouldRunSilentCheck(settings.autoCheckUpdates, settings.lastUpdateCheckAtMs, nowMs)) {
+            return null
+        }
+        startupUpdateCheckedThisSession = true
+        val result = runCatching { checkLatestRelease(currentVersion) }
+            .getOrElse { return null }
+        val info = result.getOrNull() ?: return null
+        settingsStore.saveUpdateCheckResult(nowMs, info)
+        return info.takeIf { it.hasUpdate }
+    }
+
+    suspend fun checkLatestReleaseAndCache(
+        currentVersion: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Result<ReleaseUpdateInfo> {
+        val result = checkLatestRelease(currentVersion)
+        result.onSuccess { info ->
+            settingsStore.saveUpdateCheckResult(nowMs, info)
+        }
+        return result
     }
 
     suspend fun checkForNewEpisodes(force: Boolean = false) {
