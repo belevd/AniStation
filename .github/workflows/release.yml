@@ -41,13 +41,16 @@ jobs:
             echo "KEYSTORE_FILE=release-keystore.jks" >> "$GITHUB_ENV"
           fi
 
-      - name: Run tests & build release APK
+      - name: Run unit tests
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Run release lint & build signed APK
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew testDebugUnitTest lintVitalRelease assembleRelease --no-daemon
+          ./gradlew lintVitalRelease assembleRelease --no-daemon
 
       - name: Prepare versioned APK artifact
         run: |
