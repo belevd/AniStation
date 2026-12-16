@@ -43,6 +43,18 @@ interface WatchHistoryDao {
 
     @Query("DELETE FROM episode_progress WHERE profileId = :profileId")
     suspend fun deleteEpisodeProgressForProfile(profileId: String)
+
+    @Query("SELECT * FROM anime_dubbing_preference WHERE compositeKey = :compositeKey LIMIT 1")
+    fun observeDubbingPreference(compositeKey: String): Flow<AnimeDubbingPreferenceEntity?>
+
+    @Query("SELECT * FROM anime_dubbing_preference WHERE compositeKey = :compositeKey LIMIT 1")
+    suspend fun getDubbingPreference(compositeKey: String): AnimeDubbingPreferenceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDubbingPreference(entity: AnimeDubbingPreferenceEntity)
+
+    @Query("DELETE FROM anime_dubbing_preference WHERE profileId = :profileId")
+    suspend fun deleteDubbingPreferencesForProfile(profileId: String)
 }
 
 @Dao

@@ -127,6 +127,7 @@ fun DetailsScreen(
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val watchState by repository.observeAnimeWatchState(providerId, animeId).collectAsState(initial = null)
+    val dubbingPreference by repository.observeDubbingPreference(providerId, animeId).collectAsState(initial = null)
     val episodeProgressList by repository.observeEpisodeProgress(providerId, animeId).collectAsState(initial = emptyList())
     val libraryEntry by repository.observeLibraryEntry(providerId, animeId).collectAsState(initial = null)
 
@@ -197,46 +198,55 @@ fun DetailsScreen(
         }.getOrDefault(emptyList())
     }
 
-    // Restore user's last watched translation/player group & episode chunk even if Room emits watchState after details
-    LaunchedEffect(savedState.details, watchState) {
+    // Restore user's preferred translation/player group & episode chunk whenever persisted state arrives
+    // or updates (e.g., after switching dubbing inside the player and returning to DetailsScreen).
+    LaunchedEffect(savedState.details, dubbingPreference, watchState) {
         val loaded = savedState.details ?: return@LaunchedEffect
-        val state = watchState ?: return@LaunchedEffect
-        if (savedState.restoredFromWatchState) return@LaunchedEffect
+        val pref = dubbingPreference
+        val state = watchState
+
+        val preferredSignature = when {
+            pref != null -> "pref:${pref.groupId}:${pref.translationName}:${pref.playerName}:${pref.updatedAtMs}"
+            state != null && state.lastTranslationName.isNotBlank() ->
+                "watch:${state.lastTranslationName}:${state.lastPlayerName}:${state.updatedAtMs}"
+            else -> null
+        }
 
         var resolvedGroupIndex = savedState.selectedGroupIndex
-        val lastTrans = state.lastTranslationName
-        val lastPlayer = state.lastPlayerName
-        if (lastTrans.isNotBlank() && loaded.episodeGroups.isNotEmpty()) {
-            val exactIdx = if (lastPlayer.isNotBlank()) {
-                loaded.episodeGroups.indexOfFirst {
-                    it.translationName.equals(lastTrans, ignoreCase = true) &&
-                        it.playerName.equals(lastPlayer, ignoreCase = true)
-                }
+        if (preferredSignature != null && preferredSignature != savedState.lastAppliedDubbingSignature && loaded.episodeGroups.isNotEmpty()) {
+            val idx = if (pref != null) {
+                PlayerLogic.findPreferredEpisodeGroupIndex(
+                    groups = loaded.episodeGroups,
+                    preferredGroupId = pref.groupId,
+                    preferredTranslation = pref.translationName,
+                    preferredPlayer = pref.playerName,
+                )
             } else {
-                -1
-            }
-            val idx = if (exactIdx >= 0) {
-                exactIdx
-            } else {
-                loaded.episodeGroups.indexOfFirst {
-                    it.translationName.equals(lastTrans, ignoreCase = true)
-                }
+                PlayerLogic.findPreferredEpisodeGroupIndex(
+                    groups = loaded.episodeGroups,
+                    preferredGroupId = null,
+                    preferredTranslation = state?.lastTranslationName,
+                    preferredPlayer = state?.lastPlayerName,
+                )
             }
             if (idx >= 0) {
                 resolvedGroupIndex = idx
                 savedState.selectedGroupIndex = idx
             }
+            savedState.lastAppliedDubbingSignature = preferredSignature
         }
 
-        val activeEpisodes = loaded.episodeGroups.getOrNull(resolvedGroupIndex)?.episodes.orEmpty()
-        val lastEpNum = state.lastEpisodeNumber
-        if (lastEpNum.isNotBlank() && activeEpisodes.isNotEmpty()) {
-            val epIdx = activeEpisodes.indexOfFirst { it.numberLabel == lastEpNum }
-            if (epIdx >= 0) {
-                savedState.selectedChunkIndex = epIdx / EPISODE_CHUNK_SIZE
+        if (!savedState.restoredFromWatchState && state != null) {
+            val activeEpisodes = loaded.episodeGroups.getOrNull(resolvedGroupIndex)?.episodes.orEmpty()
+            val lastEpNum = state.lastEpisodeNumber
+            if (lastEpNum.isNotBlank() && activeEpisodes.isNotEmpty()) {
+                val epIdx = activeEpisodes.indexOfFirst { it.numberLabel == lastEpNum }
+                if (epIdx >= 0) {
+                    savedState.selectedChunkIndex = epIdx / EPISODE_CHUNK_SIZE
+                }
             }
+            savedState.restoredFromWatchState = true
         }
-        savedState.restoredFromWatchState = true
     }
 
     // Restore focus cleanly when returning to this DetailsScreen from player or nested anime
@@ -884,6 +894,9 @@ fun DetailsScreen(
                 onSelect = { idx ->
                     savedState.selectedGroupIndex = idx
                     savedState.restoredFromWatchState = true
+                    groups.getOrNull(idx)?.let { chosenGroup ->
+                        repository.saveDubbingPreferenceAsync(providerId, animeId, chosenGroup)
+                    }
                     val newEpisodes = groups.getOrNull(idx)?.episodes.orEmpty()
                     val newChunkCount = ((newEpisodes.size + EPISODE_CHUNK_SIZE - 1) / EPISODE_CHUNK_SIZE).coerceAtLeast(1)
                     val targetEpNum = watchState?.lastEpisodeNumber

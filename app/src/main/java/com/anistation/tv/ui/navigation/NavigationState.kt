@@ -130,6 +130,7 @@ class DetailsScreenState {
     var selectedGroupIndex by mutableIntStateOf(0)
     var selectedChunkIndex by mutableIntStateOf(0)
     var restoredFromWatchState by mutableStateOf(false)
+    var lastAppliedDubbingSignature by mutableStateOf<String?>(null)
     var lastFocusedEpisodeKey by mutableStateOf<String?>(null)
     val listState = LazyListState()
 }

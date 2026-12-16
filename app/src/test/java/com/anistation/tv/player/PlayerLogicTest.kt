@@ -1,7 +1,9 @@
 package com.anistation.tv.player
 
+import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.FillerGuide
+import com.anistation.tv.domain.model.TimelinePreviewTiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -601,6 +603,98 @@ class PlayerLogicTest {
         assertEquals(SubtitleBgPreset.SEMI, SubtitleBgPreset.fromOpacity(-1))
         assertEquals(SubtitleBgPreset.SEMI, SubtitleBgPreset.fromOpacity(50))
         assertEquals(SubtitleBgPreset.SEMI, SubtitleBgPreset.fromOpacity(100))
+    }
+
+    // endregion
+
+    // region findPreferredEpisodeGroupIndex (#26)
+
+    @Test
+    fun findPreferredEpisodeGroupIndex_prioritizesGroupIdThenExactPairThenTranslation() {
+        val ep = listOf(episode(1.0, "1"))
+        val groups = listOf(
+            EpisodeGroup("AniLibria::Kodik", "AniLibria", "Kodik", ep),
+            EpisodeGroup("Субтитры Манипулятор::Kodik", "Субтитры Манипулятор", "Kodik", ep),
+            EpisodeGroup("Субтитры Манипулятор::CVH", "Субтитры Манипулятор", "CVH", ep),
+        )
+
+        // Exact groupId match
+        assertEquals(
+            2,
+            PlayerLogic.findPreferredEpisodeGroupIndex(groups, "Субтитры Манипулятор::CVH", "Субтитры Манипулятор", "CVH"),
+        )
+        // Exact translation + player match without groupId
+        assertEquals(
+            1,
+            PlayerLogic.findPreferredEpisodeGroupIndex(groups, null, "субтитры манипулятор", "kodik"),
+        )
+        // Fallback to translation match when preferred player disappeared
+        assertEquals(
+            1,
+            PlayerLogic.findPreferredEpisodeGroupIndex(groups, "Субтитры Манипулятор::Alloha", "Субтитры Манипулятор", "Alloha"),
+        )
+        // Missing dubbing returns -1 so UI falls back gracefully
+        assertEquals(
+            -1,
+            PlayerLogic.findPreferredEpisodeGroupIndex(groups, "Missing::Kodik", "Missing", "Kodik"),
+        )
+    }
+
+    // endregion
+
+    // region Timeline scrub & preview tile math (#28)
+
+    @Test
+    fun resolvePreviewTileCoordinate_mapsPositionsToZeroPaddedSheetsAndGridCells() {
+        val tiles = TimelinePreviewTiles(
+            pattern = "https://cdn.example/tiles{index}.jpg",
+            intervalSec = 5,
+            columns = 5,
+            rows = 5,
+            tileWidthPx = 160,
+        )
+
+        val atStart = PlayerLogic.resolvePreviewTileCoordinate(tiles, 0L)!!
+        assertEquals(1, atStart.sheetIndex)
+        assertEquals("https://cdn.example/tiles0001.jpg", atStart.sheetUrl)
+        assertEquals(0, atStart.column)
+        assertEquals(0, atStart.row)
+
+        val at10s = PlayerLogic.resolvePreviewTileCoordinate(tiles, 10_000L)!!
+        assertEquals(1, at10s.sheetIndex)
+        assertEquals(1, at10s.column)
+        assertEquals(0, at10s.row)
+
+        // 25th frame (125s) is the bottom-right cell of sheet 1
+        val at125s = PlayerLogic.resolvePreviewTileCoordinate(tiles, 125_000L)!!
+        assertEquals(1, at125s.sheetIndex)
+        assertEquals(4, at125s.column)
+        assertEquals(4, at125s.row)
+
+        // 26th frame (130s) wraps cleanly to sheet 2, cell (0, 0)
+        val at130s = PlayerLogic.resolvePreviewTileCoordinate(tiles, 130_000L)!!
+        assertEquals(2, at130s.sheetIndex)
+        assertEquals("https://cdn.example/tiles0002.jpg", at130s.sheetUrl)
+        assertEquals(0, at130s.column)
+        assertEquals(0, at130s.row)
+
+        // Invalid tiles config returns null safely
+        assertNull(
+            PlayerLogic.resolvePreviewTileCoordinate(
+                tiles.copy(intervalSec = 0),
+                10_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun computeTimelineScrubStepSec_acceleratesSmoothlyAndClampsShortVideos() {
+        assertEquals(5, PlayerLogic.computeTimelineScrubStepSec(1, 1_440_000L))
+        assertEquals(10, PlayerLogic.computeTimelineScrubStepSec(5, 1_440_000L))
+        assertEquals(30, PlayerLogic.computeTimelineScrubStepSec(12, 1_440_000L))
+        assertEquals(60, PlayerLogic.computeTimelineScrubStepSec(20, 1_440_000L))
+        // Short clip <= 3 min caps at 10s
+        assertEquals(10, PlayerLogic.computeTimelineScrubStepSec(20, 120_000L))
     }
 
     // endregion

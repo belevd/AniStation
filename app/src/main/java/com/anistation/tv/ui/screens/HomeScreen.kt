@@ -47,9 +47,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -110,8 +112,20 @@ fun HomeScreen(
 
     var reloadJob by remember { mutableStateOf<Job?>(null) }
     var requestSeq by remember { mutableIntStateOf(0) }
+    var heroHasFocus by remember { mutableStateOf(false) }
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
+
+    // #33: Whenever D-pad focus enters the HeroBanner from below, scroll the LazyColumn all the way
+    // back to (0, 0) so the entire banner (artwork, title, metadata, and buttons) is visible at once.
+    LaunchedEffect(heroHasFocus) {
+        if (heroHasFocus) {
+            withFrameNanos {}
+            if (state.listState.firstVisibleItemIndex > 0 || state.listState.firstVisibleItemScrollOffset > 0) {
+                state.listState.animateScrollToItem(index = 0, scrollOffset = 0)
+            }
+        }
+    }
 
     fun reload(force: Boolean = false) {
         val signature = "${state.selectedProviderFilter}|${settings.enabledProviders.sorted().joinToString(",")}"
@@ -209,6 +223,7 @@ fun HomeScreen(
                 itemProvider = { state.heroItem },
                 watchFocusRequester = requesterFor("hero:watch"),
                 detailsFocusRequester = requesterFor("hero:details"),
+                onFocusAreaChanged = { hasFocus -> heroHasFocus = hasFocus },
                 onOpen = { item, key ->
                     state.lastFocusedKey = key
                     onOpenAnime(item.providerId, item.id)
@@ -487,6 +502,7 @@ private fun HeroBanner(
     itemProvider: () -> AnimeItem?,
     watchFocusRequester: FocusRequester,
     detailsFocusRequester: FocusRequester,
+    onFocusAreaChanged: (Boolean) -> Unit,
     onOpen: (AnimeItem, String) -> Unit,
     onOpenSearch: () -> Unit,
 ) {
@@ -496,6 +512,8 @@ private fun HeroBanner(
             .fillMaxWidth()
             .height(256.dp)
             .padding(horizontal = 32.dp, vertical = 10.dp)
+            .testTag("home_hero_banner")
+            .onFocusChanged { onFocusAreaChanged(it.hasFocus) }
             .clip(HeroCardShape)
             .background(AniColors.BgSurface)
             .border(1.dp, AniColors.BorderSubtle, HeroCardShape),
@@ -615,7 +633,9 @@ private fun HeroBanner(
                         text = "Смотреть",
                         icon = Icons.Rounded.PlayArrow,
                         primary = true,
-                        modifier = Modifier.focusRequester(watchFocusRequester),
+                        modifier = Modifier
+                            .focusRequester(watchFocusRequester)
+                            .testTag("home_hero_watch_button"),
                         onClick = { onOpen(item, "hero:watch") },
                     )
                     TvActionButton(

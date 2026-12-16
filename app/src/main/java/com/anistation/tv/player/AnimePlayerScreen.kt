@@ -14,6 +14,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +23,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -80,14 +83,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -113,12 +121,29 @@ import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.remote.NetworkHelper
 import com.anistation.tv.domain.model.FillerGuide
 import com.anistation.tv.domain.model.StreamResolution
+import com.anistation.tv.domain.model.TimelinePreviewTiles
 import com.anistation.tv.domain.model.VideoStream
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.formatTimeMs
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+private enum class ControlsFocusTarget {
+    PLAY_PAUSE,
+    EPISODES_BUTTON,
+    SETTINGS_BUTTON,
+    TIMELINE,
+}
+
+private enum class SettingsRowTarget {
+    DEFAULT,
+    DUBBING,
+    QUALITY,
+    SUBTITLES,
+    SLEEP,
+}
 
 private sealed interface PlayerQualityOption {
     val id: String
@@ -266,6 +291,11 @@ fun AnimePlayerScreen(
 
     var availableStreams by remember { mutableStateOf<List<VideoStream>>(emptyList()) }
     var selectedStream by remember { mutableStateOf<VideoStream?>(null) }
+    var previewTiles by remember { mutableStateOf<TimelinePreviewTiles?>(null) }
+    val previewLoader = remember(previewTiles) { previewTiles?.let { TimelinePreviewLoader(it) } }
+    DisposableEffect(previewLoader) {
+        onDispose { previewLoader?.clear() }
+    }
     var hlsTrackOptions by remember { mutableStateOf<List<PlayerQualityOption.HlsTrackChoice>>(emptyList()) }
     var selectedHlsTrackHeight by remember { mutableStateOf<Int?>(null) } // null = Auto adaptive
     var activeVideoHeight by remember { mutableIntStateOf(0) }
@@ -288,6 +318,27 @@ fun AnimePlayerScreen(
     var showSleepMenu by remember { mutableStateOf(false) }
     var showSettingsDrawer by remember { mutableStateOf(false) }
     var returnToSettingsOnSubClose by remember { mutableStateOf(false) }
+    var controlsFocusTarget by remember { mutableStateOf(ControlsFocusTarget.PLAY_PAUSE) }
+    var settingsRowFocusTarget by remember { mutableStateOf(SettingsRowTarget.DEFAULT) }
+    var focusRestoreSeq by remember { mutableIntStateOf(0) }
+    var skipOpeningButtonFocused by remember { mutableStateOf(false) }
+    var endingButtonFocused by remember { mutableStateOf(false) }
+    var countdownCardFocused by remember { mutableStateOf(false) }
+
+    // Timeline scrub state (#28)
+    var isTimelineFocused by remember { mutableStateOf(false) }
+    var scrubPositionMs by remember { mutableStateOf<Long?>(null) }
+    var scrubDirection by remember { mutableIntStateOf(0) }
+    var scrubLastEventTs by remember { mutableLongStateOf(0L) }
+    var scrubBurstCount by remember { mutableIntStateOf(0) }
+    var loadedPreviewFrame by remember { mutableStateOf<TimelinePreviewFrame?>(null) }
+    var isLoadingPreviewFrame by remember { mutableStateOf(false) }
+
+    // Non-interactive quick-seek HUD state when controls are hidden (#29)
+    var quickSeekHudText by remember { mutableStateOf<String?>(null) }
+    var quickSeekHudTargetMs by remember { mutableLongStateOf(0L) }
+    var quickSeekHudSeq by remember { mutableIntStateOf(0) }
+
     var sleepTimerMode by remember { mutableStateOf(SleepTimerMode.OFF) }
     var sleepRemainingSec by remember { mutableIntStateOf(0) }
     var sleepRemainingEpisodes by remember { mutableIntStateOf(0) }
@@ -297,7 +348,6 @@ fun AnimePlayerScreen(
     var lastSeekDirection by remember { mutableIntStateOf(0) }
     var lastSeekEventTs by remember { mutableLongStateOf(0L) }
     var seekBurstCount by remember { mutableIntStateOf(0) }
-    var lastSeekFromDpad by remember { mutableStateOf(false) }
     var resumeToast by remember { mutableStateOf<String?>(null) }
     var resumeToastSeq by remember { mutableIntStateOf(0) }
     var nextEpisodeCountdown by remember { mutableIntStateOf(-1) }
@@ -306,6 +356,9 @@ fun AnimePlayerScreen(
     var endingAutoCountdownStarted by remember { mutableStateOf(false) }
 
     val playPauseFocus = remember { FocusRequester() }
+    val episodesButtonFocus = remember { FocusRequester() }
+    val settingsButtonFocus = remember { FocusRequester() }
+    val timelineFocus = remember { FocusRequester() }
     val topBarBackFocus = remember { FocusRequester() }
     val rootFocus = remember { FocusRequester() }
     val qualityMenuFocus = remember { FocusRequester() }
@@ -315,6 +368,10 @@ fun AnimePlayerScreen(
     val dubbingDrawerFocus = remember { FocusRequester() }
     val episodeDrawerFocus = remember { FocusRequester() }
     val settingsDrawerFocus = remember { FocusRequester() }
+    val settingsDubbingFocus = remember { FocusRequester() }
+    val settingsQualityFocus = remember { FocusRequester() }
+    val settingsSubtitlesFocus = remember { FocusRequester() }
+    val settingsSleepFocus = remember { FocusRequester() }
     val errorPrimaryFocus = remember { FocusRequester() }
 
     val exoPlayer = remember {
@@ -323,17 +380,25 @@ fun AnimePlayerScreen(
         }
     }
 
-    fun touchControls() {
+    fun touchControls(target: ControlsFocusTarget? = null) {
+        if (target != null) {
+            controlsFocusTarget = target
+        }
+        val wasHidden = !showControls
         showControls = true
         lastInteractionTs = System.currentTimeMillis()
+        if (!wasHidden && target != null) {
+            focusRestoreSeq += 1
+        }
     }
 
-    fun closeSubMenuToSettingsOrControls() {
+    fun closeSubMenuToSettingsOrControls(settingsRow: SettingsRowTarget = SettingsRowTarget.DEFAULT) {
         if (returnToSettingsOnSubClose) {
             returnToSettingsOnSubClose = false
+            settingsRowFocusTarget = settingsRow
             showSettingsDrawer = true
         } else {
-            touchControls()
+            touchControls(ControlsFocusTarget.PLAY_PAUSE)
         }
     }
 
@@ -342,7 +407,7 @@ fun AnimePlayerScreen(
         resumeToastSeq += 1
     }
 
-    fun performSmartSeek(direction: Int, fromHiddenDpad: Boolean = false) {
+    fun performSmartSeek(direction: Int, openControls: Boolean) {
         val now = System.currentTimeMillis()
         if (now - lastSeekEventTs <= PlayerLogic.SEEK_BURST_WINDOW_MS && lastSeekDirection == direction) {
             seekBurstCount += 1
@@ -351,7 +416,6 @@ fun AnimePlayerScreen(
         }
         lastSeekDirection = direction
         lastSeekEventTs = now
-        lastSeekFromDpad = fromHiddenDpad
 
         val stepSec = PlayerLogic.computeAcceleratedSeekStepSec(seekBurstCount)
         val deltaMs = direction * stepSec * 1000L
@@ -362,8 +426,14 @@ fun AnimePlayerScreen(
         exoPlayer.seekTo(targetMs)
         positionMs = targetMs
         val sign = if (direction > 0) "+" else "-"
-        showToast("$sign$stepSec сек")
-        touchControls()
+        if (openControls) {
+            showToast("$sign$stepSec сек")
+            touchControls()
+        } else {
+            quickSeekHudText = "$sign$stepSec сек"
+            quickSeekHudTargetMs = targetMs
+            quickSeekHudSeq += 1
+        }
     }
 
     fun persistProgressNow(pushCloud: Boolean, markCompleted: Boolean = false) {
@@ -576,6 +646,12 @@ fun AnimePlayerScreen(
         useWebViewFallback = false
         availableStreams = emptyList()
         selectedStream = null
+        previewTiles = null
+        scrubPositionMs = null
+        isTimelineFocused = false
+        loadedPreviewFrame = null
+        isLoadingPreviewFrame = false
+        quickSeekHudText = null
         fallbackIframeUrl = ep.iframeUrl?.let { NetworkHelper.normalizeUrl(it) }
         nextEpisodeCountdown = -1
         openingSkippedForEpisode = false
@@ -585,7 +661,6 @@ fun AnimePlayerScreen(
         lastSeekDirection = 0
         lastSeekEventTs = 0L
         seekBurstCount = 0
-        lastSeekFromDpad = false
         positionMs = preservedSeek ?: 0L
         durationMs = 0L
         resolveStatus = "Загрузка серии ${ep.numberLabel}..."
@@ -604,6 +679,7 @@ fun AnimePlayerScreen(
         when (val resolution = repository.resolveStream(request.anime.providerId, ep)) {
             is StreamResolution.Direct -> {
                 availableStreams = resolution.streams
+                previewTiles = resolution.previewTiles
                 fallbackIframeUrl = resolution.fallbackIframeUrl ?: fallbackIframeUrl
                 val chosen = pickPreferredStream(resolution.streams, settings.preferredQuality)
                 selectedStream = chosen
@@ -661,6 +737,41 @@ fun AnimePlayerScreen(
         }
     }
 
+    // Auto-clear non-interactive quick-seek HUD (#29)
+    LaunchedEffect(quickSeekHudSeq) {
+        if (quickSeekHudText != null) {
+            delay(1500)
+            quickSeekHudText = null
+        }
+    }
+
+    // Load cropped sprite-sheet preview frame while scrubbing along timeline (#28).
+    // Uses coordinate-scoped coroutine cancellation so stale frames can never overwrite newer ones.
+    val activeScrubCoord = remember(scrubPositionMs, previewTiles, isTimelineFocused) {
+        val target = scrubPositionMs
+        val tiles = previewTiles
+        if (isTimelineFocused && target != null && tiles != null) {
+            PlayerLogic.resolvePreviewTileCoordinate(tiles, target)
+        } else {
+            null
+        }
+    }
+    LaunchedEffect(activeScrubCoord, previewLoader) {
+        if (activeScrubCoord == null || previewLoader == null) {
+            loadedPreviewFrame = null
+            isLoadingPreviewFrame = false
+            return@LaunchedEffect
+        }
+        if (loadedPreviewFrame?.frameIndex == activeScrubCoord.frameIndex) {
+            isLoadingPreviewFrame = false
+            return@LaunchedEffect
+        }
+        isLoadingPreviewFrame = true
+        val frame = previewLoader.loadFrame(activeScrubCoord)
+        loadedPreviewFrame = frame?.takeIf { it.frameIndex == activeScrubCoord.frameIndex }
+        isLoadingPreviewFrame = false
+    }
+
     // Time-based sleep timer countdown
     LaunchedEffect(sleepTimerMode, sleepTimerTriggered) {
         if (sleepTimerMode.durationMinutes == null || sleepTimerTriggered) return@LaunchedEffect
@@ -706,9 +817,11 @@ fun AnimePlayerScreen(
                 }
             }
 
-            // Auto-hide controls after 5s of inactivity while playing
+            // Auto-hide controls after 5s of inactivity while playing (never while scrubbing timeline)
             if (
                 showControls &&
+                !isTimelineFocused &&
+                scrubPositionMs == null &&
                 !showEpisodeDrawer &&
                 !showDubbingDrawer &&
                 !showQualityMenu &&
@@ -803,6 +916,41 @@ fun AnimePlayerScreen(
         }
     }
 
+    // Safeguard: if a floating Skip Opening / Next Episode button disappears while focused (#24),
+    // restore focus immediately to the active controls or root anchor so the remote never goes dead.
+    LaunchedEffect(inOpeningWindow, showControls, isAnyOverlayOpen) {
+        if (!inOpeningWindow && skipOpeningButtonFocused) {
+            skipOpeningButtonFocused = false
+            if (showControls && !isAnyOverlayOpen) {
+                controlsFocusTarget = ControlsFocusTarget.PLAY_PAUSE
+            }
+            focusRestoreSeq += 1
+        }
+    }
+    LaunchedEffect(inEndingWindow, endingDismissedForEpisode, nextEpisodeCountdown, showControls, isAnyOverlayOpen) {
+        val endingBtnVisible = inEndingWindow &&
+            !endingDismissedForEpisode &&
+            !useWebViewFallback &&
+            !isAnyOverlayOpen &&
+            hasNextEpisode &&
+            nextEpisodeCountdown < 0
+        if (!endingBtnVisible && endingButtonFocused) {
+            endingButtonFocused = false
+            if (showControls && !isAnyOverlayOpen) {
+                controlsFocusTarget = ControlsFocusTarget.PLAY_PAUSE
+            }
+            focusRestoreSeq += 1
+        }
+        val countdownVisible = nextEpisodeCountdown >= 0 && hasNextEpisode && !isAnyOverlayOpen
+        if (!countdownVisible && countdownCardFocused) {
+            countdownCardFocused = false
+            if (showControls && !isAnyOverlayOpen) {
+                controlsFocusTarget = ControlsFocusTarget.PLAY_PAUSE
+            }
+            focusRestoreSeq += 1
+        }
+    }
+
     BackHandler {
         when {
             sleepTimerTriggered -> {
@@ -811,35 +959,49 @@ fun AnimePlayerScreen(
             }
             showSubtitleMenu -> {
                 showSubtitleMenu = false
-                closeSubMenuToSettingsOrControls()
+                closeSubMenuToSettingsOrControls(SettingsRowTarget.SUBTITLES)
             }
             showSleepMenu -> {
                 showSleepMenu = false
-                closeSubMenuToSettingsOrControls()
+                closeSubMenuToSettingsOrControls(SettingsRowTarget.SLEEP)
             }
             showDubbingDrawer -> {
                 showDubbingDrawer = false
-                closeSubMenuToSettingsOrControls()
+                closeSubMenuToSettingsOrControls(SettingsRowTarget.DUBBING)
             }
             showQualityMenu -> {
                 showQualityMenu = false
-                closeSubMenuToSettingsOrControls()
+                closeSubMenuToSettingsOrControls(SettingsRowTarget.QUALITY)
             }
             showSettingsDrawer -> {
                 showSettingsDrawer = false
                 returnToSettingsOnSubClose = false
-                touchControls()
+                settingsRowFocusTarget = SettingsRowTarget.DEFAULT
+                touchControls(ControlsFocusTarget.SETTINGS_BUTTON)
             }
             showEpisodeDrawer -> {
                 showEpisodeDrawer = false
-                touchControls()
+                touchControls(ControlsFocusTarget.EPISODES_BUTTON)
+            }
+            isTimelineFocused || scrubPositionMs != null -> {
+                scrubPositionMs = null
+                isTimelineFocused = false
+                touchControls(ControlsFocusTarget.PLAY_PAUSE)
             }
             nextEpisodeCountdown >= 0 -> {
                 nextEpisodeCountdown = -1
                 endingDismissedForEpisode = true
+                if (showControls) {
+                    touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                } else {
+                    focusRestoreSeq += 1
+                }
             }
-            isPlaying && showControls && !isResolving && errorMessage == null && !useWebViewFallback -> {
-                lastSeekFromDpad = false
+            showControls && !isResolving && errorMessage == null && !useWebViewFallback -> {
+                // #30: Explicitly hide controls panel (both when playing AND when paused, without unpausing).
+                // A subsequent Back press when controls are hidden exits to DetailsScreen.
+                scrubPositionMs = null
+                isTimelineFocused = false
                 showControls = false
             }
             else -> {
@@ -860,6 +1022,7 @@ fun AnimePlayerScreen(
         showEpisodeDrawer,
         errorMessage,
         useWebViewFallback,
+        focusRestoreSeq,
     ) {
         when {
             sleepTimerTriggered -> {
@@ -880,7 +1043,18 @@ fun AnimePlayerScreen(
             }
             showSettingsDrawer -> {
                 withFrameNanos {}
-                runCatching { settingsDrawerFocus.requestFocus() }
+                val targetRequester = when (settingsRowFocusTarget) {
+                    SettingsRowTarget.DUBBING -> settingsDubbingFocus
+                    SettingsRowTarget.QUALITY -> settingsQualityFocus
+                    SettingsRowTarget.SUBTITLES -> settingsSubtitlesFocus
+                    SettingsRowTarget.SLEEP -> settingsSleepFocus
+                    SettingsRowTarget.DEFAULT -> settingsDrawerFocus
+                }
+                val focused = runCatching { targetRequester.requestFocus() }.isSuccess
+                if (!focused) {
+                    runCatching { settingsDrawerFocus.requestFocus() }
+                }
+                settingsRowFocusTarget = SettingsRowTarget.DEFAULT
             }
             showDubbingDrawer || showEpisodeDrawer -> Unit // Focused inside drawer after LazyColumn composes
             errorMessage != null -> {
@@ -893,9 +1067,24 @@ fun AnimePlayerScreen(
             }
             showControls -> {
                 withFrameNanos {}
-                runCatching { playPauseFocus.requestFocus() }
+                val targetRequester = when (controlsFocusTarget) {
+                    ControlsFocusTarget.PLAY_PAUSE -> playPauseFocus
+                    ControlsFocusTarget.EPISODES_BUTTON -> episodesButtonFocus
+                    ControlsFocusTarget.SETTINGS_BUTTON -> settingsButtonFocus
+                    ControlsFocusTarget.TIMELINE -> timelineFocus
+                }
+                val focused = runCatching { targetRequester.requestFocus() }.isSuccess
+                if (!focused) {
+                    withFrameNanos {}
+                    runCatching { targetRequester.requestFocus() }
+                        .onFailure { runCatching { playPauseFocus.requestFocus() } }
+                }
+                controlsFocusTarget = ControlsFocusTarget.PLAY_PAUSE
             }
-            else -> runCatching { rootFocus.requestFocus() }
+            else -> {
+                withFrameNanos {}
+                runCatching { rootFocus.requestFocus() }
+            }
         }
     }
 
@@ -929,8 +1118,6 @@ fun AnimePlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusRequester(rootFocus)
-            .focusable()
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val code = event.nativeKeyEvent.keyCode
@@ -946,107 +1133,106 @@ fun AnimePlayerScreen(
                 if (!showControls && noModalOpen && !useWebViewFallback && errorMessage == null) {
                     when (code) {
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 250L) {
+                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 220L) {
                                 return@onPreviewKeyEvent true
                             }
                             if (!isResolving) {
-                                performSmartSeek(direction = +1, fromHiddenDpad = true)
+                                performSmartSeek(direction = +1, openControls = false)
                             }
                             return@onPreviewKeyEvent true
                         }
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 250L) {
+                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 220L) {
                                 return@onPreviewKeyEvent true
                             }
                             if (!isResolving) {
-                                performSmartSeek(direction = -1, fromHiddenDpad = true)
+                                performSmartSeek(direction = -1, openControls = false)
                             }
                             return@onPreviewKeyEvent true
                         }
                         KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 250L) {
+                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 220L) {
                                 return@onPreviewKeyEvent true
                             }
                             if (!isResolving) {
-                                performSmartSeek(direction = +1, fromHiddenDpad = false)
+                                performSmartSeek(direction = +1, openControls = false)
                             }
                             return@onPreviewKeyEvent true
                         }
                         KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 250L) {
+                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 220L) {
                                 return@onPreviewKeyEvent true
                             }
                             if (!isResolving) {
-                                performSmartSeek(direction = -1, fromHiddenDpad = false)
+                                performSmartSeek(direction = -1, openControls = false)
                             }
                             return@onPreviewKeyEvent true
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE -> {
-                            lastSeekFromDpad = false
                             if (inOpeningWindow && activeEp?.openingEndSec != null) {
-                                exoPlayer.seekTo(activeEp.openingEndSec * 1000L)
+                                val targetMs = activeEp.openingEndSec * 1000L
+                                exoPlayer.seekTo(targetMs)
+                                positionMs = targetMs
                                 openingSkippedForEpisode = true
                                 showToast("Опенинг пропущен")
+                                focusRestoreSeq += 1
                             } else if ((nextEpisodeCountdown >= 0 || (inEndingWindow && !endingDismissedForEpisode)) && hasNextEpisode) {
                                 advanceToNextPlayableEpisode(markCompleted = true)
                             } else {
-                                touchControls()
+                                touchControls(ControlsFocusTarget.PLAY_PAUSE)
                             }
                             return@onPreviewKeyEvent true
                         }
                         KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
-                            lastSeekFromDpad = false
-                            touchControls()
+                            quickSeekHudText = null
+                            touchControls(ControlsFocusTarget.PLAY_PAUSE)
                             return@onPreviewKeyEvent true
                         }
-                    }
-                } else if (showControls && noModalOpen && !useWebViewFallback && errorMessage == null) {
-                    val inHiddenSeekBurst = lastSeekFromDpad &&
-                        (System.currentTimeMillis() - lastSeekEventTs <= PlayerLogic.SEEK_BURST_WINDOW_MS)
-                    if (inHiddenSeekBurst && (code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_DPAD_LEFT)) {
-                        if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 250L) {
-                            return@onPreviewKeyEvent true
-                        }
-                        if (!isResolving) {
-                            performSmartSeek(
-                                direction = if (code == KeyEvent.KEYCODE_DPAD_RIGHT) +1 else -1,
-                                fromHiddenDpad = true,
-                            )
-                        }
-                        return@onPreviewKeyEvent true
-                    } else if (
-                        code == KeyEvent.KEYCODE_DPAD_UP ||
-                        code == KeyEvent.KEYCODE_DPAD_DOWN ||
-                        code == KeyEvent.KEYCODE_DPAD_CENTER ||
-                        code == KeyEvent.KEYCODE_ENTER
-                    ) {
-                        lastSeekFromDpad = false
                     }
                 }
 
                 when (code) {
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         if (noModalOpen && !useWebViewFallback && !isResolving && errorMessage == null) {
-                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 250L) {
+                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 220L) {
                                 return@onPreviewKeyEvent true
                             }
-                            performSmartSeek(direction = +1, fromHiddenDpad = false)
+                            performSmartSeek(direction = +1, openControls = showControls)
                         }
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         if (noModalOpen && !useWebViewFallback && !isResolving && errorMessage == null) {
-                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 250L) {
+                            if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 220L) {
                                 return@onPreviewKeyEvent true
                             }
-                            performSmartSeek(direction = -1, fromHiddenDpad = false)
+                            performSmartSeek(direction = -1, openControls = showControls)
                         }
                         true
                     }
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                         if (!sleepTimerTriggered) {
-                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                            touchControls()
+                            if (exoPlayer.isPlaying) {
+                                exoPlayer.pause()
+                                touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                            } else {
+                                exoPlayer.play()
+                                if (showControls) touchControls()
+                            }
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                        if (!sleepTimerTriggered) {
+                            exoPlayer.pause()
+                            touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        if (!sleepTimerTriggered) {
+                            exoPlayer.play()
+                            if (showControls) touchControls()
                         }
                         true
                     }
@@ -1070,6 +1256,18 @@ fun AnimePlayerScreen(
                 }
             },
     ) {
+        // Sibling focus anchor when controls & overlays are hidden.
+        // MUST be a sibling (not an ancestor modifier on the outer Box) so Compose's FocusDirection.Exit
+        // on KEYCODE_BACK never intercepts the first Back press when a child button or settings row is focused (#30).
+        Box(
+            modifier = Modifier
+                .size(1.dp)
+                .focusRequester(rootFocus)
+                .focusProperties {
+                    canFocus = !showControls && !isAnyOverlayOpen && errorMessage == null
+                }
+                .focusable(),
+        )
         // 1. Video Surface (Native Media3 ExoPlayer OR WebView fallback)
         if (useWebViewFallback && fallbackIframeUrl != null) {
             if (!sleepTimerTriggered) {
@@ -1150,6 +1348,61 @@ fun AnimePlayerScreen(
                     .padding(horizontal = 18.dp, vertical = 8.dp),
             ) {
                 Text(resumeToast.orEmpty(), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            }
+        }
+
+        // 3b. Brief non-interactive Quick-Seek HUD when controls are hidden (#29)
+        AnimatedVisibility(
+            visible = !showControls && quickSeekHudText != null && !isAnyOverlayOpen && errorMessage == null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 44.dp),
+        ) {
+            val hudProgress = if (durationMs > 0L) (quickSeekHudTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+            Column(
+                modifier = Modifier
+                    .width(340.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xDD090B12))
+                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = quickSeekHudText.orEmpty(),
+                        color = AniColors.AccentCoral,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                    )
+                    Text(
+                        text = "${formatTimeMs(quickSeekHudTargetMs)} / ${formatTimeMs(durationMs)}",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.22f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(hudProgress)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(AniColors.AccentCoral),
+                    )
+                }
             }
         }
 
@@ -1305,7 +1558,7 @@ fun AnimePlayerScreen(
                     }
                 }
 
-                // Bottom Bar (for Native ExoPlayer — max 8 buttons in one clean horizontal row)
+                // Bottom Bar (for Native ExoPlayer — focusable timeline + clean transport row)
                 if (!useWebViewFallback) {
                     Column(
                         modifier = Modifier
@@ -1313,38 +1566,75 @@ fun AnimePlayerScreen(
                             .align(Alignment.BottomStart)
                             .padding(horizontal = 32.dp, vertical = 24.dp),
                     ) {
-                        // Timeline Bar
-                        val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(formatTimeMs(positionMs), fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                            Spacer(Modifier.width(14.dp))
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(7.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color.White.copy(alpha = 0.25f)),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(progress)
-                                        .fillMaxHeight()
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(AniColors.AccentCoral),
-                                )
-                            }
-                            Spacer(Modifier.width(14.dp))
-                            Text(formatTimeMs(durationMs), fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFFCBD5E1))
-                        }
+                        // Focusable Timeline Bar with Frame Preview (#28)
+                        PlayerTimelineScrubBar(
+                            positionMs = positionMs,
+                            durationMs = durationMs,
+                            scrubPositionMs = scrubPositionMs,
+                            isFocused = isTimelineFocused,
+                            previewFrame = loadedPreviewFrame,
+                            expectedFrameIndex = activeScrubCoord?.frameIndex,
+                            isLoadingPreview = isLoadingPreviewFrame,
+                            hasPreviewTiles = previewTiles != null,
+                            focusRequester = timelineFocus,
+                            downFocusRequester = playPauseFocus,
+                            onFocusChanged = { focused ->
+                                isTimelineFocused = focused
+                                if (focused) {
+                                    lastInteractionTs = System.currentTimeMillis()
+                                    if (scrubPositionMs == null) {
+                                        scrubPositionMs = positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
+                                    }
+                                    scrubBurstCount = 0
+                                } else {
+                                    // Leaving timeline without OK cancels scrub without seeking
+                                    scrubPositionMs = null
+                                    scrubBurstCount = 0
+                                }
+                            },
+                            onScrubStep = { direction ->
+                                if (durationMs > 0L) {
+                                    val now = System.currentTimeMillis()
+                                    if (now - scrubLastEventTs < 95L) return@PlayerTimelineScrubBar
+                                    if (now - scrubLastEventTs <= 650L && scrubDirection == direction) {
+                                        scrubBurstCount += 1
+                                    } else {
+                                        scrubBurstCount = 1
+                                    }
+                                    scrubDirection = direction
+                                    scrubLastEventTs = now
+                                    lastInteractionTs = now
+                                    val stepSec = PlayerLogic.computeTimelineScrubStepSec(scrubBurstCount, durationMs)
+                                    val baseMs = scrubPositionMs ?: positionMs
+                                    scrubPositionMs = (baseMs + direction * stepSec * 1000L).coerceIn(0L, durationMs)
+                                }
+                            },
+                            onConfirmScrub = {
+                                val targetMs = scrubPositionMs
+                                if (targetMs != null && durationMs > 0L) {
+                                    val clamped = targetMs.coerceIn(0L, durationMs)
+                                    exoPlayer.seekTo(clamped)
+                                    positionMs = clamped
+                                    showToast("Перемотка на ${formatTimeMs(clamped)}")
+                                }
+                                scrubPositionMs = null
+                                scrubBurstCount = 0
+                                touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                            },
+                            onCancelScrub = {
+                                scrubPositionMs = null
+                                scrubBurstCount = 0
+                                touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                            },
+                        )
 
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(14.dp))
 
-                        // Transport Buttons Row (6 primary transport + 2 drawer triggers)
+                        // Transport Buttons Row (clean row without +85s button — #27)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusProperties { up = timelineFocus },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
@@ -1356,6 +1646,7 @@ fun AnimePlayerScreen(
                                     icon = Icons.Rounded.SkipPrevious,
                                     contentDescription = "Предыдущая серия",
                                     enabled = currentIndex > 0,
+                                    modifier = Modifier.focusProperties { up = timelineFocus },
                                     onClick = {
                                         persistProgressNow(pushCloud = true)
                                         currentIndex -= 1
@@ -1365,15 +1656,18 @@ fun AnimePlayerScreen(
                                 PlayerIconButton(
                                     icon = Icons.Rounded.FastRewind,
                                     contentDescription = "-10 сек",
+                                    modifier = Modifier.focusProperties { up = timelineFocus },
                                     onClick = {
-                                        performSmartSeek(direction = -1, fromHiddenDpad = false)
+                                        performSmartSeek(direction = -1, openControls = true)
                                     },
                                 )
                                 PlayerIconButton(
                                     icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = if (isPlaying) "Пауза" else "Играть",
                                     primary = true,
-                                    modifier = Modifier.focusRequester(playPauseFocus),
+                                    modifier = Modifier
+                                        .focusRequester(playPauseFocus)
+                                        .focusProperties { up = timelineFocus },
                                     onClick = {
                                         if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                                         touchControls()
@@ -1382,27 +1676,16 @@ fun AnimePlayerScreen(
                                 PlayerIconButton(
                                     icon = Icons.Rounded.FastForward,
                                     contentDescription = "+10 сек",
+                                    modifier = Modifier.focusProperties { up = timelineFocus },
                                     onClick = {
-                                        performSmartSeek(direction = +1, fromHiddenDpad = false)
-                                    },
-                                )
-                                TvActionButton(
-                                    text = "+85с",
-                                    onClick = {
-                                        val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs.coerceAtLeast(0L)
-                                        val targetMs = (exoPlayer.currentPosition + PlayerLogic.MANUAL_OPENING_SKIP_SEC * 1000L).let { pos ->
-                                            if (maxDur > 0L) pos.coerceIn(0L, maxDur) else pos.coerceAtLeast(0L)
-                                        }
-                                        exoPlayer.seekTo(targetMs)
-                                        positionMs = targetMs
-                                        showToast("Перемотка +85 сек (опенинг)")
-                                        touchControls()
+                                        performSmartSeek(direction = +1, openControls = true)
                                     },
                                 )
                                 PlayerIconButton(
                                     icon = Icons.Rounded.SkipNext,
                                     contentDescription = "Следующая серия",
                                     enabled = hasNextEpisode,
+                                    modifier = Modifier.focusProperties { up = timelineFocus },
                                     onClick = {
                                         advanceToNextPlayableEpisode(markCompleted = inEndingWindow)
                                         touchControls()
@@ -1417,12 +1700,21 @@ fun AnimePlayerScreen(
                                 TvActionButton(
                                     text = "Серии",
                                     icon = Icons.AutoMirrored.Rounded.List,
+                                    modifier = Modifier
+                                        .focusRequester(episodesButtonFocus)
+                                        .focusProperties { up = timelineFocus },
                                     onClick = { showEpisodeDrawer = true },
                                 )
                                 TvActionButton(
                                     text = "Настройки",
                                     icon = Icons.Rounded.Tune,
-                                    onClick = { showSettingsDrawer = true },
+                                    modifier = Modifier
+                                        .focusRequester(settingsButtonFocus)
+                                        .focusProperties { up = timelineFocus },
+                                    onClick = {
+                                        settingsRowFocusTarget = SettingsRowTarget.DEFAULT
+                                        showSettingsDrawer = true
+                                    },
                                 )
                             }
                         }
@@ -1438,15 +1730,25 @@ fun AnimePlayerScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 36.dp, bottom = if (showControls) 150.dp else 44.dp),
+                .padding(end = 36.dp, bottom = if (showControls) 168.dp else 44.dp),
         ) {
             TvActionButton(
                 text = "Пропустить опенинг →",
                 primary = true,
+                modifier = Modifier.onFocusChanged { skipOpeningButtonFocused = it.isFocused },
                 onClick = {
                     activeEp?.openingEndSec?.let { endSec ->
-                        exoPlayer.seekTo(endSec * 1000L)
+                        val targetMs = endSec * 1000L
+                        exoPlayer.seekTo(targetMs)
+                        positionMs = targetMs
                         openingSkippedForEpisode = true
+                        skipOpeningButtonFocused = false
+                        showToast("Опенинг пропущен")
+                        if (showControls) {
+                            touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                        } else {
+                            focusRestoreSeq += 1
+                        }
                     }
                 },
             )
@@ -1464,12 +1766,14 @@ fun AnimePlayerScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 36.dp, bottom = if (showControls) 150.dp else 44.dp),
+                .padding(end = 36.dp, bottom = if (showControls) 168.dp else 44.dp),
         ) {
             TvActionButton(
                 text = "Следующая серия →",
                 primary = true,
+                modifier = Modifier.onFocusChanged { endingButtonFocused = it.isFocused },
                 onClick = {
+                    endingButtonFocused = false
                     advanceToNextPlayableEpisode(markCompleted = true)
                 },
             )
@@ -1484,7 +1788,8 @@ fun AnimePlayerScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 36.dp, bottom = if (showControls) 150.dp else 48.dp),
+                .padding(end = 36.dp, bottom = if (showControls) 168.dp else 48.dp)
+                .onFocusChanged { countdownCardFocused = it.hasFocus },
         ) {
             val isSleepStopNext = sleepRemainingEpisodes == 1
             val nextEp = nextEpisodeIndex?.let { activeEpisodes.getOrNull(it) }
@@ -1526,6 +1831,12 @@ fun AnimePlayerScreen(
                             onClick = {
                                 nextEpisodeCountdown = -1
                                 endingDismissedForEpisode = true
+                                countdownCardFocused = false
+                                if (showControls) {
+                                    touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                                } else {
+                                    focusRestoreSeq += 1
+                                }
                             },
                         )
                     }
@@ -1665,7 +1976,7 @@ fun AnimePlayerScreen(
                                         }
                                     }
                                     showQualityMenu = false
-                                    closeSubMenuToSettingsOrControls()
+                                    closeSubMenuToSettingsOrControls(SettingsRowTarget.QUALITY)
                                 },
                             )
                         }
@@ -1675,7 +1986,7 @@ fun AnimePlayerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 showQualityMenu = false
-                                closeSubMenuToSettingsOrControls()
+                                closeSubMenuToSettingsOrControls(SettingsRowTarget.QUALITY)
                             },
                         )
                     }
@@ -1719,7 +2030,7 @@ fun AnimePlayerScreen(
                             text = "Закрыть",
                             onClick = {
                                 showDubbingDrawer = false
-                                closeSubMenuToSettingsOrControls()
+                                closeSubMenuToSettingsOrControls(SettingsRowTarget.DUBBING)
                             },
                         )
                     }
@@ -1743,12 +2054,22 @@ fun AnimePlayerScreen(
                                         return@TvActionButton
                                     }
                                     if (idx == activeGroupIndex) {
+                                        repository.saveDubbingPreferenceAsync(
+                                            providerId = request.anime.providerId,
+                                            animeId = request.anime.id,
+                                            group = group,
+                                        )
                                         showDubbingDrawer = false
-                                        closeSubMenuToSettingsOrControls()
+                                        closeSubMenuToSettingsOrControls(SettingsRowTarget.DUBBING)
                                     } else {
                                         val ep = currentEpisode
                                         val savedPos = if (useWebViewFallback) positionMs else exoPlayer.currentPosition.coerceAtLeast(0L)
                                         persistProgressNow(pushCloud = true)
+                                        repository.saveDubbingPreferenceAsync(
+                                            providerId = request.anime.providerId,
+                                            animeId = request.anime.id,
+                                            group = group,
+                                        )
                                         val matchedIndex = if (ep != null) {
                                             PlayerLogic.findMatchingEpisodeIndex(
                                                 targetEpisodes = group.episodes,
@@ -1770,7 +2091,7 @@ fun AnimePlayerScreen(
                                         returnToSettingsOnSubClose = false
                                         errorMessage = null
                                         showToast("Озвучка: ${group.displayLabel}")
-                                        touchControls()
+                                        touchControls(ControlsFocusTarget.PLAY_PAUSE)
                                     }
                                 },
                             )
@@ -1816,7 +2137,7 @@ fun AnimePlayerScreen(
                             text = "Закрыть",
                             onClick = {
                                 showEpisodeDrawer = false
-                                touchControls()
+                                touchControls(ControlsFocusTarget.EPISODES_BUTTON)
                             },
                         )
                     }
@@ -1958,7 +2279,7 @@ fun AnimePlayerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 showSubtitleMenu = false
-                                closeSubMenuToSettingsOrControls()
+                                closeSubMenuToSettingsOrControls(SettingsRowTarget.SUBTITLES)
                             },
                         )
                     }
@@ -2032,7 +2353,7 @@ fun AnimePlayerScreen(
                                         }
                                     }
                                     showSleepMenu = false
-                                    closeSubMenuToSettingsOrControls()
+                                    closeSubMenuToSettingsOrControls(SettingsRowTarget.SLEEP)
                                 },
                             )
                         }
@@ -2042,7 +2363,7 @@ fun AnimePlayerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             onClick = {
                                 showSleepMenu = false
-                                closeSubMenuToSettingsOrControls()
+                                closeSubMenuToSettingsOrControls(SettingsRowTarget.SLEEP)
                             },
                         )
                     }
@@ -2093,7 +2414,8 @@ fun AnimePlayerScreen(
                             onClick = {
                                 showSettingsDrawer = false
                                 returnToSettingsOnSubClose = false
-                                touchControls()
+                                settingsRowFocusTarget = SettingsRowTarget.DEFAULT
+                                touchControls(ControlsFocusTarget.SETTINGS_BUTTON)
                             },
                         )
                     }
@@ -2112,11 +2434,15 @@ fun AnimePlayerScreen(
                                     ?: activeEp?.translationName
                                     ?: "По умолчанию",
                                 showChevron = true,
-                                modifier = if (firstFocusTarget == "dubbing") {
-                                    Modifier.focusRequester(settingsDrawerFocus)
-                                } else {
-                                    Modifier
-                                },
+                                modifier = Modifier
+                                    .focusRequester(settingsDubbingFocus)
+                                    .then(
+                                        if (firstFocusTarget == "dubbing") {
+                                            Modifier.focusRequester(settingsDrawerFocus)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
                                 onClick = {
                                     returnToSettingsOnSubClose = true
                                     showSettingsDrawer = false
@@ -2131,11 +2457,15 @@ fun AnimePlayerScreen(
                                 title = "Качество видео",
                                 subtitle = currentQualityBadge,
                                 showChevron = true,
-                                modifier = if (firstFocusTarget == "quality") {
-                                    Modifier.focusRequester(settingsDrawerFocus)
-                                } else {
-                                    Modifier
-                                },
+                                modifier = Modifier
+                                    .focusRequester(settingsQualityFocus)
+                                    .then(
+                                        if (firstFocusTarget == "quality") {
+                                            Modifier.focusRequester(settingsDrawerFocus)
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
                                 onClick = {
                                     returnToSettingsOnSubClose = true
                                     showSettingsDrawer = false
@@ -2176,6 +2506,7 @@ fun AnimePlayerScreen(
                                 title = "Субтитры",
                                 subtitle = "${settings.subtitleSizeSp} sp • ${SubtitleBgPreset.fromOpacity(settings.subtitleBgOpacity).labelRu}",
                                 showChevron = true,
+                                modifier = Modifier.focusRequester(settingsSubtitlesFocus),
                                 onClick = {
                                     returnToSettingsOnSubClose = true
                                     showSettingsDrawer = false
@@ -2190,11 +2521,15 @@ fun AnimePlayerScreen(
                             subtitle = sleepSettingsSubtitle,
                             active = sleepTimerMode != SleepTimerMode.OFF,
                             showChevron = true,
-                            modifier = if (firstFocusTarget == "sleep") {
-                                Modifier.focusRequester(settingsDrawerFocus)
-                            } else {
-                                Modifier
-                            },
+                            modifier = Modifier
+                                .focusRequester(settingsSleepFocus)
+                                .then(
+                                    if (firstFocusTarget == "sleep") {
+                                        Modifier.focusRequester(settingsDrawerFocus)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                             onClick = {
                                 returnToSettingsOnSubClose = true
                                 showSettingsDrawer = false
@@ -2344,6 +2679,225 @@ internal fun pickPreferredStream(streams: List<VideoStream>, preferredQuality: I
     return streams.firstOrNull { it.qualityRank == preferredQuality }
         ?: streams.filter { it.qualityRank <= preferredQuality }.maxByOrNull { it.qualityRank }
         ?: streams.minByOrNull { it.qualityRank }
+}
+
+@Composable
+private fun PlayerTimelineScrubBar(
+    positionMs: Long,
+    durationMs: Long,
+    scrubPositionMs: Long?,
+    isFocused: Boolean,
+    previewFrame: TimelinePreviewFrame?,
+    expectedFrameIndex: Int?,
+    isLoadingPreview: Boolean,
+    hasPreviewTiles: Boolean,
+    focusRequester: FocusRequester,
+    downFocusRequester: FocusRequester,
+    onFocusChanged: (Boolean) -> Unit,
+    onScrubStep: (direction: Int) -> Unit,
+    onConfirmScrub: () -> Unit,
+    onCancelScrub: () -> Unit,
+) {
+    val activePosMs = (if (isFocused && scrubPositionMs != null) scrubPositionMs else positionMs)
+        .coerceIn(0L, durationMs.coerceAtLeast(0L))
+    val activeFraction = if (durationMs > 0L) (activePosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+    val playbackFraction = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // Floating preview card above the timeline bar while focused (#28)
+        if (isFocused && durationMs > 0L) {
+            val deltaMs = activePosMs - positionMs
+            val deltaText = when {
+                abs(deltaMs) < 1000L -> null
+                deltaMs > 0L -> "+${formatTimeMs(deltaMs)}"
+                else -> "-${formatTimeMs(abs(deltaMs))}"
+            }
+            val matchingBitmap = previewFrame?.takeIf {
+                expectedFrameIndex != null && it.frameIndex == expectedFrameIndex && !it.bitmap.isRecycled
+            }?.bitmap
+            val showImageBox = hasPreviewTiles && (matchingBitmap != null || isLoadingPreview)
+            val cardWidth = if (showImageBox) 196.dp else 172.dp
+
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val trackAreaWidth = (maxWidth - 116.dp).coerceAtLeast(cardWidth)
+                val targetCenterX = 58.dp + trackAreaWidth * activeFraction
+                val clampedX = (targetCenterX - cardWidth / 2f).coerceIn(0.dp, (maxWidth - cardWidth).coerceAtLeast(0.dp))
+
+                Surface(
+                    modifier = Modifier
+                        .offset(x = clampedX)
+                        .width(cardWidth)
+                        .testTag("player_timeline_preview"),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xEE0D111C),
+                    border = BorderStroke(1.5.dp, AniColors.AccentCoral),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (showImageBox) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(102.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Color(0xFF090B12)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (matchingBitmap != null) {
+                                    Image(
+                                        bitmap = matchingBitmap.asImageBitmap(),
+                                        contentDescription = "Превью кадра ${formatTimeMs(activePosMs)}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    CircularProgressIndicator(
+                                        color = AniColors.AccentCoral,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = formatTimeMs(activePosMs),
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                            if (deltaText != null) {
+                                Text(
+                                    text = deltaText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AniColors.AccentCyan,
+                                )
+                            }
+                        }
+                        Text(
+                            text = "◀ ▶ выбор • OK переход",
+                            fontSize = 10.sp,
+                            color = AniColors.TextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("player_timeline_bar")
+                .focusRequester(focusRequester)
+                .focusProperties { down = downFocusRequester }
+                .onFocusChanged { state -> onFocusChanged(state.isFocused) }
+                .onPreviewKeyEvent { event ->
+                    if (!isFocused || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (event.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            onScrubStep(-1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            onScrubStep(+1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            onConfirmScrub()
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            onCancelScrub()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                .focusable()
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (isFocused) Color(0x55181E30) else Color.Transparent)
+                .border(
+                    width = 1.5.dp,
+                    color = if (isFocused) Color.White else Color.Transparent,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = formatTimeMs(activePosMs),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (isFocused) AniColors.AccentCoral else Color.White,
+            )
+            Spacer(Modifier.width(14.dp))
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(18.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                val trackHeight = if (isFocused) 9.dp else 7.dp
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(trackHeight)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.25f)),
+                ) {
+                    if (isFocused && scrubPositionMs != null) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(playbackFraction)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White.copy(alpha = 0.40f)),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(activeFraction)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(AniColors.AccentCoral),
+                    )
+                }
+
+                if (isFocused && durationMs > 0L) {
+                    val thumbSize = 16.dp
+                    val thumbX = (maxWidth * activeFraction - thumbSize / 2f)
+                        .coerceIn(0.dp, (maxWidth - thumbSize).coerceAtLeast(0.dp))
+                    Box(
+                        modifier = Modifier
+                            .offset(x = thumbX)
+                            .size(thumbSize)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .border(2.dp, AniColors.AccentCoral, CircleShape),
+                    )
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Text(
+                text = formatTimeMs(durationMs),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color(0xFFCBD5E1),
+            )
+        }
+    }
 }
 
 @Composable

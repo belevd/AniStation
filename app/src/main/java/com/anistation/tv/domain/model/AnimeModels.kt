@@ -95,10 +95,20 @@ data class VideoStream(
     val isHls: Boolean = true,
 )
 
+data class TimelinePreviewTiles(
+    val pattern: String,
+    val intervalSec: Int,
+    val columns: Int,
+    val rows: Int,
+    val tileWidthPx: Int = 160,
+    val headers: Map<String, String> = emptyMap(),
+)
+
 sealed interface StreamResolution {
     data class Direct(
         val streams: List<VideoStream>,
         val fallbackIframeUrl: String? = null,
+        val previewTiles: TimelinePreviewTiles? = null,
     ) : StreamResolution
 
     data class NeedsWebViewSniff(

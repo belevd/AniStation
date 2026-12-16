@@ -1,7 +1,18 @@
 package com.anistation.tv.player
 
+import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.TimelinePreviewTiles
 import kotlin.math.abs
+import kotlin.math.ceil
+
+data class PreviewTileCoordinate(
+    val sheetIndex: Int,
+    val sheetUrl: String,
+    val column: Int,
+    val row: Int,
+    val frameIndex: Int,
+)
 
 /**
  * Pure playback logic helpers extracted for deterministic behavior and unit testing.
@@ -150,4 +161,88 @@ object PlayerLogic {
      */
     fun completedPositionMsForSkip(durationMs: Long, fallbackPositionMs: Long): Long =
         if (durationMs > 0L) durationMs else fallbackPositionMs
+
+    /**
+     * Resolves the best matching [EpisodeGroup] index for a saved dubbing/subtitle & player preference.
+     *
+     * Priority:
+     * 1. Exact [EpisodeGroup.id] match (when [preferredGroupId] is non-blank and has episodes).
+     * 2. Case-insensitive match on both [EpisodeGroup.translationName] and [EpisodeGroup.playerName].
+     * 3. Case-insensitive match on [EpisodeGroup.translationName] alone.
+     *
+     * Returns `-1` when no matching group exists so callers can fall back gracefully.
+     */
+    fun findPreferredEpisodeGroupIndex(
+        groups: List<EpisodeGroup>,
+        preferredGroupId: String?,
+        preferredTranslation: String?,
+        preferredPlayer: String?,
+    ): Int {
+        if (groups.isEmpty()) return -1
+
+        val normGroupId = preferredGroupId?.trim().orEmpty()
+        if (normGroupId.isNotEmpty()) {
+            val byId = groups.indexOfFirst { it.id == normGroupId && it.episodes.isNotEmpty() }
+            if (byId >= 0) return byId
+        }
+
+        val normTrans = preferredTranslation?.trim().orEmpty()
+        val normPlayer = preferredPlayer?.trim().orEmpty()
+        if (normTrans.isEmpty()) return -1
+
+        if (normPlayer.isNotEmpty()) {
+            val exact = groups.indexOfFirst {
+                it.translationName.trim().equals(normTrans, ignoreCase = true) &&
+                    it.playerName.trim().equals(normPlayer, ignoreCase = true) &&
+                    it.episodes.isNotEmpty()
+            }
+            if (exact >= 0) return exact
+        }
+
+        return groups.indexOfFirst {
+            it.translationName.trim().equals(normTrans, ignoreCase = true) && it.episodes.isNotEmpty()
+        }
+    }
+
+    /**
+     * Accelerated step (in seconds) while scrubbing along the focusable player timeline.
+     * Starts at 5s (matching Kodik's 5s preview sprite interval) and ramps smoothly on sustained holds.
+     */
+    fun computeTimelineScrubStepSec(burstCount: Int, durationMs: Long): Int {
+        val base = when {
+            burstCount <= 3 -> 5
+            burstCount <= 8 -> 10
+            burstCount <= 16 -> 30
+            else -> 60
+        }
+        return if (durationMs in 1L..180_000L) minOf(base, 10) else base
+    }
+
+    /**
+     * Maps a playback timestamp [positionMs] to the exact sprite sheet URL and (col, row) tile
+     * for Kodik-style tiled timeline previews.
+     */
+    fun resolvePreviewTileCoordinate(
+        tiles: TimelinePreviewTiles,
+        positionMs: Long,
+    ): PreviewTileCoordinate? {
+        if (tiles.intervalSec <= 0 || tiles.columns <= 0 || tiles.rows <= 0 || !tiles.pattern.contains("{index}")) {
+            return null
+        }
+        val perSheet = tiles.columns * tiles.rows
+        val posSec = (positionMs.coerceAtLeast(0L) / 1000L).toInt()
+        val frameNum = maxOf(1, ceil(posSec.toDouble() / tiles.intervalSec.toDouble()).toInt())
+        val sheetIndex = maxOf(1, ceil(frameNum.toDouble() / perSheet.toDouble()).toInt())
+        val indexInSheet = (frameNum - 1) % perSheet
+        val col = indexInSheet % tiles.columns
+        val row = indexInSheet / tiles.columns
+        val url = tiles.pattern.replace("{index}", sheetIndex.toString().padStart(4, '0'))
+        return PreviewTileCoordinate(
+            sheetIndex = sheetIndex,
+            sheetUrl = url,
+            column = col,
+            row = row,
+            frameIndex = frameNum,
+        )
+    }
 }

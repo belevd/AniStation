@@ -253,6 +253,7 @@ fun TvActionButton(
     icon: ImageVector? = null,
     primary: Boolean = false,
     selected: Boolean = false,
+    muted: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
@@ -264,6 +265,8 @@ fun TvActionButton(
             primary -> AniColors.AccentCoral
             selected && focused -> AniColors.AccentCoral
             selected -> AniColors.AccentCoralSoft
+            muted && focused -> Color(0xFFCBD5E1)
+            muted -> AniColors.BgSurface
             focused -> Color.White
             else -> AniColors.BgCard
         },
@@ -272,6 +275,8 @@ fun TvActionButton(
     )
     val contentColor = when {
         primary -> Color.White
+        muted && focused -> AniColors.BgObsidian
+        muted -> AniColors.TextMuted
         focused && !selected -> AniColors.BgObsidian
         selected -> Color.White
         else -> AniColors.TextPrimary
@@ -279,6 +284,7 @@ fun TvActionButton(
     val borderColor = when {
         focused -> Color.White
         selected -> AniColors.AccentCoral
+        muted -> AniColors.BorderSubtle.copy(alpha = 0.6f)
         else -> AniColors.BorderSubtle
     }
 
