@@ -11,6 +11,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.anistation.tv.domain.model.YummyAccount
+import com.anistation.tv.player.DubbingFilterState
+import com.anistation.tv.player.DubbingPickerLogic
+import com.anistation.tv.player.DubbingQualityFilter
+import com.anistation.tv.player.DubbingType
 import com.anistation.tv.player.SubtitleBgPreset
 import com.anistation.tv.player.SubtitleSizePreset
 import kotlinx.coroutines.flow.Flow
@@ -41,7 +45,16 @@ data class AppSettings(
     val yummyUserId: Long = 0L,
     val yummyNickname: String = "",
     val yummyAvatarUrl: String = "",
+    val dubbingTypeFilter: String = DubbingType.ALL.storedKey,
+    val dubbingQualityFilter: String = DubbingQualityFilter.ALL.storedKey,
+    val dubbingPlayerFilter: String = DubbingPickerLogic.PLAYER_AUTO,
 ) {
+    val dubbingFilterState: DubbingFilterState
+        get() = DubbingFilterState(
+            type = DubbingType.fromStored(dubbingTypeFilter),
+            quality = DubbingQualityFilter.fromStored(dubbingQualityFilter),
+            playerKey = dubbingPlayerFilter.trim().ifBlank { DubbingPickerLogic.PLAYER_AUTO },
+        )
     val profiles: List<LocalProfile>
         get() = parseProfiles(profilesSerialized)
 
@@ -110,6 +123,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val YUMMY_USER_ID = longPreferencesKey("yummy_user_id")
         val YUMMY_NICKNAME = stringPreferencesKey("yummy_nickname")
         val YUMMY_AVATAR_URL = stringPreferencesKey("yummy_avatar_url")
+        val DUBBING_TYPE_FILTER = stringPreferencesKey("dubbing_type_filter")
+        val DUBBING_QUALITY_FILTER = stringPreferencesKey("dubbing_quality_filter")
+        val DUBBING_PLAYER_FILTER = stringPreferencesKey("dubbing_player_filter")
     }
 
     val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
@@ -132,6 +148,12 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             yummyUserId = prefs[Keys.YUMMY_USER_ID] ?: 0L,
             yummyNickname = prefs[Keys.YUMMY_NICKNAME].orEmpty(),
             yummyAvatarUrl = prefs[Keys.YUMMY_AVATAR_URL].orEmpty(),
+            dubbingTypeFilter = prefs[Keys.DUBBING_TYPE_FILTER]?.takeIf { it.isNotBlank() }
+                ?: DubbingType.ALL.storedKey,
+            dubbingQualityFilter = prefs[Keys.DUBBING_QUALITY_FILTER]?.takeIf { it.isNotBlank() }
+                ?: DubbingQualityFilter.ALL.storedKey,
+            dubbingPlayerFilter = prefs[Keys.DUBBING_PLAYER_FILTER]?.takeIf { it.isNotBlank() }
+                ?: DubbingPickerLogic.PLAYER_AUTO,
         )
     }
 
@@ -261,6 +283,28 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             prefs[Keys.YUMMY_USER_ID] = 0L
             prefs[Keys.YUMMY_NICKNAME] = ""
             prefs[Keys.YUMMY_AVATAR_URL] = ""
+        }
+    }
+
+    suspend fun setDubbingTypeFilter(type: DubbingType) {
+        dataStore.edit { it[Keys.DUBBING_TYPE_FILTER] = type.storedKey }
+    }
+
+    suspend fun setDubbingQualityFilter(quality: DubbingQualityFilter) {
+        dataStore.edit { it[Keys.DUBBING_QUALITY_FILTER] = quality.storedKey }
+    }
+
+    suspend fun setDubbingPlayerFilter(playerKey: String) {
+        dataStore.edit {
+            it[Keys.DUBBING_PLAYER_FILTER] = playerKey.trim().ifBlank { DubbingPickerLogic.PLAYER_AUTO }
+        }
+    }
+
+    suspend fun resetDubbingFilters() {
+        dataStore.edit { prefs ->
+            prefs[Keys.DUBBING_TYPE_FILTER] = DubbingType.ALL.storedKey
+            prefs[Keys.DUBBING_QUALITY_FILTER] = DubbingQualityFilter.ALL.storedKey
+            prefs[Keys.DUBBING_PLAYER_FILTER] = DubbingPickerLogic.PLAYER_AUTO
         }
     }
 }

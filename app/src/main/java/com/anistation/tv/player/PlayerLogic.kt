@@ -272,27 +272,10 @@ object PlayerLogic {
         else -> "Авто"
     }
 
-    private val DUB_PREFIX_REGEX = Regex(
-        """^(?:озвучка|дубляж|субтитры|суб\.?|sub|subs|dub|dubbing)\s*[:\-–]?\s*""",
-        RegexOption.IGNORE_CASE,
-    )
-
-    private fun normalizeTranslationKey(raw: String): String {
-        val cleaned = DUB_PREFIX_REGEX.replace(raw.trim().lowercase().replace('ё', 'е'), "")
-            .replace(Regex("[^\\p{L}\\p{N}]+"), "")
-        return when (cleaned) {
-            "aniliberty", "анилибрия", "анилиберти" -> "anilibria"
-            "дримкаст" -> "dreamcast"
-            "anidubonline", "анидаб" -> "anidub"
-            "vost", "анимевост" -> "animevost"
-            else -> cleaned
-        }
-    }
-
     /**
      * Finds a backup `(groupIndex, episodeIndex)` for [currentEpisode] when the active player fails
      * to extract or play a stream (e.g., CVH/Aksor episode unavailable -> seamlessly fall back to
-     * another player carrying the same dubbing/translation such as AniLibria HLS or Kodik).
+     * another player carrying the same dubbing/translation such as AniLibria HLS, Aksor, Alloha, or Kodik).
      */
     fun findFallbackEpisodeGroup(
         groups: List<EpisodeGroup>,
@@ -302,11 +285,10 @@ object PlayerLogic {
     ): Pair<Int, Int>? {
         if (groups.size <= 1) return null
         val currentGroup = groups.getOrNull(currentGroupIndex)
-        val targetTrans = normalizeTranslationKey(
-            currentGroup?.translationName?.ifBlank { currentEpisode.translationName } ?: currentEpisode.translationName,
-        )
-        val currentIsSub = (currentGroup?.translationName ?: currentEpisode.translationName)
-            .contains("субтитр", ignoreCase = true)
+        val currentRawName = currentGroup?.translationName?.ifBlank { currentEpisode.translationName }
+            ?: currentEpisode.translationName
+        val currentType = DubbingPickerLogic.classifyDubbingType(currentRawName)
+        val targetStudio = DubbingPickerLogic.normalizeStudioKey(currentRawName, currentType)
 
         var bestCandidate: Triple<Int, Int, Int>? = null // (score, groupIdx, epIdx)
 
@@ -315,34 +297,35 @@ object PlayerLogic {
             val epIdx = group.episodes.indexOfFirst { isSameEpisode(it, currentEpisode) }
             if (epIdx < 0) return@forEachIndexed
 
-            val candidateTrans = normalizeTranslationKey(group.translationName)
-            val candidateIsSub = group.translationName.contains("субтитр", ignoreCase = true)
-            val sameTranslation = targetTrans.isNotBlank() && candidateTrans == targetTrans
-            val partialTranslation = !sameTranslation &&
-                targetTrans.length >= 3 &&
-                candidateTrans.length >= 3 &&
-                (candidateTrans.contains(targetTrans) || targetTrans.contains(candidateTrans))
+            val candidateType = DubbingPickerLogic.classifyDubbingType(group.translationName)
+            // Keep types strictly separated (never fall back from Дубляж -> Субтитры or Озвучка -> Субтитры)
+            if (candidateType != currentType) return@forEachIndexed
 
-            // Require at least a matching translation/dubbing (or both subtitles) so we never
+            val candidateStudio = DubbingPickerLogic.normalizeStudioKey(group.translationName, candidateType)
+            val sameStudio = targetStudio == candidateStudio && (
+                targetStudio.isNotBlank() ||
+                    currentType == DubbingType.SUBTITLES ||
+                    currentType == DubbingType.ORIGINAL
+                )
+            val partialStudio = !sameStudio &&
+                targetStudio.length >= 3 &&
+                candidateStudio.length >= 3 &&
+                (candidateStudio.contains(targetStudio) || targetStudio.contains(candidateStudio))
+            val bothSubtitles = currentType == DubbingType.SUBTITLES && candidateType == DubbingType.SUBTITLES
+
+            // Require at least a matching studio/translation (or both subtitles/original) so we never
             // silently switch the viewer to a completely unrelated voiceover.
-            if (!sameTranslation && !partialTranslation && !(currentIsSub && candidateIsSub)) {
+            if (!sameStudio && !partialStudio && !bothSubtitles) {
                 return@forEachIndexed
             }
 
             val transBoost = when {
-                sameTranslation -> 10_000
-                partialTranslation -> 6_000
+                sameStudio -> 10_000
+                partialStudio -> 6_000
                 else -> 3_000
             }
-            val lowerPlayer = group.playerName.lowercase()
-            val playerReliabilityBoost = when {
-                lowerPlayer.contains("anilibria") || lowerPlayer.contains("прямой hls") -> 500
-                lowerPlayer.contains("cvh") -> 400
-                lowerPlayer.contains("aksor") -> 350
-                lowerPlayer.contains("kodik") -> 300
-                lowerPlayer.contains("alloha") -> 200
-                else -> 100
-            }
+            val playerKey = DubbingPickerLogic.canonicalPlayerKey(group.playerName)
+            val playerReliabilityBoost = DubbingPickerLogic.playerPriority(playerKey)
             val totalScore = transBoost + playerReliabilityBoost
             if (bestCandidate == null || totalScore > bestCandidate!!.first) {
                 bestCandidate = Triple(totalScore, idx, epIdx)

@@ -45,8 +45,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import com.anistation.tv.AniStationRoot
 import com.anistation.tv.AnimeRoute
+import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeItem
+import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.player.DubbingFilterState
+import com.anistation.tv.player.DubbingPickerLogic
+import com.anistation.tv.player.DubbingQualityFilter
+import com.anistation.tv.player.DubbingType
+import com.anistation.tv.player.InPlayerDubbingDrawer
 import com.anistation.tv.player.PlayerLogic
 import com.anistation.tv.player.PlayerTimelineScrubBar
 import com.anistation.tv.testing.TestTvHarness
@@ -185,9 +192,9 @@ class TvNavigationAndScreensTest {
         // Open Dubbing Picker Dialog via compact trigger button
         composeRule.onNodeWithText("Озвучка:", substring = true).performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
-            composeRule.onAllNodesWithText("Субтитры", substring = true).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("dub_picker_row_1").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onAllNodesWithText("Субтитры", substring = true).onFirst().performClick()
+        composeRule.onNodeWithTag("dub_picker_row_1").performClick()
 
         // Verify dubbing switched to "Субтитры"
         composeRule.waitUntil(timeoutMillis = 3_000) {
@@ -665,5 +672,158 @@ class TvNavigationAndScreensTest {
             composeRule.onAllNodesWithTag("cw_card_yummy:jjk").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("cw_card_yummy:jjk").assertIsDisplayed()
+    }
+
+    @Test
+    fun dubbingPickerSmartMergingFiltersAndPersistenceWorkInDetailsAndPlayer() {
+        fun eps(prefix: String, count: Int, translation: String, player: String): List<EpisodeSource> =
+            (1..count).map { ep ->
+                EpisodeSource(
+                    id = "${prefix}_$ep",
+                    numberSort = ep.toDouble(),
+                    numberLabel = ep.toString(),
+                    title = "Серия $ep",
+                    durationSec = 1440,
+                    translationName = translation,
+                    playerName = player,
+                )
+            }
+
+        val richItem = AnimeItem(
+            providerId = "yummy",
+            id = "rich-dubs",
+            title = "Тест умных озвучек",
+            episodesAired = 24,
+            episodesTotal = 24,
+            status = "Вышел",
+        )
+        // 9 raw groups across 4 players (CVH, Aksor, Alloha, Kodik) and 3 types (Озвучка, Дубляж, Субтитры; NO Оригинал, NO AniLibria HLS)
+        val richGroups = listOf(
+            EpisodeGroup("cvh_liberty", "Озвучка AniLiberty", "CVH", eps("cvh_lib", 24, "Озвучка AniLiberty", "CVH"), "1080p+"),
+            EpisodeGroup("aksor_libria", "Озвучка AniLibria", "Aksor", eps("aks_lib", 24, "Озвучка AniLibria", "Aksor"), "1080p+"),
+            EpisodeGroup("alloha_libria", "Озвучка AniLibria", "Alloha", eps("all_lib", 24, "Озвучка AniLibria", "Alloha"), "1080p"),
+            EpisodeGroup("kodik_libria", "Озвучка AniLibria", "Kodik", eps("kod_lib", 24, "Озвучка AniLibria", "Kodik"), "720p"),
+            EpisodeGroup("cvh_dc", "Озвучка Dream Cast", "CVH", eps("cvh_dc", 24, "Озвучка Dream Cast", "CVH"), "1080p+"),
+            EpisodeGroup("kodik_dc", "Озвучка DreamCast", "Kodik", eps("kod_dc", 24, "Озвучка DreamCast", "Kodik"), "720p"),
+            EpisodeGroup("kodik_dub", "Дубляж Студийная Банда", "Kodik", eps("kod_dub", 24, "Дубляж Студийная Банда", "Kodik"), "720p"),
+            EpisodeGroup("cvh_sub", "Субтитры Crunchyroll", "CVH", eps("cvh_sub", 24, "Субтитры Crunchyroll", "CVH"), "1080p+"),
+            EpisodeGroup("kodik_sub", "Субтитры Crunchyroll", "Kodik", eps("kod_sub", 24, "Субтитры Crunchyroll", "Kodik"), "720p"),
+        )
+        harness.primaryProvider.detailsById = harness.primaryProvider.detailsById + (
+            richItem.id to AnimeDetails(item = richItem, episodeGroups = richGroups)
+            )
+
+        var mode by mutableStateOf("details")
+        var playerPickedGroup by mutableStateOf(-1)
+        val detailsState = DetailsScreenState()
+
+        composeRule.setContent {
+            AniStationTheme {
+                when (mode) {
+                    "details" -> DetailsScreen(
+                        providerId = "yummy",
+                        animeId = richItem.id,
+                        repository = harness.repository,
+                        savedState = detailsState,
+                        onBack = {},
+                        onPlay = {},
+                        onOpenAnime = { _, _ -> },
+                    )
+                    "player_drawer" -> {
+                        val settingsState = remember { mutableStateOf(DubbingFilterState()) }
+                        LaunchedEffect(Unit) {
+                            settingsState.value = harness.settingsStore.current().dubbingFilterState
+                        }
+                        InPlayerDubbingDrawer(
+                            groups = richGroups,
+                            activeGroupIndex = 0,
+                            savedFilter = settingsState.value,
+                            onSelectType = {},
+                            onSelectQuality = {},
+                            onSelectPlayer = {},
+                            onResetFilters = {},
+                            onSelectGroupIndex = { playerPickedGroup = it },
+                            onClose = {},
+                        )
+                    }
+                }
+            }
+        }
+
+        // Wait for DetailsScreen to load and show smart unique count (4 merged dubbings from 9 raw sources)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Озвучка:", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("(4)", substring = true).assertIsDisplayed()
+
+        // Open Dubbing & Player dialog
+        composeRule.onNodeWithText("Озвучка:", substring = true).performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("dub_filter_type_all").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Present type chips shown; absent Оригинал chip is NOT shown
+        composeRule.onNodeWithTag("dub_filter_type_voiceover").assertIsDisplayed()
+        composeRule.onNodeWithTag("dub_filter_type_dubbing").assertIsDisplayed()
+        composeRule.onNodeWithTag("dub_filter_type_subtitles").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("dub_filter_type_original").fetchSemanticsNodes().isEmpty())
+
+        // Present player chips shown; absent AniLibria player chip is NOT shown
+        composeRule.onNodeWithTag("dub_filter_player_auto").assertIsDisplayed()
+        composeRule.onNodeWithTag("dub_filter_player_cvh").assertIsDisplayed()
+        composeRule.onNodeWithTag("dub_filter_player_kodik").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("dub_filter_player_anilibria").fetchSemanticsNodes().isEmpty())
+
+        // In Auto mode: AniLibria/AniLiberty collapsed to 1 row with "CVH +3", DreamCast with "CVH +1"
+        composeRule.onNodeWithTag("dub_picker_row_0").assertIsDisplayed()
+        composeRule.onNodeWithText("CVH +3").assertIsDisplayed()
+        composeRule.onNodeWithTag("dub_picker_row_4").assertIsDisplayed()
+        composeRule.onNodeWithTag("dub_picker_row_6").assertIsDisplayed()
+        composeRule.onNodeWithTag("dub_picker_row_7").assertIsDisplayed()
+
+        // Combination Дубляж + 1080p+ has no match -> empty state with Reset button restores list
+        composeRule.onNodeWithTag("dub_filter_type_dubbing").performClick()
+        composeRule.onNodeWithTag("dub_filter_quality_1080p").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("dub_picker_empty_reset").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("dub_picker_empty_reset").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("dub_picker_row_0").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Specific player Kodik shows all 4 Kodik tracks directly without collapsing
+        composeRule.onNodeWithTag("dub_filter_player_kodik").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("dub_picker_row_3").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("dub_picker_row_8").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(composeRule.onAllNodesWithText("CVH +3").fetchSemanticsNodes().isEmpty())
+
+        // Switch back to Auto + Субтитры + 1080p+ and verify persistence in SettingsStore
+        composeRule.onNodeWithTag("dub_filter_player_auto").performClick()
+        composeRule.onNodeWithTag("dub_filter_type_subtitles").performClick()
+        composeRule.onNodeWithTag("dub_filter_quality_1080p").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("dub_picker_row_7").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("dub_picker_row_0").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking {
+                val saved = harness.settingsStore.current().dubbingFilterState
+                saved.type == DubbingType.SUBTITLES &&
+                    saved.quality == DubbingQualityFilter.HD_1080_PLUS &&
+                    saved.playerKey == DubbingPickerLogic.PLAYER_AUTO
+            }
+        }
+
+        // Open InPlayerDubbingDrawer -> automatically honors persisted Субтитры + 1080p+ filter!
+        mode = "player_drawer"
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("dub_picker_row_7").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(composeRule.onAllNodesWithTag("dub_picker_row_0").fetchSemanticsNodes().isEmpty())
+        composeRule.onNodeWithTag("dub_picker_row_7").performClick()
+        assertEquals(7, playerPickedGroup)
     }
 }
