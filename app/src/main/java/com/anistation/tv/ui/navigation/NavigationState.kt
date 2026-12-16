@@ -35,6 +35,12 @@ enum class LibraryTabSelection(val label: String) {
     FAVORITE("Избранное"),
 }
 
+enum class LibrarySort(val labelRu: String) {
+    RECENT("По дате"),
+    RATING("По рейтингу"),
+    TITLE("По названию"),
+}
+
 enum class SettingsTabSelection(val label: String) {
     ACCOUNT("Аккаунт"),
     PLAYER("Плеер"),
@@ -97,6 +103,8 @@ class SearchTabState {
 @Stable
 class LibraryTabState {
     var selectedTab by mutableStateOf(LibraryTabSelection.HISTORY)
+    var sort by mutableStateOf(LibrarySort.RECENT)
+    var onlyWithNewEpisodes by mutableStateOf(false)
     var lastFocusedKey by mutableStateOf<String?>(null)
     val listState = LazyListState()
 }
@@ -139,6 +147,7 @@ class DetailsScreenState {
 @Stable
 class SettingsTabState {
     var selectedTab by mutableStateOf(SettingsTabSelection.ACCOUNT)
+    var focusDownloadUpdateOnEnter by mutableStateOf(false)
     val listStates = mutableMapOf<SettingsTabSelection, LazyListState>()
 
     fun listStateFor(tab: SettingsTabSelection): LazyListState =

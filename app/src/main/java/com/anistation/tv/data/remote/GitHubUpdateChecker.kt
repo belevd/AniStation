@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -27,12 +29,66 @@ data class ReleaseUpdateInfo(
     val apkSizeBytes: Long? = null,
 )
 
+@Serializable
+private data class CachedReleaseSnapshot(
+    val latestTag: String,
+    val latestVersion: String,
+    val releaseUrl: String,
+    val notes: String = "",
+    val apkDownloadUrl: String? = null,
+    val apkFileName: String? = null,
+    val apkSizeBytes: Long? = null,
+)
+
 object GitHubUpdateChecker {
+
+    const val AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
 
     private const val PRIVATE_OR_UNAVAILABLE_MESSAGE =
         "Репозиторий приватный или релизы недоступны напрямую — используйте загрузку APK по Wi-Fi ниже."
     private const val MIN_APK_BYTES = 100L * 1024L
     private const val MAX_APK_BYTES = 150L * 1024L * 1024L
+
+    fun shouldRunSilentCheck(
+        autoCheckEnabled: Boolean,
+        lastCheckAtMs: Long,
+        nowMs: Long,
+    ): Boolean {
+        if (!autoCheckEnabled) return false
+        if (lastCheckAtMs <= 0L || nowMs < lastCheckAtMs) return true
+        return (nowMs - lastCheckAtMs) >= AUTO_CHECK_INTERVAL_MS
+    }
+
+    fun serializeReleaseInfo(info: ReleaseUpdateInfo): String {
+        val snapshot = CachedReleaseSnapshot(
+            latestTag = info.latestTag,
+            latestVersion = info.latestVersion,
+            releaseUrl = info.releaseUrl,
+            notes = info.notes,
+            apkDownloadUrl = info.apkDownloadUrl,
+            apkFileName = info.apkFileName,
+            apkSizeBytes = info.apkSizeBytes,
+        )
+        return NetworkHelper.json.encodeToString(snapshot)
+    }
+
+    fun deserializeReleaseInfo(rawJson: String, currentVersion: String): ReleaseUpdateInfo? {
+        if (rawJson.isBlank()) return null
+        val snapshot = runCatching {
+            NetworkHelper.json.decodeFromString<CachedReleaseSnapshot>(rawJson)
+        }.getOrNull() ?: return null
+        if (snapshot.latestTag.isBlank()) return null
+        return ReleaseUpdateInfo(
+            latestTag = snapshot.latestTag,
+            latestVersion = snapshot.latestVersion.ifBlank { stripLeadingV(snapshot.latestTag) },
+            hasUpdate = compareSemVer(currentVersion, snapshot.latestTag) < 0,
+            releaseUrl = snapshot.releaseUrl,
+            notes = snapshot.notes,
+            apkDownloadUrl = snapshot.apkDownloadUrl,
+            apkFileName = snapshot.apkFileName,
+            apkSizeBytes = snapshot.apkSizeBytes,
+        )
+    }
 
     fun compareSemVer(current: String, latest: String): Int {
         val currentParts = parseSemVerParts(current)

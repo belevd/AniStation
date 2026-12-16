@@ -52,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -135,6 +136,14 @@ internal fun AniStationRoot(
 ) {
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val pendingDeepLink by deepLinkFlow.collectAsState()
+    val availableUpdate = remember(settings.cachedUpdateJson) {
+        settings.cachedAvailableUpdate(BuildConfig.VERSION_NAME)
+    }
+    val hasUpdateBadge = availableUpdate != null
+
+    LaunchedEffect(Unit) {
+        repository.checkAppUpdateOnStartup(BuildConfig.VERSION_NAME)
+    }
 
     val navState = remember { NavigationStateStore() }
     var activeNav by remember { mutableStateOf(NavSection.HOME) }
@@ -209,7 +218,14 @@ internal fun AniStationRoot(
                     profileName = settings.activeProfile.name,
                     isLoggedIn = settings.yummyAccount.isLoggedIn,
                     nickname = settings.yummyAccount.nickname,
-                    onSelect = { activeNav = it },
+                    hasUpdateBadge = hasUpdateBadge,
+                    onSelect = { target ->
+                        if (target == NavSection.SETTINGS && hasUpdateBadge && activeNav != NavSection.SETTINGS) {
+                            navState.settings.selectedTab = SettingsTabSelection.UPDATES
+                            navState.settings.focusDownloadUpdateOnEnter = true
+                        }
+                        activeNav = target
+                    },
                     onOpenProfileSettings = {
                         navState.settings.selectedTab = SettingsTabSelection.ACCOUNT
                         activeNav = NavSection.SETTINGS
@@ -269,6 +285,7 @@ internal fun AniStationRoot(
                         NavSection.SETTINGS -> AccountSettingsScreen(
                             repository = repository,
                             state = navState.settings,
+                            initialAvailableUpdate = availableUpdate,
                         )
                     }
                 }
@@ -283,6 +300,7 @@ private fun TvNavigationRail(
     profileName: String,
     isLoggedIn: Boolean,
     nickname: String,
+    hasUpdateBadge: Boolean,
     onSelect: (NavSection) -> Unit,
     onOpenProfileSettings: () -> Unit,
 ) {
@@ -328,6 +346,7 @@ private fun TvNavigationRail(
                 NavRailItem(
                     section = item,
                     selected = item == selected,
+                    showBadge = item == NavSection.SETTINGS && hasUpdateBadge,
                     onClick = { onSelect(item) },
                 )
             }
@@ -434,6 +453,7 @@ private fun RailProfilePill(
 private fun NavRailItem(
     section: NavSection,
     selected: Boolean,
+    showBadge: Boolean = false,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -471,7 +491,7 @@ private fun NavRailItem(
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(
             imageVector = section.icon,
@@ -483,6 +503,18 @@ private fun NavRailItem(
             text = section.label,
             style = MaterialTheme.typography.labelLarge,
             color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
+        if (showBadge) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .testTag("nav_settings_update_badge")
+                    .clip(CircleShape)
+                    .background(if (focused) AniColors.AccentCoral else AniColors.AccentEmerald),
+            )
+        }
     }
 }

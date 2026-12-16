@@ -1,6 +1,7 @@
 package com.anistation.tv.data.remote
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -115,5 +116,46 @@ class EcosystemLogicTest {
         assertEquals("AniStation-v1.4.2.apk", GitHubUpdateChecker.sanitizeApkFileName("../AniStation-v1.4.2.apk"))
         assertEquals("AniStation-update.apk", GitHubUpdateChecker.sanitizeApkFileName(null))
         assertEquals("release_1.apk", GitHubUpdateChecker.sanitizeApkFileName("release 1"))
+    }
+
+    @Test
+    fun shouldRunSilentCheck_respectsToggleAnd24HourCooldown() {
+        val now = 1_700_000_000_000L
+        val oneHourMs = 60L * 60L * 1000L
+        val dayMs = GitHubUpdateChecker.AUTO_CHECK_INTERVAL_MS
+
+        assertFalse(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = false, lastCheckAtMs = 0L, nowMs = now))
+        assertTrue(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = 0L, nowMs = now))
+        assertFalse(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = now - oneHourMs, nowMs = now))
+        assertFalse(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = now - (dayMs - 1L), nowMs = now))
+        assertTrue(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = now - dayMs, nowMs = now))
+        assertTrue(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = now + 10_000L, nowMs = now))
+    }
+
+    @Test
+    fun serializeAndDeserializeReleaseInfo_recomputesHasUpdateAgainstInstalledVersion() {
+        val info = ReleaseUpdateInfo(
+            latestTag = "v1.8.0",
+            latestVersion = "1.8.0",
+            hasUpdate = true,
+            releaseUrl = "https://github.com/belevd/AniStation/releases/tag/v1.8.0",
+            notes = "Quick wins release",
+            apkDownloadUrl = "https://github.com/belevd/AniStation/releases/download/v1.8.0/AniStation-v1.8.0.apk",
+            apkFileName = "AniStation-v1.8.0.apk",
+            apkSizeBytes = 14_000_000L,
+        )
+        val raw = GitHubUpdateChecker.serializeReleaseInfo(info)
+
+        val onOlderApp = GitHubUpdateChecker.deserializeReleaseInfo(raw, currentVersion = "1.7.0-debug")!!
+        assertTrue(onOlderApp.hasUpdate)
+        assertEquals("v1.8.0", onOlderApp.latestTag)
+        assertEquals(info.apkDownloadUrl, onOlderApp.apkDownloadUrl)
+        assertEquals(14_000_000L, onOlderApp.apkSizeBytes)
+
+        val onAlreadyUpdatedApp = GitHubUpdateChecker.deserializeReleaseInfo(raw, currentVersion = "1.8.0")!!
+        assertFalse(onAlreadyUpdatedApp.hasUpdate)
+
+        assertNull(GitHubUpdateChecker.deserializeReleaseInfo("", currentVersion = "1.7.0"))
+        assertNull(GitHubUpdateChecker.deserializeReleaseInfo("{not_json", currentVersion = "1.7.0"))
     }
 }

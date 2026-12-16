@@ -25,6 +25,9 @@ interface WatchHistoryDao {
     @Query("SELECT * FROM anime_watch_state WHERE profileId = :profileId ORDER BY updatedAtMs DESC LIMIT :limit")
     fun observeWatchHistory(limit: Int = 60, profileId: String = "default"): Flow<List<AnimeWatchStateEntity>>
 
+    @Query("SELECT * FROM anime_watch_state WHERE profileId = :profileId ORDER BY updatedAtMs DESC")
+    fun observeAllWatchStates(profileId: String = "default"): Flow<List<AnimeWatchStateEntity>>
+
     @Query(
         """
         SELECT aws.* FROM anime_watch_state aws

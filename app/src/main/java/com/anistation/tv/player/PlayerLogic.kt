@@ -3,6 +3,9 @@ package com.anistation.tv.player
 import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.TimelinePreviewTiles
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.net.URI
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -12,6 +15,16 @@ data class PreviewTileCoordinate(
     val column: Int,
     val row: Int,
     val frameIndex: Int,
+)
+
+data class PlayerDebugStats(
+    val resolutionText: String = "—",
+    val codecsText: String = "—",
+    val bitrateText: String = "—",
+    val fpsAndDropsText: String = "—",
+    val bufferText: String = "—",
+    val playerExtractorText: String = "—",
+    val cdnDomainText: String = "—",
 )
 
 /**
@@ -34,6 +47,39 @@ object PlayerLogic {
      * through the end of the episode so the skip prompt does not flicker off in the final seconds.
      */
     private const val END_OF_EPISODE_GRACE_SEC = 5
+
+    /**
+     * Lead window (in seconds) before the end of an episode when next-episode stream prefetch starts.
+     */
+    const val PREFETCH_LEAD_BEFORE_END_SEC = 90
+
+    /**
+     * Lead window (in seconds) before [EpisodeSource.endingStartSec] when next-episode stream prefetch starts.
+     */
+    const val PREFETCH_LEAD_BEFORE_ENDING_SEC = 30
+
+    /**
+     * Returns `true` when playback has entered the pre-end or pre-ending window and background
+     * `resolveStream` prefetch for the next playable episode should begin (#40).
+     */
+    fun shouldPrefetchNextEpisode(
+        positionSec: Int,
+        durationSec: Int,
+        endingStartSec: Int?,
+        hasNextEpisode: Boolean,
+        isPlaybackReady: Boolean,
+        isWebViewMode: Boolean,
+    ): Boolean {
+        if (!hasNextEpisode || !isPlaybackReady || isWebViewMode || positionSec < 0) {
+            return false
+        }
+        val nearEnding = endingStartSec != null &&
+            endingStartSec > 0 &&
+            positionSec >= (endingStartSec - PREFETCH_LEAD_BEFORE_ENDING_SEC).coerceAtLeast(0)
+        val nearEnd = durationSec > 0 &&
+            (durationSec - positionSec) <= PREFETCH_LEAD_BEFORE_END_SEC
+        return nearEnding || nearEnd
+    }
 
     /**
      * Computes the accelerated seek step (in seconds) based on consecutive D-pad press [burstCount]:
@@ -333,5 +379,97 @@ object PlayerLogic {
         }
 
         return bestCandidate?.let { it.second to it.third }
+    }
+
+    fun formatResolutionWithDimensions(width: Int, height: Int): String = when {
+        width > 0 && height > 0 -> "${width}×${height} (${formatResolutionLabel(height)})"
+        height > 0 -> formatResolutionLabel(height)
+        else -> "—"
+    }
+
+    fun formatVideoCodecLabel(mimeType: String?, codecs: String?): String {
+        val mime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val codec = codecs?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return when {
+            mime == "video/avc" || codec.startsWith("avc") || codec.startsWith("h264") -> "H.264"
+            mime == "video/hevc" || codec.startsWith("hev") || codec.startsWith("hvc") -> "H.265"
+            mime == "video/av01" || codec.startsWith("av01") -> "AV1"
+            mime == "video/x-vnd.on2.vp9" || codec.startsWith("vp9") || codec.startsWith("vp09") -> "VP9"
+            mime == "video/x-vnd.on2.vp8" || codec.startsWith("vp8") -> "VP8"
+            codec.isNotBlank() -> codec.substringBefore('.').uppercase(Locale.ROOT)
+            mime.contains('/') -> mime.substringAfter('/').uppercase(Locale.ROOT)
+            else -> "—"
+        }
+    }
+
+    fun formatAudioCodecLabel(mimeType: String?, codecs: String?): String {
+        val mime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val codec = codecs?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return when {
+            mime == "audio/mp4a-latm" || codec.startsWith("mp4a") -> "AAC"
+            mime == "audio/opus" || codec.startsWith("opus") -> "Opus"
+            mime == "audio/vorbis" || codec.startsWith("vorbis") -> "Vorbis"
+            mime == "audio/ac3" || codec.startsWith("ac-3") -> "AC3"
+            mime == "audio/eac3" || codec.startsWith("ec-3") -> "E-AC3"
+            mime == "audio/flac" || codec.startsWith("flac") -> "FLAC"
+            mime == "audio/mpeg" -> "MP3"
+            codec.isNotBlank() -> codec.substringBefore('.').uppercase(Locale.ROOT)
+            mime.contains('/') -> mime.substringAfter('/').uppercase(Locale.ROOT)
+            else -> "—"
+        }
+    }
+
+    fun formatBitrate(bitrateBps: Long): String {
+        if (bitrateBps <= 0L) return "—"
+        return if (bitrateBps >= 1_000_000L) {
+            String.format(Locale.US, "%.1f Мбит/с", bitrateBps / 1_000_000.0)
+        } else {
+            "${(bitrateBps / 1_000L).coerceAtLeast(1L)} Кбит/с"
+        }
+    }
+
+    fun formatFpsAndDrops(fps: Float, droppedFrames: Int): String {
+        val safeDrops = droppedFrames.coerceAtLeast(0)
+        val fpsText = if (fps > 0f) {
+            val rounded = kotlin.math.round(fps)
+            if (abs(fps - rounded) < 0.005f) {
+                "${rounded.toInt()} fps"
+            } else {
+                String.format(Locale.US, "%.2f fps", fps)
+            }
+        } else {
+            "— fps"
+        }
+        return "$fpsText • drop: $safeDrops"
+    }
+
+    fun formatBufferInfo(bufferedAheadMs: Long, bufferedPercent: Int): String {
+        val sec = bufferedAheadMs.coerceAtLeast(0L) / 1000.0
+        val pct = bufferedPercent.coerceIn(0, 100)
+        return String.format(Locale.US, "%.1f с (%d%%)", sec, pct)
+    }
+
+    fun extractCdnDomain(url: String?): String {
+        val clean = url?.trim().orEmpty()
+        if (clean.isEmpty()) return "—"
+        val okHost = clean.toHttpUrlOrNull()?.host?.takeIf { it.isNotBlank() }
+        if (okHost != null) return okHost
+        return runCatching { URI(clean).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: "—"
+    }
+
+    fun formatPlayerExtractor(
+        playerName: String?,
+        isWebViewFallback: Boolean,
+        isDash: Boolean,
+        isHls: Boolean,
+    ): String {
+        if (isWebViewFallback) return "WebView (iframe)"
+        val source = playerName?.trim()?.takeIf { it.isNotBlank() } ?: "ExoPlayer"
+        val proto = when {
+            isDash -> "DASH"
+            isHls -> "HLS"
+            else -> "MP4"
+        }
+        return "$source • $proto"
     }
 }

@@ -73,6 +73,33 @@ enum class SubtitleBgPreset(val opacityPercent: Int, val labelRu: String) {
 }
 
 /**
+ * Audio loudness boost presets (dB) backed by Android [android.media.audiofx.LoudnessEnhancer].
+ */
+enum class AudioBoostPreset(
+    val gainDb: Int,
+    val labelRu: String,
+    val shortLabel: String,
+) {
+    OFF(0, "Выкл (0 дБ)", "Выкл"),
+    DB_3(3, "+3 дБ (Лёгкое)", "+3 дБ"),
+    DB_6(6, "+6 дБ (Речь / Ночь)", "+6 дБ"),
+    DB_9(9, "+9 дБ (Максимум)", "+9 дБ"),
+    ;
+
+    val targetGainMillibels: Int get() = gainDb * 100
+
+    fun next(): AudioBoostPreset {
+        val all = entries
+        return all[(all.indexOf(this) + 1) % all.size]
+    }
+
+    companion object {
+        fun fromGainDb(gainDb: Int): AudioBoostPreset =
+            entries.firstOrNull { it.gainDb == gainDb } ?: OFF
+    }
+}
+
+/**
  * In-player sleep timer modes.
  */
 enum class SleepTimerMode(val labelRu: String, val durationMinutes: Int? = null, val episodesCount: Int? = null) {

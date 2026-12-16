@@ -1,6 +1,7 @@
 package com.anistation.tv.ui.components
 
 import android.view.KeyEvent
+import android.view.ViewConfiguration
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -33,16 +34,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -69,7 +75,9 @@ import coil3.size.Precision
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.ui.theme.AniColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 fun providerBadgeColor(providerId: String): Color = when (providerId) {
@@ -390,6 +398,7 @@ fun AnimePosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     cardWidth: Dp? = 156.dp,
+    newEpisodesCount: Int = 0,
     onFocused: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
 ) {
@@ -514,6 +523,26 @@ fun AnimePosterCard(
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                 )
             }
+
+            if (newEpisodesCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .clip(BadgeShape)
+                        .background(AniColors.AccentEmerald)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "+$newEpisodesCount нов.",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = AniColors.BgObsidian,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(8.dp))
@@ -527,6 +556,136 @@ fun AnimePosterCard(
             lineHeight = 17.sp,
         )
     }
+}
+
+private fun isTvSelectKeyCode(keyCode: Int): Boolean =
+    keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+        keyCode == KeyEvent.KEYCODE_ENTER ||
+        keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+
+/**
+ * Reusable TV remote click + long-press modifier.
+ *
+ * Compose Foundation's [combinedClickable] only detects long-press for pointer/touch events and
+ * ignores sustained holds of hardware D-pad `OK` / `Enter` keys (#50). This modifier handles both
+ * hardware key hold (`isLongPress` / `repeatCount > 0` and [ViewConfiguration.getLongPressTimeout])
+ * and standard touch/pointer long-press while suppressing the trailing `KeyUp` after long-press
+ * so short [onClick] never fires alongside [onLongClick].
+ */
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.tvLongClickable(
+    interactionSource: MutableInteractionSource? = null,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+): Modifier = composed {
+    val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
+    if (onLongClick == null) {
+        return@composed Modifier.clickable(
+            interactionSource = resolvedInteractionSource,
+            indication = null,
+            onClick = onClick,
+        )
+    }
+
+    val scope = rememberCoroutineScope()
+    val latestOnClick by rememberUpdatedState(onClick)
+    val latestOnLongClick by rememberUpdatedState(onLongClick)
+    val longPressTimeoutMs = remember { ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(100L) }
+
+    var longPressJob by remember { mutableStateOf<Job?>(null) }
+    var activeSelectKeyCode by remember { mutableStateOf<Int?>(null) }
+    var suppressNextKeyUpForKeyCode by remember { mutableStateOf<Int?>(null) }
+
+    fun cancelPendingLongPress(clearSuppress: Boolean = false) {
+        longPressJob?.cancel()
+        longPressJob = null
+        activeSelectKeyCode = null
+        if (clearSuppress) {
+            suppressNextKeyUpForKeyCode = null
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { cancelPendingLongPress(clearSuppress = true) }
+    }
+
+    Modifier
+        .onFocusChanged { focusState ->
+            if (!focusState.isFocused) {
+                cancelPendingLongPress(clearSuppress = true)
+            }
+        }
+        .onPreviewKeyEvent { event ->
+            val native = event.nativeKeyEvent
+            val code = native.keyCode
+
+            if (code == KeyEvent.KEYCODE_MENU) {
+                return@onPreviewKeyEvent if (event.type == KeyEventType.KeyDown && native.repeatCount == 0) {
+                    latestOnLongClick()
+                    true
+                } else {
+                    false
+                }
+            }
+
+            if (!isTvSelectKeyCode(code)) {
+                return@onPreviewKeyEvent false
+            }
+
+            when (event.type) {
+                KeyEventType.KeyDown -> {
+                    if (native.isLongPress || native.repeatCount > 0) {
+                        if (suppressNextKeyUpForKeyCode != code) {
+                            longPressJob?.cancel()
+                            longPressJob = null
+                            activeSelectKeyCode = null
+                            suppressNextKeyUpForKeyCode = code
+                            latestOnLongClick()
+                        }
+                        return@onPreviewKeyEvent true
+                    }
+
+                    cancelPendingLongPress(clearSuppress = true)
+                    activeSelectKeyCode = code
+                    longPressJob = scope.launch {
+                        delay(longPressTimeoutMs)
+                        if (activeSelectKeyCode == code && suppressNextKeyUpForKeyCode != code) {
+                            suppressNextKeyUpForKeyCode = code
+                            activeSelectKeyCode = null
+                            longPressJob = null
+                            latestOnLongClick()
+                        }
+                    }
+                    true
+                }
+
+                KeyEventType.KeyUp -> {
+                    longPressJob?.cancel()
+                    longPressJob = null
+                    when {
+                        suppressNextKeyUpForKeyCode == code -> {
+                            suppressNextKeyUpForKeyCode = null
+                            activeSelectKeyCode = null
+                            true
+                        }
+                        activeSelectKeyCode == code -> {
+                            activeSelectKeyCode = null
+                            latestOnClick()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+
+                else -> false
+            }
+        }
+        .combinedClickable(
+            interactionSource = resolvedInteractionSource,
+            indication = null,
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -543,36 +702,16 @@ fun ContinueWatchingCard(
     val focused by interactionSource.collectIsFocusedAsState()
     val scaleState = animateFloatAsState(if (focused) 1.03f else 1f, tween(110), label = "cwScale")
 
-    val clickModifier = if (onLongClick != null) {
-        Modifier
-            .onPreviewKeyEvent { event ->
-                if (
-                    event.type == KeyEventType.KeyDown &&
-                    event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_MENU &&
-                    event.nativeKeyEvent.repeatCount == 0
-                ) {
-                    onLongClick()
-                    true
-                } else {
-                    false
-                }
-            }
-            .combinedClickable(
-                interactionSource = interactionSource,
-                indication = null,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
-    } else {
-        Modifier.clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-    }
-
     Box(
         modifier = modifier
             .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
             .height(156.dp)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .then(clickModifier)
+            .tvLongClickable(
+                interactionSource = interactionSource,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s

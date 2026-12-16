@@ -6,6 +6,7 @@ import androidx.room.Room
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppDatabase
 import com.anistation.tv.data.local.SettingsStore
+import com.anistation.tv.data.remote.ReleaseUpdateInfo
 import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.CatalogFilter
@@ -270,10 +271,14 @@ class TestTvHarness(
 
     val registry: ProviderRegistry = ProviderRegistry(listOf(primaryProvider) + extraProviders)
 
+    @Volatile
+    var latestReleaseResult: Result<ReleaseUpdateInfo> = Result.failure(IOException("Offline in tests"))
+
     val repository: AnimeRepository = AnimeRepository(
         registry = registry,
         db = database,
         settingsStore = settingsStore,
+        checkLatestRelease = { latestReleaseResult },
     )
 
     override fun close() {
