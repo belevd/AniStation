@@ -13,13 +13,15 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EpisodeProgressEntity::class,
         LibraryAnimeEntity::class,
         AnimeDubbingPreferenceEntity::class,
+        JikanAnimeCacheEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun watchHistoryDao(): WatchHistoryDao
     abstract fun libraryDao(): LibraryDao
+    abstract fun jikanCacheDao(): JikanCacheDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -81,12 +83,31 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `jikan_anime_cache` (
+                        `malId` INTEGER NOT NULL,
+                        `trailerYoutubeId` TEXT,
+                        `trailerUrl` TEXT,
+                        `episodesJson` TEXT NOT NULL,
+                        `hasAnimeInfo` INTEGER NOT NULL,
+                        `hasEpisodesData` INTEGER NOT NULL,
+                        `fetchedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`malId`)
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
             "anistation_tv.db",
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
             .build()
     }
 }

@@ -23,6 +23,9 @@ import com.anistation.tv.player.SubtitleSizePreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "anistation_settings")
 
@@ -56,7 +59,11 @@ data class AppSettings(
     val dubbingTypeFilter: String = DubbingType.ALL.storedKey,
     val dubbingQualityFilter: String = DubbingQualityFilter.ALL.storedKey,
     val dubbingPlayerFilter: String = DubbingPickerLogic.PLAYER_AUTO,
+    val searchHistoryJson: String = "",
 ) {
+    val searchHistory: List<String>
+        get() = parseSearchHistory(searchHistoryJson)
+
     val dubbingFilterState: DubbingFilterState
         get() = DubbingFilterState(
             type = DubbingType.fromStored(dubbingTypeFilter),
@@ -85,6 +92,22 @@ data class AppSettings(
     companion object {
         const val DEFAULT_PROFILE_ID = "default"
         const val DEFAULT_PROFILES_SERIALIZED = "default:Основной|guest:Гость"
+        const val MAX_SEARCH_HISTORY = 12
+        private val historyJson = Json { ignoreUnknownKeys = true }
+        private val stringListSerializer = ListSerializer(String.serializer())
+
+        fun parseSearchHistory(raw: String): List<String> {
+            if (raw.isBlank()) return emptyList()
+            return runCatching {
+                historyJson.decodeFromString(stringListSerializer, raw)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .take(MAX_SEARCH_HISTORY)
+            }.getOrDefault(emptyList())
+        }
+
+        fun serializeSearchHistory(items: List<String>): String =
+            historyJson.encodeToString(stringListSerializer, items.take(MAX_SEARCH_HISTORY))
 
         fun parseProfiles(serialized: String): List<LocalProfile> {
             val parsed = serialized
@@ -143,6 +166,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val DUBBING_TYPE_FILTER = stringPreferencesKey("dubbing_type_filter")
         val DUBBING_QUALITY_FILTER = stringPreferencesKey("dubbing_quality_filter")
         val DUBBING_PLAYER_FILTER = stringPreferencesKey("dubbing_player_filter")
+        val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
     }
 
     val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
@@ -178,6 +202,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
                 ?: DubbingQualityFilter.ALL.storedKey,
             dubbingPlayerFilter = prefs[Keys.DUBBING_PLAYER_FILTER]?.takeIf { it.isNotBlank() }
                 ?: DubbingPickerLogic.PLAYER_AUTO,
+            searchHistoryJson = prefs[Keys.SEARCH_HISTORY_JSON].orEmpty(),
         )
     }
 
@@ -353,6 +378,29 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             prefs[Keys.DUBBING_TYPE_FILTER] = DubbingType.ALL.storedKey
             prefs[Keys.DUBBING_QUALITY_FILTER] = DubbingQualityFilter.ALL.storedKey
             prefs[Keys.DUBBING_PLAYER_FILTER] = DubbingPickerLogic.PLAYER_AUTO
+        }
+    }
+
+    suspend fun addSearchHistory(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = AppSettings.parseSearchHistory(prefs[Keys.SEARCH_HISTORY_JSON].orEmpty())
+            val updated = buildList {
+                add(trimmed)
+                current.forEach { existing ->
+                    if (!existing.equals(trimmed, ignoreCase = true)) {
+                        add(existing)
+                    }
+                }
+            }.take(AppSettings.MAX_SEARCH_HISTORY)
+            prefs[Keys.SEARCH_HISTORY_JSON] = AppSettings.serializeSearchHistory(updated)
+        }
+    }
+
+    suspend fun clearSearchHistory() {
+        dataStore.edit { prefs ->
+            prefs[Keys.SEARCH_HISTORY_JSON] = ""
         }
     }
 }

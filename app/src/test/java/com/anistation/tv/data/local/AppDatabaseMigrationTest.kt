@@ -136,13 +136,14 @@ class AppDatabaseMigrationTest {
         openHelper.writableDatabase.close()
         openHelper.close()
 
-        // Open with Room v5 + explicit migrations ONLY (no destructive fallback!).
+        // Open with Room v6 + explicit migrations ONLY (no destructive fallback!).
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
             .addMigrations(
                 AppDatabase.MIGRATION_1_2,
                 AppDatabase.MIGRATION_2_3,
                 AppDatabase.MIGRATION_3_4,
                 AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6,
             )
             .allowMainThreadQueries()
             .build()
@@ -396,7 +397,10 @@ class AppDatabaseMigrationTest {
         openHelper.close()
 
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_4_5)
+            .addMigrations(
+                AppDatabase.MIGRATION_4_5,
+                AppDatabase.MIGRATION_5_6,
+            )
             .allowMainThreadQueries()
             .build()
         try {
@@ -606,6 +610,274 @@ class AppDatabaseMigrationTest {
                 WatchListType.WATCHING.name,
                 harness.database.libraryDao().getEntry("yummy:jjk")?.listType,
             )
+        }
+    }
+
+    @Test
+    fun migration5To6PreservesDataAndCreatesJikanCacheTable() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val dbName = "migration_test_v5_to_v6.db"
+        val dbFile: File = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+        if (dbFile.exists()) dbFile.delete()
+
+        val openHelper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(
+                    object : SupportSQLiteOpenHelper.Callback(5) {
+                        override fun onCreate(db: SupportSQLiteDatabase) {
+                            db.execSQL(
+                                """
+                                CREATE TABLE IF NOT EXISTS `anime_watch_state` (
+                                    `compositeKey` TEXT NOT NULL,
+                                    `providerId` TEXT NOT NULL,
+                                    `animeId` TEXT NOT NULL,
+                                    `title` TEXT NOT NULL,
+                                    `posterUrl` TEXT NOT NULL,
+                                    `lastEpisodeId` TEXT NOT NULL,
+                                    `lastEpisodeNumber` TEXT NOT NULL,
+                                    `lastEpisodeSort` REAL NOT NULL,
+                                    `lastTranslationName` TEXT NOT NULL,
+                                    `lastPlayerName` TEXT NOT NULL,
+                                    `lastRemoteVideoId` INTEGER,
+                                    `positionMs` INTEGER NOT NULL,
+                                    `durationMs` INTEGER NOT NULL,
+                                    `isCompleted` INTEGER NOT NULL,
+                                    `updatedAtMs` INTEGER NOT NULL,
+                                    `knownEpisodesCount` INTEGER NOT NULL,
+                                    `newEpisodesCount` INTEGER NOT NULL,
+                                    `profileId` TEXT NOT NULL,
+                                    `isSeriesCompleted` INTEGER NOT NULL,
+                                    `isDismissedFromContinueWatching` INTEGER NOT NULL,
+                                    PRIMARY KEY(`compositeKey`)
+                                )
+                                """.trimIndent(),
+                            )
+                            db.execSQL("CREATE INDEX IF NOT EXISTS `index_anime_watch_state_updatedAtMs` ON `anime_watch_state` (`updatedAtMs`)")
+                            db.execSQL(
+                                """
+                                CREATE TABLE IF NOT EXISTS `episode_progress` (
+                                    `compositeKey` TEXT NOT NULL,
+                                    `episodeNumber` TEXT NOT NULL,
+                                    `episodeSort` REAL NOT NULL,
+                                    `positionMs` INTEGER NOT NULL,
+                                    `durationMs` INTEGER NOT NULL,
+                                    `isWatched` INTEGER NOT NULL,
+                                    `updatedAtMs` INTEGER NOT NULL,
+                                    `profileId` TEXT NOT NULL,
+                                    PRIMARY KEY(`compositeKey`, `episodeNumber`)
+                                )
+                                """.trimIndent(),
+                            )
+                            db.execSQL(
+                                """
+                                CREATE TABLE IF NOT EXISTS `library_anime` (
+                                    `compositeKey` TEXT NOT NULL,
+                                    `providerId` TEXT NOT NULL,
+                                    `animeId` TEXT NOT NULL,
+                                    `title` TEXT NOT NULL,
+                                    `posterUrl` TEXT NOT NULL,
+                                    `year` INTEGER,
+                                    `rating` REAL,
+                                    `listType` TEXT NOT NULL,
+                                    `isFavorite` INTEGER NOT NULL,
+                                    `updatedAtMs` INTEGER NOT NULL,
+                                    `profileId` TEXT NOT NULL,
+                                    PRIMARY KEY(`compositeKey`)
+                                )
+                                """.trimIndent(),
+                            )
+                            db.execSQL("CREATE INDEX IF NOT EXISTS `index_library_anime_listType` ON `library_anime` (`listType`)")
+                            db.execSQL("CREATE INDEX IF NOT EXISTS `index_library_anime_updatedAtMs` ON `library_anime` (`updatedAtMs`)")
+                            db.execSQL(
+                                """
+                                CREATE TABLE IF NOT EXISTS `anime_dubbing_preference` (
+                                    `compositeKey` TEXT NOT NULL,
+                                    `providerId` TEXT NOT NULL,
+                                    `animeId` TEXT NOT NULL,
+                                    `groupId` TEXT NOT NULL,
+                                    `translationName` TEXT NOT NULL,
+                                    `playerName` TEXT NOT NULL,
+                                    `updatedAtMs` INTEGER NOT NULL,
+                                    `profileId` TEXT NOT NULL,
+                                    PRIMARY KEY(`compositeKey`)
+                                )
+                                """.trimIndent(),
+                            )
+                            db.execSQL("CREATE INDEX IF NOT EXISTS `index_anime_dubbing_preference_profileId` ON `anime_dubbing_preference` (`profileId`)")
+
+                            db.execSQL(
+                                """
+                                INSERT INTO `anime_watch_state` VALUES (
+                                    'yummy:op', 'yummy', 'op', 'Ван-Пис', '',
+                                    'ep100', '100', 100.0, 'SHIZA', 'Kodik', NULL,
+                                    500000, 1440000, 0, 1700000005000, 1100, 2, 'default', 0, 0
+                                )
+                                """.trimIndent(),
+                            )
+                        }
+
+                        override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                    },
+                )
+                .build(),
+        )
+        openHelper.writableDatabase.close()
+        openHelper.close()
+
+        val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
+            .addMigrations(AppDatabase.MIGRATION_5_6)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val saved = migratedDb.watchHistoryDao().getAnimeWatchState("yummy:op")
+            assertNotNull(saved)
+            assertEquals("100", saved!!.lastEpisodeNumber)
+            assertEquals(2, saved.newEpisodesCount)
+
+            migratedDb.jikanCacheDao().upsert(
+                JikanAnimeCacheEntity(
+                    malId = 21,
+                    trailerYoutubeId = "S8_YwFLCh4U",
+                    trailerUrl = "https://www.youtube.com/watch?v=S8_YwFLCh4U",
+                    episodesJson = """[{"number":54,"title":"Nami","isFiller":true,"isRecap":false}]""",
+                    hasAnimeInfo = true,
+                    hasEpisodesData = true,
+                    fetchedAtMs = 1_700_000_006_000L,
+                ),
+            )
+            val cached = migratedDb.jikanCacheDao().getByMalId(21)
+            assertNotNull(cached)
+            assertEquals("S8_YwFLCh4U", cached!!.trailerYoutubeId)
+            assertTrue(cached.hasEpisodesData)
+        } finally {
+            migratedDb.close()
+            SQLiteDatabase.deleteDatabase(dbFile)
+        }
+    }
+
+    @Test
+    fun markEpisodesWatchedUpToAndResetProgressRespectBoundaryAndProfiles() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        TestTvHarness(context).use { harness ->
+            val repo = harness.repository
+            val anime = AnimeItem(providerId = "yummy", id = "one-piece", title = "Ван-Пис", episodesAired = 10)
+            val episodes = (1..10).map { n ->
+                EpisodeSource(
+                    id = "op_$n",
+                    numberSort = n.toDouble(),
+                    numberLabel = n.toString(),
+                    durationSec = 1440,
+                    translationName = "SHIZA",
+                    playerName = "Kodik",
+                )
+            }
+
+            // Pre-existing progress on ep 7 (unwatched, 400s) and ep 8 (watched) must remain untouched when marking < 6
+            repo.saveWatchProgress(anime, episodes[6], positionMs = 400_000L, durationMs = 1_440_000L, pushCloud = false)
+            repo.saveWatchProgress(anime, episodes[7], positionMs = 1_400_000L, durationMs = 1_440_000L, pushCloud = false)
+
+            val markedCount = repo.markEpisodesWatchedUpTo(anime, episodes, upToNumberSort = 6.0)
+            assertEquals(5, markedCount)
+
+            for (n in 1..5) {
+                assertTrue("Ep $n should be marked watched", repo.getEpisodeProgress("yummy", "one-piece", "$n")!!.isWatched)
+            }
+            assertNull("Ep 6 (>= 6) must NOT be marked watched", repo.getEpisodeProgress("yummy", "one-piece", "6"))
+            val ep7 = repo.getEpisodeProgress("yummy", "one-piece", "7")!!
+            assertFalse("Ep 7 unwatched state must be preserved", ep7.isWatched)
+            assertEquals(400_000L, ep7.positionMs)
+            assertTrue("Ep 8 watched state must be preserved", repo.getEpisodeProgress("yummy", "one-piece", "8")!!.isWatched)
+
+            // Secondary profile has independent progress that reset on default profile must not touch
+            val guest = harness.settingsStore.addProfile("Гость2")
+            repo.markEpisodesWatchedUpTo(anime, episodes, upToNumberSort = 3.0)
+            assertTrue(repo.getEpisodeProgress("yummy", "one-piece", "1")!!.isWatched)
+
+            harness.settingsStore.setActiveProfileId(AppSettings.DEFAULT_PROFILE_ID)
+            repo.resetAnimeProgress("yummy", "one-piece")
+            assertNull(harness.database.watchHistoryDao().getAnimeWatchState("yummy:one-piece"))
+            assertTrue(harness.database.watchHistoryDao().getEpisodeProgressList("yummy:one-piece").isEmpty())
+
+            // Guest2 progress stays intact
+            harness.settingsStore.setActiveProfileId(guest.id)
+            assertTrue(repo.getEpisodeProgress("yummy", "one-piece", "1")!!.isWatched)
+        }
+    }
+
+    @Test
+    fun rewatchingAlreadyWatchedEpisodePreservesOtherMarksAndCompletionState() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        TestTvHarness(context).use { harness ->
+            val repo = harness.repository
+            val anime = AnimeItem(providerId = "yummy", id = "frieren", title = "Фрирен", episodesAired = 12, episodesTotal = 12)
+            val episodes = (1..12).map { n ->
+                EpisodeSource(
+                    id = "f_$n",
+                    numberSort = n.toDouble(),
+                    numberLabel = n.toString(),
+                    durationSec = 1440,
+                    translationName = "AniLibria",
+                    playerName = "Kodik",
+                )
+            }
+
+            // Watch 1..12 to completion
+            repo.markEpisodesWatchedUpTo(anime, episodes, upToNumberSort = 12.0)
+            repo.saveWatchProgress(
+                anime = anime,
+                episode = episodes[11],
+                positionMs = 1_400_000L,
+                durationMs = 1_440_000L,
+                pushCloud = false,
+                totalEpisodesHint = 12,
+                hasNextEpisodeHint = false,
+                remainingEpisodeNumbers = emptyList(),
+            )
+            assertTrue(harness.database.watchHistoryDao().getAnimeWatchState("yummy:frieren")!!.isSeriesCompleted)
+
+            // Re-watch old episode 2 briefly (20s < 88%) and exit
+            repo.saveWatchProgress(
+                anime = anime,
+                episode = episodes[1],
+                positionMs = 20_000L,
+                durationMs = 1_440_000L,
+                pushCloud = false,
+                totalEpisodesHint = 12,
+                hasNextEpisodeHint = true,
+                remainingEpisodeNumbers = (3..12).map { it.toString() },
+            )
+
+            // Ep 2 remains watched, all other episodes remain watched, and forward state/completion does not regress
+            for (n in 1..12) {
+                assertTrue("Ep $n must remain watched after rewatch", repo.getEpisodeProgress("yummy", "frieren", "$n")!!.isWatched)
+            }
+            val watchState = harness.database.watchHistoryDao().getAnimeWatchState("yummy:frieren")!!
+            assertEquals("12", watchState.lastEpisodeNumber)
+            assertTrue(watchState.isSeriesCompleted)
+        }
+    }
+
+    @Test
+    fun searchHistoryDeduplicatesOrdersNewestFirstCapsAt12AndClears() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        TestTvHarness(context).use { harness ->
+            val store = harness.settingsStore
+            repeat(15) { idx ->
+                store.addSearchHistory("Anime $idx")
+            }
+            // Re-adding an older entry case-insensitively promotes it to top without duplicating
+            store.addSearchHistory("anime 5")
+
+            val history = store.current().searchHistory
+            assertEquals(AppSettings.MAX_SEARCH_HISTORY, history.size)
+            assertEquals("anime 5", history.first())
+            assertEquals(1, history.count { it.equals("Anime 5", ignoreCase = true) })
+            assertEquals("Anime 14", history[1])
+
+            store.clearSearchHistory()
+            assertTrue(store.current().searchHistory.isEmpty())
         }
     }
 }

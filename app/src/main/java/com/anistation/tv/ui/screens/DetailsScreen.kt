@@ -36,10 +36,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
@@ -71,6 +73,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,9 +87,11 @@ import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.EpisodeProgressEntity
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.EpisodeGroup
+import com.anistation.tv.domain.model.EpisodeMetadataEnricher
 import com.anistation.tv.domain.model.EpisodeSource
-import com.anistation.tv.domain.model.FillerGuide
+import com.anistation.tv.domain.model.EpisodeTag
 import com.anistation.tv.domain.model.RelatedAnimeItem
+import com.anistation.tv.domain.model.TrailerUtils
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.player.DubbingFilterState
@@ -119,7 +124,19 @@ private enum class DetailsFocusTarget {
     DUB_BUTTON,
     RANGE_BUTTON,
     JUMP_BUTTON,
+    RESET_BUTTON,
     LAST_EPISODE,
+}
+
+private fun pluralEpisodesRu(count: Int): String {
+    val mod100 = count % 100
+    val mod10 = count % 10
+    return when {
+        mod100 in 11..14 -> "серий"
+        mod10 == 1 -> "серию"
+        mod10 in 2..4 -> "серии"
+        else -> "серий"
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -134,6 +151,7 @@ fun DetailsScreen(
     savedState: DetailsScreenState = remember(providerId, animeId) { DetailsScreenState() },
     isTopLayer: Boolean = true,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val watchState by repository.observeAnimeWatchState(providerId, animeId).collectAsState(initial = null)
@@ -147,11 +165,13 @@ fun DetailsScreen(
 
     var isLoading by remember(providerId, animeId, savedState) { mutableStateOf(savedState.details == null) }
     var errorMsg by remember(providerId, animeId, savedState) { mutableStateOf<String?>(null) }
+    var trailerFeedbackMsg by remember(providerId, animeId) { mutableStateOf<String?>(null) }
     var showListPicker by remember(providerId, animeId) { mutableStateOf(false) }
     var showQualityPicker by remember(providerId, animeId) { mutableStateOf(false) }
     var showDubbingDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var showRangeDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var showJumpDialog by remember(providerId, animeId) { mutableStateOf(false) }
+    var showResetProgressDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var jumpInput by remember(providerId, animeId) { mutableStateOf("") }
     var alternativeSources by remember(providerId, animeId) {
         mutableStateOf<List<Pair<AnimeProvider, AnimeItem>>>(emptyList())
@@ -163,6 +183,7 @@ fun DetailsScreen(
     val dubButtonFocusRequester = remember(savedState) { FocusRequester() }
     val rangeButtonFocusRequester = remember(savedState) { FocusRequester() }
     val jumpButtonFocusRequester = remember(savedState) { FocusRequester() }
+    val resetButtonFocusRequester = remember(savedState) { FocusRequester() }
     val episodeFocusRequesters = remember(providerId, animeId, savedState) {
         mutableMapOf<String, FocusRequester>()
     }
@@ -173,7 +194,7 @@ fun DetailsScreen(
     }
 
     BackHandler(
-        enabled = isTopLayer && !showJumpDialog && !showDubbingDialog && !showRangeDialog,
+        enabled = isTopLayer && !showJumpDialog && !showDubbingDialog && !showRangeDialog && !showResetProgressDialog,
         onBack = onBack,
     )
 
@@ -206,6 +227,23 @@ fun DetailsScreen(
         alternativeSources = runCatching {
             repository.findAlternativeSources(loadedItem)
         }.getOrDefault(emptyList())
+    }
+
+    // Load shared Jikan API v4 metadata (episode titles + filler/recap tags + trailer URL) without blocking initial render (#43, #45)
+    LaunchedEffect(savedState.details?.item?.compositeKey, savedState.details?.item?.shikimoriId) {
+        val loaded = savedState.details ?: return@LaunchedEffect
+        val shikiId = loaded.item.shikimoriId?.takeIf { it > 0 } ?: return@LaunchedEffect
+        val needsTrailer = loaded.trailerUrl.isNullOrBlank()
+        val fetched = runCatching {
+            repository.loadJikanMetadata(
+                malId = shikiId,
+                includeTrailer = needsTrailer,
+                includeEpisodes = true,
+            )
+        }.getOrNull()
+        if (fetched != null) {
+            savedState.jikanMetadata = fetched
+        }
     }
 
     // Restore user's preferred translation/player group & episode chunk whenever persisted state arrives
@@ -269,7 +307,7 @@ fun DetailsScreen(
     // Restore focus cleanly when returning to this DetailsScreen from player or nested anime
     LaunchedEffect(isTopLayer, savedState.details != null) {
         if (!isTopLayer || savedState.details == null) return@LaunchedEffect
-        if (showDubbingDialog || showRangeDialog || showJumpDialog) return@LaunchedEffect
+        if (showDubbingDialog || showRangeDialog || showJumpDialog || showResetProgressDialog) return@LaunchedEffect
         val targetKey = savedState.lastFocusedEpisodeKey ?: return@LaunchedEffect
         withFrameNanos {}
         val requester = episodeFocusRequesters[targetKey]
@@ -280,7 +318,7 @@ fun DetailsScreen(
         }
     }
 
-    // Restore focus cleanly after closing picker/jump dialogs
+    // Restore focus cleanly after closing picker/jump/reset dialogs
     LaunchedEffect(pendingFocusTarget) {
         val (target, _) = pendingFocusTarget ?: return@LaunchedEffect
         withFrameNanos {}
@@ -288,6 +326,12 @@ fun DetailsScreen(
             DetailsFocusTarget.DUB_BUTTON -> runCatching { dubButtonFocusRequester.requestFocus() }
             DetailsFocusTarget.RANGE_BUTTON -> runCatching { rangeButtonFocusRequester.requestFocus() }
             DetailsFocusTarget.JUMP_BUTTON -> runCatching { jumpButtonFocusRequester.requestFocus() }
+            DetailsFocusTarget.RESET_BUTTON -> {
+                val focused = runCatching { resetButtonFocusRequester.requestFocus() }.isSuccess
+                if (!focused) {
+                    runCatching { dubButtonFocusRequester.requestFocus() }
+                }
+            }
             DetailsFocusTarget.LAST_EPISODE -> {
                 val targetKey = savedState.lastFocusedEpisodeKey
                 if (targetKey != null) {
@@ -339,7 +383,20 @@ fun DetailsScreen(
         val allOtherTitles = remember(item.originalTitle, currentDetails.otherTitles) {
             (listOfNotNull(item.originalTitle) + currentDetails.otherTitles).distinct()
         }
-        val groups = currentDetails.episodeGroups
+        val jikanMeta = savedState.jikanMetadata
+        val groups = remember(currentDetails.episodeGroups, jikanMeta, item.title, allOtherTitles) {
+            EpisodeMetadataEnricher.applyJikanMetadataToGroups(
+                groups = currentDetails.episodeGroups,
+                metadata = jikanMeta,
+                animeTitle = item.title,
+                otherTitles = allOtherTitles,
+            )
+        }
+        val effectiveTrailerUrl = currentDetails.trailerUrl ?: jikanMeta?.trailerUrl
+        val trailerLaunchIntent = remember(effectiveTrailerUrl, context) {
+            effectiveTrailerUrl?.let { TrailerUtils.resolvePlayIntent(context, it) }
+        }
+        val hasTitleProgress = watchState != null || episodeProgressList.isNotEmpty()
         val safeGroupIndex = savedState.selectedGroupIndex.coerceIn(0, (groups.size - 1).coerceAtLeast(0))
         val activeGroup = groups.getOrNull(safeGroupIndex) ?: groups.firstOrNull()
         val episodes = activeGroup?.episodes.orEmpty()
@@ -357,7 +414,7 @@ fun DetailsScreen(
             ?: currentDetails.userListStatus
         val isFav = libraryEntry?.isFavorite ?: currentDetails.isFavorite
 
-        // Compute smart primary CTA ("Continue Episode N" vs "Watch Episode 1"), respecting skipFillers
+        // Compute smart primary CTA ("Continue Episode N" vs "Watch Episode 1"), respecting skipFillers (fillers + recaps)
         val resumeIndex = remember(episodes, watchState, settings.skipFillers, item.title, allOtherTitles) {
             val savedNum = watchState?.lastEpisodeNumber ?: return@remember 0
             val found = episodes.indexOfFirst { it.numberLabel == savedNum }
@@ -369,7 +426,7 @@ fun DetailsScreen(
                         currentIndex = found,
                         skipFillers = settings.skipFillers,
                     ) { ep ->
-                        FillerGuide.isFiller(item.title, allOtherTitles, ep.numberSort)
+                        EpisodeMetadataEnricher.resolveEpisodeTag(ep, item.title, allOtherTitles).shouldSkipWhenSkipFillersEnabled
                     } ?: (found + 1).coerceAtMost((episodes.size - 1).coerceAtLeast(0))
                 }
                 else -> found
@@ -590,6 +647,30 @@ fun DetailsScreen(
                                         scope.launch { repository.toggleFavorite(item) }
                                     },
                                 )
+                                if (trailerLaunchIntent != null) {
+                                    TvActionButton(
+                                        text = "Трейлер",
+                                        icon = Icons.Rounded.OndemandVideo,
+                                        modifier = Modifier.testTag("details_trailer_button"),
+                                        onClick = {
+                                            trailerFeedbackMsg = null
+                                            TrailerUtils.launchTrailer(context, trailerLaunchIntent)
+                                                .onFailure {
+                                                    trailerFeedbackMsg = "Не удалось открыть приложение для просмотра трейлера"
+                                                }
+                                        },
+                                    )
+                                }
+                                if (groups.isEmpty() && hasTitleProgress) {
+                                    TvActionButton(
+                                        text = "Сбросить прогресс тайтла",
+                                        icon = Icons.Rounded.DeleteSweep,
+                                        modifier = Modifier
+                                            .focusRequester(resetButtonFocusRequester)
+                                            .testTag("details_reset_progress_button"),
+                                        onClick = { showResetProgressDialog = true },
+                                    )
+                                }
                                 val currentWatch = watchState
                                 if (currentWatch != null && !currentWatch.isSeriesCompleted) {
                                     val isExcludedFromContinue = currentWatch.isDismissedFromContinueWatching ||
@@ -621,6 +702,15 @@ fun DetailsScreen(
                             }
 
                             // Cross-source switcher ("Также доступно в: ...")
+                            if (trailerFeedbackMsg != null) {
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = trailerFeedbackMsg.orEmpty(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AniColors.AccentGold,
+                                    modifier = Modifier.testTag("details_trailer_feedback"),
+                                )
+                            }
                             if (alternativeSources.isNotEmpty()) {
                                 Spacer(Modifier.height(12.dp))
                                 Row(
@@ -818,16 +908,28 @@ fun DetailsScreen(
                                         onClick = { showRangeDialog = true },
                                     )
                                 }
-                                if (episodes.size > 20) {
+                                if (episodes.size > 1) {
                                     TvActionButton(
                                         text = "К серии №...",
                                         icon = Icons.Rounded.Dialpad,
                                         selected = showJumpDialog,
-                                        modifier = Modifier.focusRequester(jumpButtonFocusRequester),
+                                        modifier = Modifier
+                                            .focusRequester(jumpButtonFocusRequester)
+                                            .testTag("details_jump_episode_button"),
                                         onClick = {
                                             jumpInput = ""
                                             showJumpDialog = true
                                         },
+                                    )
+                                }
+                                if (hasTitleProgress) {
+                                    TvActionButton(
+                                        text = "Сбросить прогресс тайтла",
+                                        icon = Icons.Rounded.DeleteSweep,
+                                        modifier = Modifier
+                                            .focusRequester(resetButtonFocusRequester)
+                                            .testTag("details_reset_progress_button"),
+                                        onClick = { showResetProgressDialog = true },
                                     )
                                 }
                             }
@@ -848,7 +950,7 @@ fun DetailsScreen(
                         ) {
                             rowItems.forEachIndexed { colIndex, ep ->
                                 val absoluteIndex = safeChunkIdx * EPISODE_CHUNK_SIZE + rowIndex * episodeColumns + colIndex
-                                val isFiller = FillerGuide.isFiller(item.title, allOtherTitles, ep.numberSort)
+                                val epTag = EpisodeMetadataEnricher.resolveEpisodeTag(ep, item.title, allOtherTitles)
                                 val epKey = "ep_${ep.numberLabel}"
                                 val epFocusRequester = remember(epKey, episodeFocusRequesters) {
                                     episodeFocusRequesters.getOrPut(epKey) { FocusRequester() }
@@ -857,10 +959,12 @@ fun DetailsScreen(
                                     episode = ep,
                                     progress = progressByEp[ep.numberLabel],
                                     isLastWatched = watchState?.lastEpisodeNumber == ep.numberLabel,
-                                    isFiller = isFiller,
+                                    episodeTag = epTag,
                                     focusRequester = epFocusRequester,
                                     onFocused = { savedState.lastFocusedEpisodeKey = epKey },
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("details_ep_card_${ep.numberLabel}"),
                                     onClick = {
                                         savedState.lastFocusedEpisodeKey = epKey
                                         onPlay(
@@ -1003,6 +1107,8 @@ fun DetailsScreen(
                 selectedChunkIndex = safeChunkIdx,
                 progressByEp = progressByEp,
                 lastWatchedEpisodeNumber = watchState?.lastEpisodeNumber,
+                animeTitle = item.title,
+                otherTitles = allOtherTitles,
                 onSelectChunk = { cIdx ->
                     savedState.selectedChunkIndex = cIdx
                     savedState.restoredFromWatchState = true
@@ -1055,9 +1161,38 @@ fun DetailsScreen(
                         requestFocusLater(DetailsFocusTarget.LAST_EPISODE)
                     }
                 },
+                onMarkWatchedBefore = { targetN ->
+                    showJumpDialog = false
+                    scope.launch {
+                        repository.markEpisodesWatchedUpTo(
+                            anime = item,
+                            episodes = episodes,
+                            upToNumberSort = targetN,
+                        )
+                        requestFocusLater(DetailsFocusTarget.JUMP_BUTTON)
+                    }
+                },
                 onDismiss = {
                     showJumpDialog = false
                     requestFocusLater(DetailsFocusTarget.JUMP_BUTTON)
+                },
+            )
+        }
+
+        if (showResetProgressDialog) {
+            ResetProgressConfirmDialog(
+                animeTitle = item.title,
+                onConfirm = {
+                    showResetProgressDialog = false
+                    savedState.lastFocusedEpisodeKey = null
+                    scope.launch {
+                        repository.resetAnimeProgress(item.providerId, item.id)
+                        requestFocusLater(DetailsFocusTarget.DUB_BUTTON)
+                    }
+                },
+                onDismiss = {
+                    showResetProgressDialog = false
+                    requestFocusLater(DetailsFocusTarget.RESET_BUTTON)
                 },
             )
         }
@@ -1264,6 +1399,8 @@ private fun EpisodeRangePickerDialog(
     selectedChunkIndex: Int,
     progressByEp: Map<String, EpisodeProgressEntity>,
     lastWatchedEpisodeNumber: String?,
+    animeTitle: String,
+    otherTitles: List<String>,
     onSelectChunk: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1363,10 +1500,16 @@ private fun EpisodeRangePickerDialog(
                                     lastWatchedEpisodeNumber != null &&
                                         chunk.any { it.numberLabel == lastWatchedEpisodeNumber }
                                 }
+                                val fillerRecapCount = remember(chunk, animeTitle, otherTitles) {
+                                    chunk.count { ep ->
+                                        EpisodeMetadataEnricher.resolveEpisodeTag(ep, animeTitle, otherTitles) != EpisodeTag.NONE
+                                    }
+                                }
                                 EpisodeRangeTile(
                                     label = "$firstNum–$lastNum",
                                     watchedCount = watchedInChunk,
                                     totalCount = chunk.size,
+                                    fillerRecapCount = fillerRecapCount,
                                     isSelected = cIdx == safeChunkIdx,
                                     containsLastWatched = containsLastWatched,
                                     focusRequester = chunkFocusRequesters[cIdx],
@@ -1406,6 +1549,7 @@ private fun EpisodeRangeTile(
     label: String,
     watchedCount: Int,
     totalCount: Int,
+    fillerRecapCount: Int,
     isSelected: Boolean,
     containsLastWatched: Boolean,
     focusRequester: FocusRequester,
@@ -1434,10 +1578,11 @@ private fun EpisodeRangeTile(
         else -> AniColors.BorderSubtle
     }
     val titleColor = if (focused) AniColors.BgObsidian else Color.White
+    val tagHint = if (fillerRecapCount > 0) " · ф/р: $fillerRecapCount" else ""
     val statusText = when {
-        isCompleted -> "$watchedCount/$totalCount ✓"
-        containsLastWatched -> "$watchedCount/$totalCount • тек."
-        else -> "$watchedCount/$totalCount"
+        isCompleted -> "$watchedCount/$totalCount ✓$tagHint"
+        containsLastWatched -> "$watchedCount/$totalCount • тек.$tagHint"
+        else -> "$watchedCount/$totalCount$tagHint"
     }
     val statusColor = when {
         focused && isCompleted -> Color(0xFF15803D)
@@ -1514,8 +1659,11 @@ private fun QuickJumpEpisodeOverlay(
     onInputChange: (String) -> Unit,
     onPlayEpisode: (Int) -> Unit,
     onShowInList: (Int) -> Unit,
+    onMarkWatchedBefore: (Double) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    var pendingBulkConfirm by remember { mutableStateOf<Pair<Double, Int>?>(null) }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1547,8 +1695,15 @@ private fun QuickJumpEpisodeOverlay(
         val matchedIndex = matchResult?.first ?: -1
         val isExactMatch = matchResult?.second == true
         val matchedEpisode = episodes.getOrNull(matchedIndex)
-        val matchedIsFiller = matchedEpisode != null &&
-            FillerGuide.isFiller(animeTitle, otherTitles, matchedEpisode.numberSort)
+        val matchedTag = matchedEpisode?.let {
+            EpisodeMetadataEnricher.resolveEpisodeTag(it, animeTitle, otherTitles)
+        } ?: EpisodeTag.NONE
+        val matchedTagLabel = EpisodeMetadataEnricher.formatBadgeLabel(matchedTag)
+
+        val episodesBefore = remember(episodes, targetNum) {
+            val n = targetNum?.takeIf { it > 0 }?.toDouble() ?: return@remember emptyList()
+            episodes.filter { it.numberSort < n }
+        }
 
         fun appendDigit(digit: String) {
             if (jumpInput == "0") {
@@ -1561,17 +1716,19 @@ private fun QuickJumpEpisodeOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xCC04060C)),
+                .background(Color(0xCC04060C))
+                .testTag("jump_episode_dialog"),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 modifier = Modifier
                     .width(560.dp)
+                    .heightIn(max = 516.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(AniColors.BgSurface)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1608,22 +1765,23 @@ private fun QuickJumpEpisodeOverlay(
                             color = if (matchedEpisode != null) AniColors.AccentCyan.copy(alpha = 0.6f) else AniColors.BorderSubtle,
                             shape = RoundedCornerShape(16.dp),
                         )
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Text(
                         text = jumpInput.ifEmpty { "—" },
-                        fontSize = 36.sp,
+                        fontSize = 32.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = if (jumpInput.isNotEmpty()) Color.White else AniColors.TextMuted,
                         maxLines = 1,
+                        modifier = Modifier.testTag("jump_episode_readout"),
                     )
                     val previewText = when {
                         matchedEpisode != null -> {
                             val prefix = if (isExactMatch) "Найдена" else "Ближайшая"
-                            val fillerSuffix = if (matchedIsFiller) " • Филлер" else ""
-                            "$prefix: Серия ${matchedEpisode.numberLabel}$fillerSuffix"
+                            val tagSuffix = matchedTagLabel?.let { " • $it" }.orEmpty()
+                            "$prefix: Серия ${matchedEpisode.numberLabel}$tagSuffix"
                         }
                         else -> {
                             val firstLabel = episodes.firstOrNull()?.numberLabel ?: "1"
@@ -1633,7 +1791,8 @@ private fun QuickJumpEpisodeOverlay(
                     }
                     val previewColor = when {
                         matchedEpisode == null -> AniColors.TextSecondary
-                        matchedIsFiller -> AniColors.AccentGold
+                        matchedTag.isFiller -> AniColors.AccentGold
+                        matchedTag.isRecap -> AniColors.AccentCyan
                         isExactMatch -> AniColors.AccentEmerald
                         else -> AniColors.AccentCyan
                     }
@@ -1654,7 +1813,7 @@ private fun QuickJumpEpisodeOverlay(
                     listOf("7", "8", "9"),
                     listOf("⌫", "0", "C"),
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     keypadRows.forEach { rowKeys ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1667,7 +1826,7 @@ private fun QuickJumpEpisodeOverlay(
                                         .focusRequester(firstKeyFocusRequester)
                                 } else {
                                     Modifier.weight(1f)
-                                }
+                                }.testTag("jump_key_$key")
                                 TvActionButton(
                                     text = key,
                                     modifier = keyModifier,
@@ -1690,17 +1849,21 @@ private fun QuickJumpEpisodeOverlay(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (matchedIndex >= 0) {
+                    if (matchedIndex >= 0 && matchedEpisode != null) {
                         TvActionButton(
-                            text = "Открыть серию",
+                            text = "Открыть серию ${matchedEpisode.numberLabel}",
                             primary = true,
-                            modifier = Modifier.weight(1.1f),
+                            modifier = Modifier
+                                .weight(1.15f)
+                                .testTag("jump_open_episode_button"),
                             onClick = { onPlayEpisode(matchedIndex) },
                         )
                         TvActionButton(
-                            text = "Показать в списке",
+                            text = "В списке",
                             selected = true,
-                            modifier = Modifier.weight(1.2f),
+                            modifier = Modifier
+                                .weight(0.95f)
+                                .testTag("jump_show_in_list_button"),
                             onClick = { onShowInList(matchedIndex) },
                         )
                     } else {
@@ -1709,13 +1872,177 @@ private fun QuickJumpEpisodeOverlay(
                             style = MaterialTheme.typography.bodyMedium,
                             color = AniColors.TextMuted,
                             modifier = Modifier
-                                .weight(2.3f)
+                                .weight(2.1f)
                                 .padding(horizontal = 4.dp),
                         )
                     }
                     TvActionButton(
                         text = "Закрыть",
                         modifier = Modifier.weight(0.8f),
+                        onClick = onDismiss,
+                    )
+                }
+
+                if (targetNum != null && targetNum > 1 && episodesBefore.isNotEmpty()) {
+                    val rangeEnd = targetNum - 1
+                    val firstLabel = episodesBefore.firstOrNull()?.numberLabel ?: "1"
+                    val rangeLabel = if (firstLabel == "1" || rangeEnd >= 1) {
+                        "1…$rangeEnd"
+                    } else {
+                        "$firstLabel…$rangeEnd"
+                    }
+                    TvActionButton(
+                        text = "Отметить $rangeLabel просмотренными",
+                        icon = Icons.Rounded.CheckCircle,
+                        selected = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("jump_mark_watched_before_button"),
+                        onClick = {
+                            val targetDouble = targetNum.toDouble()
+                            if (episodesBefore.size == 1) {
+                                onMarkWatchedBefore(targetDouble)
+                            } else {
+                                pendingBulkConfirm = targetDouble to episodesBefore.size
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    pendingBulkConfirm?.let { (targetN, count) ->
+        val confirmFocus = remember(targetN) { FocusRequester() }
+        LaunchedEffect(targetN) {
+            withFrameNanos {}
+            runCatching { confirmFocus.requestFocus() }
+        }
+
+        Dialog(
+            onDismissRequest = { pendingBulkConfirm = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xCC04060C))
+                    .testTag("bulk_mark_confirm_dialog"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(460.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(AniColors.BgSurface)
+                        .border(1.5.dp, AniColors.AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(22.dp))
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text(
+                        text = "Отметить $count ${pluralEpisodesRu(count)} просмотренными?",
+                        style = MaterialTheme.typography.headlineSmall,
+                    )
+                    val targetInt = targetN.toInt()
+                    Text(
+                        text = "Все доступные серии текущей группы до №$targetInt будут отмечены просмотренными без изменения статуса серий №$targetInt и выше.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        TvActionButton(
+                            text = "Отметить",
+                            icon = Icons.Rounded.CheckCircle,
+                            primary = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(confirmFocus)
+                                .testTag("bulk_mark_confirm_button"),
+                            onClick = {
+                                pendingBulkConfirm = null
+                                onMarkWatchedBefore(targetN)
+                            },
+                        )
+                        TvActionButton(
+                            text = "Отмена",
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("bulk_mark_cancel_button"),
+                            onClick = { pendingBulkConfirm = null },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ResetProgressConfirmDialog(
+    animeTitle: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cancelFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        runCatching { cancelFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C))
+                .testTag("reset_progress_confirm_dialog"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(480.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.5.dp, AniColors.AccentCoral.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Rounded.DeleteSweep, null, tint = AniColors.AccentCoral)
+                    Text("Сбросить прогресс тайтла?", style = MaterialTheme.typography.headlineSmall)
+                }
+                Text(
+                    text = "Будут очищены все локальные отметки серий и позиция просмотра для «$animeTitle» в текущем профиле.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AniColors.TextSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    TvActionButton(
+                        text = "Сбросить",
+                        icon = Icons.Rounded.DeleteSweep,
+                        primary = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reset_progress_confirm_button"),
+                        onClick = onConfirm,
+                    )
+                    TvActionButton(
+                        text = "Отмена",
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(cancelFocus)
+                            .testTag("reset_progress_cancel_button"),
                         onClick = onDismiss,
                     )
                 }
@@ -1729,7 +2056,7 @@ private fun EpisodeGridCard(
     episode: EpisodeSource,
     progress: EpisodeProgressEntity?,
     isLastWatched: Boolean,
-    isFiller: Boolean,
+    episodeTag: EpisodeTag,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
@@ -1745,6 +2072,8 @@ private fun EpisodeGridCard(
     }
 
     val isWatched = progress?.isWatched == true
+    val badgeLabel = EpisodeMetadataEnricher.formatBadgeLabel(episodeTag)
+    val badgeColor = if (episodeTag.isFiller) AniColors.AccentGold else AniColors.AccentCyan
     val bg = when {
         focused -> Color.White
         isLastWatched -> AniColors.AccentCoralSoft
@@ -1756,7 +2085,8 @@ private fun EpisodeGridCard(
         focused -> Color.White
         isLastWatched -> AniColors.AccentCoral
         isWatched -> AniColors.AccentEmerald.copy(alpha = 0.5f)
-        isFiller -> AniColors.AccentGold.copy(alpha = 0.5f)
+        episodeTag.isFiller -> AniColors.AccentGold.copy(alpha = 0.5f)
+        episodeTag.isRecap -> AniColors.AccentCyan.copy(alpha = 0.5f)
         else -> AniColors.BorderSubtle
     }
     val focusModifier = if (focusRequester != null) {
@@ -1788,32 +2118,36 @@ private fun EpisodeGridCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (isFiller || isWatched) {
+            if (badgeLabel != null || isWatched) {
                 Spacer(Modifier.width(6.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (isFiller) {
+                    if (badgeLabel != null) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(
-                                    if (focused) AniColors.AccentGold.copy(alpha = 0.28f)
-                                    else AniColors.AccentGold.copy(alpha = 0.16f),
+                                    if (focused) badgeColor.copy(alpha = 0.28f)
+                                    else badgeColor.copy(alpha = 0.16f),
                                 )
                                 .border(
                                     width = 1.dp,
-                                    color = AniColors.AccentGold.copy(alpha = 0.75f),
+                                    color = badgeColor.copy(alpha = 0.75f),
                                     shape = RoundedCornerShape(6.dp),
                                 )
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
                             Text(
-                                text = "Филлер",
+                                text = badgeLabel,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (focused) Color(0xFF92400E) else AniColors.AccentGold,
+                                color = when {
+                                    focused && episodeTag.isFiller -> Color(0xFF92400E)
+                                    focused -> Color(0xFF0E7490)
+                                    else -> badgeColor
+                                },
                                 maxLines = 1,
                             )
                         }
@@ -1831,6 +2165,8 @@ private fun EpisodeGridCard(
         }
 
         val subtitle = when {
+            !episode.title.isNullOrBlank() && progress != null && progress.positionMs > 5_000L && !isWatched ->
+                "${formatTimeMs(progress.positionMs)} · ${episode.title}"
             !episode.title.isNullOrBlank() -> episode.title
             progress != null && progress.positionMs > 5_000L && !isWatched -> "Остановлено: ${formatTimeMs(progress.positionMs)}"
             episode.durationSec != null -> "${episode.durationSec / 60} мин"
@@ -1841,22 +2177,30 @@ private fun EpisodeGridCard(
             text = subtitle,
             fontSize = 11.sp,
             color = if (focused) Color(0xFF334155) else AniColors.TextSecondary,
+            minLines = 1,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
 
-        if (progress != null && progress.progressFraction > 0.02f) {
-            Spacer(Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (focused) Color(0x33000000) else Color(0x33FFFFFF)),
-            ) {
+        Spacer(Modifier.height(8.dp))
+        val hasProgressBar = progress != null && progress.progressFraction > 0.02f
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(
+                    when {
+                        !hasProgressBar -> Color.Transparent
+                        focused -> Color(0x33000000)
+                        else -> Color(0x33FFFFFF)
+                    },
+                ),
+        ) {
+            if (hasProgressBar) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(progress.progressFraction)
+                        .fillMaxWidth(progress!!.progressFraction)
                         .height(3.dp)
                         .background(if (isWatched) AniColors.AccentEmerald else AniColors.AccentCoral),
                 )

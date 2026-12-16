@@ -6,6 +6,7 @@ import androidx.room.Room
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppDatabase
 import com.anistation.tv.data.local.SettingsStore
+import com.anistation.tv.data.remote.JikanMetadataService
 import com.anistation.tv.data.remote.ReleaseUpdateInfo
 import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeItem
@@ -23,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.serialization.json.JsonElement
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -274,11 +276,21 @@ class TestTvHarness(
     @Volatile
     var latestReleaseResult: Result<ReleaseUpdateInfo> = Result.failure(IOException("Offline in tests"))
 
+    @Volatile
+    var jikanJsonHandler: suspend (url: String) -> Pair<Int, JsonElement?> = { 503 to null }
+
+    val jikanMetadataService: JikanMetadataService = JikanMetadataService(
+        cacheDao = database.jikanCacheDao(),
+        fetchJson = { url -> jikanJsonHandler(url) },
+        minRequestIntervalMs = 0L,
+    )
+
     val repository: AnimeRepository = AnimeRepository(
         registry = registry,
         db = database,
         settingsStore = settingsStore,
         checkLatestRelease = { latestReleaseResult },
+        jikanMetadataService = jikanMetadataService,
     )
 
     override fun close() {

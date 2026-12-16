@@ -53,6 +53,7 @@ data class AnimeDetails(
     val isFavorite: Boolean = false,
     val relatedAnime: List<RelatedAnimeItem> = emptyList(),
     val recommendations: List<AnimeItem> = emptyList(),
+    val trailerUrl: String? = null,
 )
 
 data class EpisodeGroup(
@@ -96,6 +97,8 @@ data class EpisodeSource(
     val iframeUrl: String? = null,
     val translationName: String = "",
     val playerName: String = "",
+    val isFiller: Boolean = false,
+    val isRecap: Boolean = false,
 )
 
 data class VideoStream(

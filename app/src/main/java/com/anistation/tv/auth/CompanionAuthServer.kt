@@ -18,6 +18,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -33,20 +38,28 @@ data class CompanionServerState(
     val url: String = "",
     val statusMessage: String = "",
     val error: String? = null,
+    val lastSearchQuery: String = "",
+    val lastSearchCount: Int? = null,
 )
 
 /**
- * Pure-Kotlin local LAN HTTP server for TV QR-code companion login & Wi-Fi APK updates.
+ * Pure-Kotlin local LAN HTTP server for TV QR-code companion login, phone search input & Wi-Fi APK updates.
  * The user scans the QR code on their phone (connected to the same Wi-Fi),
  * enters their YummyAnime login/password or Bearer token on the phone screen,
+ * sends search queries directly to the TV search screen,
  * or uploads a new AniStation APK directly to the TV.
  */
 class CompanionAuthServer(
-    private val onCredentialsLogin: suspend (login: String, password: String, appToken: String?) -> Result<YummyAccount>,
-    private val onTokenLogin: suspend (bearerToken: String, appToken: String?) -> Result<YummyAccount>,
-    private val onAuthSuccess: (YummyAccount) -> Unit,
+    private val onCredentialsLogin: suspend (login: String, password: String, appToken: String?) -> Result<YummyAccount> = { _, _, _ ->
+        Result.failure(IllegalStateException("Вход недоступен в этом режиме"))
+    },
+    private val onTokenLogin: suspend (bearerToken: String, appToken: String?) -> Result<YummyAccount> = { _, _ ->
+        Result.failure(IllegalStateException("Вход недоступен в этом режиме"))
+    },
+    private val onAuthSuccess: (YummyAccount) -> Unit = {},
     private val apkCacheDir: File? = null,
     private val onApkUploaded: ((File) -> Unit)? = null,
+    private val onSearchQueryReceived: (suspend (query: String) -> Result<Int>)? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var serverSocket: ServerSocket? = null
@@ -102,14 +115,18 @@ class CompanionAuthServer(
             val parts = requestLine.split(" ")
             val method = parts.getOrNull(0) ?: "GET"
             val path = parts.getOrNull(1) ?: "/"
+            val cleanPath = path.substringBefore('?')
 
             var contentLength = 0L
             var expectContinue = false
+            var contentType = ""
             for (i in 1 until lines.size) {
                 val line = lines[i]
                 if (line.isEmpty()) break
                 if (line.startsWith("Content-Length:", ignoreCase = true)) {
                     contentLength = line.substringAfter(":").trim().toLongOrNull() ?: 0L
+                } else if (line.startsWith("Content-Type:", ignoreCase = true)) {
+                    contentType = line.substringAfter(":").trim()
                 } else if (line.startsWith("Expect:", ignoreCase = true) &&
                     line.contains("100-continue", ignoreCase = true)
                 ) {
@@ -124,7 +141,15 @@ class CompanionAuthServer(
             }
 
             when {
-                method == "POST" && path.startsWith("/auth") -> {
+                method == "POST" && cleanPath == "/search-query" -> {
+                    handleSearchQuery(client, input, contentLength, contentType)
+                }
+
+                method == "GET" && (cleanPath == "/search" || cleanPath == "/search/") -> {
+                    writeHtmlResponse(client, 200, renderSearchPage())
+                }
+
+                method == "POST" && cleanPath.startsWith("/auth") -> {
                     val toRead = contentLength.coerceIn(0L, 16_384L).toInt()
                     val bodyBytes = readExactBytes(input, toRead)
                     val form = parseFormUrlEncoded(String(bodyBytes, Charsets.UTF_8))
@@ -169,7 +194,7 @@ class CompanionAuthServer(
                     }
                 }
 
-                method == "POST" && path.startsWith("/upload-apk") -> {
+                method == "POST" && cleanPath.startsWith("/upload-apk") -> {
                     handleApkUpload(client, input, contentLength)
                 }
 
@@ -179,6 +204,97 @@ class CompanionAuthServer(
             }
         }
     }
+
+    private suspend fun handleSearchQuery(
+        client: Socket,
+        input: InputStream,
+        contentLength: Long,
+        contentType: String,
+    ) {
+        val searchHandler = onSearchQueryReceived
+        if (searchHandler == null) {
+            writeJsonResponse(
+                client,
+                503,
+                buildSearchJson(ok = false, query = "", count = null, message = "Поиск с телефона сейчас не активен"),
+            )
+            return
+        }
+
+        val toRead = contentLength.coerceIn(0L, 16_384L).toInt()
+        val bodyStr = String(readExactBytes(input, toRead), Charsets.UTF_8)
+        val rawQuery = if (contentType.contains("application/json", ignoreCase = true) || bodyStr.trimStart().startsWith("{")) {
+            val jsonObj = runCatching {
+                com.anistation.tv.data.remote.NetworkHelper.json.parseToJsonElement(bodyStr) as? JsonObject
+            }.getOrNull()
+            (jsonObj?.get("query") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        } else {
+            parseFormUrlEncoded(bodyStr)["query"].orEmpty()
+        }
+
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) {
+            writeJsonResponse(
+                client,
+                400,
+                buildSearchJson(ok = false, query = "", count = null, message = "Введите название аниме"),
+            )
+            return
+        }
+
+        _state.value = _state.value.copy(
+            lastSearchQuery = trimmed,
+            lastSearchCount = null,
+            statusMessage = "Поиск «$trimmed»...",
+            error = null,
+        )
+
+        val result = searchHandler.invoke(trimmed)
+        result.onSuccess { count ->
+            _state.value = _state.value.copy(
+                lastSearchQuery = trimmed,
+                lastSearchCount = count,
+                statusMessage = "Запрос «$trimmed» • Найдено: $count",
+                error = null,
+            )
+            writeJsonResponse(
+                client,
+                200,
+                buildSearchJson(
+                    ok = true,
+                    query = trimmed,
+                    count = count,
+                    message = "Отправлено на ТВ: «$trimmed» • Найдено: $count",
+                ),
+            )
+        }.onFailure { err ->
+            val errMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка поиска"
+            _state.value = _state.value.copy(
+                lastSearchQuery = trimmed,
+                lastSearchCount = null,
+                statusMessage = errMsg,
+                error = errMsg,
+            )
+            writeJsonResponse(
+                client,
+                200,
+                buildSearchJson(
+                    ok = false,
+                    query = trimmed,
+                    count = null,
+                    message = errMsg,
+                ),
+            )
+        }
+    }
+
+    private fun buildSearchJson(ok: Boolean, query: String, count: Int?, message: String): String =
+        buildJsonObject {
+            put("ok", ok)
+            put("query", query)
+            if (count != null) put("count", count)
+            put("message", message)
+        }.toString()
 
     private fun handleApkUpload(client: Socket, input: InputStream, contentLength: Long) {
         val cacheDir = apkCacheDir
@@ -361,6 +477,94 @@ class CompanionAuthServer(
         }
         return candidates.firstOrNull()
     }
+
+    private fun renderSearchPage(): String = """
+        <!DOCTYPE html>
+        <html lang="ru">
+        <head>
+          <meta charset="UTF-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+          <title>AniStation TV — Поиск с телефона</title>
+          <style>
+            body { margin:0; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background:#0B0D14; color:#F8FAFC; display:flex; justify-content:center; padding:24px; }
+            .card { width:100%; max-width:460px; background:#141824; border:1px solid #262E45; border-radius:20px; padding:24px; box-shadow:0 20px 50px rgba(0,0,0,.5); }
+            h1 { margin:0 0 6px; font-size:22px; color:#FF4D6D; }
+            p { margin:0 0 18px; color:#94A3B8; font-size:14px; line-height:1.5; }
+            label { display:block; font-size:13px; color:#CBD5E1; margin:8px 0 6px; font-weight:600; }
+            input { width:100%; box-sizing:border-box; padding:14px; border-radius:12px; border:1px solid #2E3752; background:#0E121D; color:#fff; font-size:16px; }
+            input:focus { outline:none; border-color:#FF4D6D; }
+            .actions { display:flex; gap:10px; margin-top:16px; }
+            .btn { flex:1; padding:14px; border-radius:14px; border:none; background:#FF4D6D; color:#fff; font-size:16px; font-weight:700; cursor:pointer; }
+            .btn-sec { padding:14px 16px; border-radius:14px; border:1px solid #2E3752; background:#1B2133; color:#CBD5E1; font-size:14px; font-weight:600; cursor:pointer; }
+            .btn:disabled { opacity:0.55; cursor:not-allowed; }
+            .status-box { margin-top:16px; padding:12px 14px; border-radius:12px; font-size:14px; line-height:1.45; }
+            .status-ok { background:rgba(34,197,94,0.14); border:1px solid #22C55E; color:#86EFAC; }
+            .status-err { background:rgba(239,68,68,0.14); border:1px solid #EF4444; color:#FCA5A5; }
+            .status-wait { background:rgba(56,189,248,0.14); border:1px solid #38BDF8; color:#BAE6FD; }
+            .hidden { display:none; }
+            .hint { margin-top:14px; padding:12px; background:#0E121D; border-radius:12px; font-size:12px; color:#94A3B8; line-height:1.5; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <h1>AniStation TV</h1>
+            <p>Введите название аниме — поиск сразу запустится на экране телевизора. Страница остаётся открытой для исправления опечаток и новых запросов.</p>
+            <form id="searchForm" onsubmit="submitSearch(event)">
+              <label for="queryInput">Поисковый запрос</label>
+              <input type="search" id="queryInput" name="query" autofocus autocomplete="off" placeholder="Например: Фрирен или One Piece" />
+              <div class="actions">
+                <button type="submit" class="btn" id="sendBtn">Найти на ТВ</button>
+                <button type="button" class="btn-sec" onclick="clearInput()">Очистить</button>
+              </div>
+            </form>
+            <div id="searchStatus" class="status-box hidden"></div>
+            <div class="hint">
+              Можно отправлять несколько запросов подряд без повторного сканирования QR-кода.
+            </div>
+          </div>
+          <script>
+            function setStatus(kind, text) {
+              var box = document.getElementById('searchStatus');
+              box.className = 'status-box status-' + kind;
+              box.textContent = text;
+            }
+            function clearInput() {
+              var inp = document.getElementById('queryInput');
+              inp.value = '';
+              inp.focus();
+            }
+            function submitSearch(e) {
+              e.preventDefault();
+              var inp = document.getElementById('queryInput');
+              var btn = document.getElementById('sendBtn');
+              var q = (inp.value || '').trim();
+              if (!q) {
+                setStatus('err', 'Введите название аниме.');
+                inp.focus();
+                return;
+              }
+              btn.disabled = true;
+              setStatus('wait', 'Отправка запроса «' + q + '» на ТВ...');
+              fetch('/search-query', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json; charset=utf-8' },
+                body: JSON.stringify({ query: q })
+              }).then(function(res) {
+                return res.json().catch(function() { return { ok: res.ok, message: 'Запрос обработан' }; });
+              }).then(function(data) {
+                btn.disabled = false;
+                setStatus(data.ok ? 'ok' : 'err', data.message || 'Готово');
+                inp.focus();
+                inp.select();
+              }).catch(function() {
+                btn.disabled = false;
+                setStatus('err', 'Нет связи с ТВ. Проверьте, что телефон в той же Wi-Fi сети.');
+              });
+            }
+          </script>
+        </body>
+        </html>
+    """.trimIndent()
 
     private fun renderLoginPage(): String = """
         <!DOCTYPE html>

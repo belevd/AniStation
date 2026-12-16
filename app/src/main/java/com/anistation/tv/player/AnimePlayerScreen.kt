@@ -125,9 +125,12 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
+import com.anistation.tv.data.remote.JikanAnimeMetadata
 import com.anistation.tv.data.remote.NetworkHelper
 import com.anistation.tv.domain.model.EpisodeGroup
-import com.anistation.tv.domain.model.FillerGuide
+import com.anistation.tv.domain.model.EpisodeMetadataEnricher
+import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.EpisodeTag
 import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.TimelinePreviewTiles
 import com.anistation.tv.domain.model.VideoStream
@@ -262,6 +265,26 @@ fun AnimePlayerScreen(
         VideoAspectMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
     }
 
+    val allAltTitles = remember(request) {
+        (listOfNotNull(request.anime.originalTitle) + request.otherTitles).distinct()
+    }
+    var jikanMetadata by remember(request.anime.compositeKey) {
+        mutableStateOf<JikanAnimeMetadata?>(null)
+    }
+    LaunchedEffect(request.anime.compositeKey, request.anime.shikimoriId) {
+        val shikiId = request.anime.shikimoriId?.takeIf { it > 0 } ?: return@LaunchedEffect
+        val loaded = runCatching {
+            repository.loadJikanMetadata(
+                malId = shikiId,
+                includeTrailer = false,
+                includeEpisodes = true,
+            )
+        }.getOrNull()
+        if (loaded != null) {
+            jikanMetadata = loaded
+        }
+    }
+
     var activeGroupIndex by remember(request) {
         mutableIntStateOf(
             if (request.episodeGroups.isNotEmpty()) {
@@ -271,9 +294,30 @@ fun AnimePlayerScreen(
             },
         )
     }
+    val effectiveEpisodeGroups by remember(request, allAltTitles) {
+        derivedStateOf {
+            val propagated = EpisodeMetadataEnricher.propagateProviderEpisodeTitles(request.episodeGroups)
+            EpisodeMetadataEnricher.applyJikanMetadataToGroups(
+                groups = propagated,
+                metadata = jikanMetadata,
+                animeTitle = request.anime.title,
+                otherTitles = allAltTitles,
+            )
+        }
+    }
+    val effectiveFallbackEpisodes by remember(request, allAltTitles) {
+        derivedStateOf {
+            EpisodeMetadataEnricher.applyJikanMetadataToEpisodes(
+                episodes = request.episodes,
+                metadata = jikanMetadata,
+                animeTitle = request.anime.title,
+                otherTitles = allAltTitles,
+            )
+        }
+    }
     val activeEpisodes by remember(request) {
         derivedStateOf {
-            request.episodeGroups.getOrNull(activeGroupIndex)?.episodes ?: request.episodes
+            effectiveEpisodeGroups.getOrNull(activeGroupIndex)?.episodes ?: effectiveFallbackEpisodes
         }
     }
     var currentIndex by remember(request) {
@@ -284,9 +328,6 @@ fun AnimePlayerScreen(
             activeEpisodes.getOrNull(currentIndex)
         }
     }
-    val allAltTitles = remember(request) {
-        (listOfNotNull(request.anime.originalTitle) + request.otherTitles).distinct()
-    }
     val nextEpisodeIndex by remember(request) {
         derivedStateOf {
             PlayerLogic.findNextPlayableEpisodeIndex(
@@ -294,7 +335,11 @@ fun AnimePlayerScreen(
                 currentIndex = currentIndex,
                 skipFillers = settings.skipFillers,
             ) { ep ->
-                FillerGuide.isFiller(request.anime.title, allAltTitles, ep.numberSort)
+                EpisodeMetadataEnricher.resolveEpisodeTag(
+                    episode = ep,
+                    animeTitle = request.anime.title,
+                    otherTitles = allAltTitles,
+                ).shouldSkipWhenSkipFillersEnabled
             }
         }
     }
@@ -508,7 +553,13 @@ fun AnimePlayerScreen(
         if (effectivePos > 3_000L || effectiveDur > 0L) {
             val remainingEpisodes = if (currentIndex in activeEpisodes.indices) {
                 activeEpisodes.drop(currentIndex + 1)
-                    .filter { !settings.skipFillers || !FillerGuide.isFiller(request.anime.title, allAltTitles, it.numberSort) }
+                    .filter { epItem ->
+                        !settings.skipFillers || !EpisodeMetadataEnricher.resolveEpisodeTag(
+                            episode = epItem,
+                            animeTitle = request.anime.title,
+                            otherTitles = allAltTitles,
+                        ).shouldSkipWhenSkipFillersEnabled
+                    }
                     .map { it.numberLabel }
             } else {
                 emptyList()
@@ -2108,10 +2159,19 @@ fun AnimePlayerScreen(
                 .align(Alignment.BottomEnd)
                 .padding(end = 36.dp, bottom = if (showControls) 168.dp else 44.dp),
         ) {
+            val nextEp = nextEpisodeIndex?.let { activeEpisodes.getOrNull(it) }
+            val nextBtnLabel = buildManualNextEpisodeButtonLabel(
+                nextEpisode = nextEp,
+                animeTitle = request.anime.title,
+                otherTitles = allAltTitles,
+                skipFillers = settings.skipFillers,
+            )
             TvActionButton(
-                text = "Следующая серия →",
+                text = nextBtnLabel,
                 primary = true,
-                modifier = Modifier.onFocusChanged { endingButtonFocused = it.isFocused },
+                modifier = Modifier
+                    .testTag("player_manual_next_episode_button")
+                    .onFocusChanged { endingButtonFocused = it.isFocused },
                 onClick = {
                     endingButtonFocused = false
                     advanceToNextPlayableEpisode(markCompleted = true)
@@ -2133,61 +2193,25 @@ fun AnimePlayerScreen(
         ) {
             val isSleepStopNext = sleepRemainingEpisodes == 1
             val nextEp = nextEpisodeIndex?.let { activeEpisodes.getOrNull(it) }
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xEE121624),
-                border = BorderStroke(1.5.dp, AniColors.AccentCoral),
-            ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Text(
-                        text = if (isSleepStopNext) {
-                            "Таймер сна через $nextEpisodeCountdown сек"
-                        } else {
-                            "Следующая серия через $nextEpisodeCountdown сек"
-                        },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = AniColors.AccentGold,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = if (isSleepStopNext) {
-                            "Остановка после текущей серии"
-                        } else {
-                            "Серия ${nextEp?.numberLabel.orEmpty()}"
-                        },
-                        style = MaterialTheme.typography.headlineSmall,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TvActionButton(
-                            text = if (isSleepStopNext) "Остановить сейчас" else "Включить сейчас",
-                            primary = true,
-                            onClick = {
-                                advanceToNextPlayableEpisode(markCompleted = true)
-                            },
-                        )
-                        TvActionButton(
-                            text = "Отмена",
-                            onClick = {
-                                nextEpisodeCountdown = -1
-                                endingDismissedForEpisode = true
-                                countdownCardFocused = false
-                                if (showControls) {
-                                    touchControls(ControlsFocusTarget.PLAY_PAUSE)
-                                } else {
-                                    focusRestoreSeq += 1
-                                }
-                            },
-                        )
+            PlayerNextEpisodeCountdownCard(
+                countdownSec = nextEpisodeCountdown,
+                isSleepStopNext = isSleepStopNext,
+                nextEpisode = nextEp,
+                animeTitle = request.anime.title,
+                otherTitles = allAltTitles,
+                skipFillers = settings.skipFillers,
+                onPlayNow = { advanceToNextPlayableEpisode(markCompleted = true) },
+                onCancel = {
+                    nextEpisodeCountdown = -1
+                    endingDismissedForEpisode = true
+                    countdownCardFocused = false
+                    if (showControls) {
+                        touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                    } else {
+                        focusRestoreSeq += 1
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Назад — отмена",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AniColors.TextSecondary,
-                    )
-                }
-            }
+                },
+            )
         }
 
         // 8. Error overlay
@@ -2413,72 +2437,23 @@ fun AnimePlayerScreen(
 
         // 11. Quick In-Player Episode Drawer
         if (showEpisodeDrawer && !sleepTimerTriggered) {
-            val episodeListState = rememberLazyListState(
-                initialFirstVisibleItemIndex = currentIndex.coerceAtLeast(0),
+            InPlayerEpisodeDrawer(
+                episodes = activeEpisodes,
+                currentIndex = currentIndex,
+                animeTitle = request.anime.title,
+                otherTitles = allAltTitles,
+                episodeDrawerFocus = episodeDrawerFocus,
+                onSelectEpisode = { idx ->
+                    persistProgressNow(pushCloud = true)
+                    currentIndex = idx
+                    showEpisodeDrawer = false
+                    touchControls()
+                },
+                onClose = {
+                    showEpisodeDrawer = false
+                    touchControls(ControlsFocusTarget.EPISODES_BUTTON)
+                },
             )
-            LaunchedEffect(currentIndex) {
-                if (activeEpisodes.isNotEmpty()) {
-                    episodeListState.scrollToItem(currentIndex.coerceIn(0, activeEpisodes.lastIndex))
-                }
-                withFrameNanos {}
-                runCatching { episodeDrawerFocus.requestFocus() }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0x99000000)),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .width(360.dp)
-                        .fillMaxHeight()
-                        .background(AniColors.BgSurface)
-                        .border(1.dp, AniColors.BorderSubtle)
-                        .padding(20.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Список серий", style = MaterialTheme.typography.headlineSmall)
-                        TvActionButton(
-                            text = "Закрыть",
-                            onClick = {
-                                showEpisodeDrawer = false
-                                touchControls(ControlsFocusTarget.EPISODES_BUTTON)
-                            },
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
-                    LazyColumn(
-                        state = episodeListState,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        itemsIndexed(activeEpisodes) { idx, ep ->
-                            val isCurrent = idx == currentIndex
-                            TvActionButton(
-                                text = buildString {
-                                    append("Серия ${ep.numberLabel}")
-                                    ep.title?.takeIf { it.isNotBlank() }?.let { append(" — $it") }
-                                },
-                                selected = isCurrent,
-                                primary = isCurrent,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .then(if (isCurrent) Modifier.focusRequester(episodeDrawerFocus) else Modifier),
-                                onClick = {
-                                    persistProgressNow(pushCloud = true)
-                                    currentIndex = idx
-                                    showEpisodeDrawer = false
-                                    touchControls()
-                                },
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         // 12. Subtitle Styling Modal
@@ -3071,6 +3046,91 @@ fun AnimePlayerScreen(
     }
 }
 
+internal fun buildNextEpisodeWarningSuffix(
+    nextEpisode: EpisodeSource?,
+    animeTitle: String,
+    otherTitles: List<String>,
+    skipFillers: Boolean,
+): String {
+    if (nextEpisode == null || skipFillers) return ""
+    val tag = EpisodeMetadataEnricher.resolveEpisodeTag(nextEpisode, animeTitle, otherTitles)
+    return EpisodeMetadataEnricher.formatNextEpisodeWarningSuffix(tag)
+}
+
+internal fun buildManualNextEpisodeButtonLabel(
+    nextEpisode: EpisodeSource?,
+    animeTitle: String,
+    otherTitles: List<String>,
+    skipFillers: Boolean,
+): String {
+    val suffix = buildNextEpisodeWarningSuffix(nextEpisode, animeTitle, otherTitles, skipFillers)
+    return if (nextEpisode != null && suffix.isNotEmpty()) {
+        "Следующая: Серия ${nextEpisode.numberLabel}$suffix →"
+    } else {
+        "Следующая серия →"
+    }
+}
+
+@Composable
+internal fun PlayerNextEpisodeCountdownCard(
+    countdownSec: Int,
+    isSleepStopNext: Boolean,
+    nextEpisode: EpisodeSource?,
+    animeTitle: String,
+    otherTitles: List<String>,
+    skipFillers: Boolean,
+    onPlayNow: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val warningSuffix = buildNextEpisodeWarningSuffix(nextEpisode, animeTitle, otherTitles, skipFillers)
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xEE121624),
+        border = BorderStroke(1.5.dp, AniColors.AccentCoral),
+        modifier = Modifier.testTag("player_next_episode_card"),
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Text(
+                text = if (isSleepStopNext) {
+                    "Таймер сна через $countdownSec сек"
+                } else {
+                    "Следующая серия через $countdownSec сек"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                color = AniColors.AccentGold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = if (isSleepStopNext) {
+                    "Остановка после текущей серии"
+                } else {
+                    "Серия ${nextEpisode?.numberLabel.orEmpty()}$warningSuffix"
+                },
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.testTag("player_next_episode_title"),
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                TvActionButton(
+                    text = if (isSleepStopNext) "Остановить сейчас" else "Включить сейчас",
+                    primary = true,
+                    onClick = onPlayNow,
+                )
+                TvActionButton(
+                    text = "Отмена",
+                    onClick = onCancel,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Назад — отмена",
+                style = MaterialTheme.typography.bodySmall,
+                color = AniColors.TextSecondary,
+            )
+        }
+    }
+}
+
 internal fun pickPreferredStream(streams: List<VideoStream>, preferredQuality: Int): VideoStream? {
     if (streams.isEmpty()) return null
     if (preferredQuality <= 0) {
@@ -3080,6 +3140,175 @@ internal fun pickPreferredStream(streams: List<VideoStream>, preferredQuality: I
     return streams.firstOrNull { it.qualityRank == preferredQuality }
         ?: streams.filter { it.qualityRank <= preferredQuality }.maxByOrNull { it.qualityRank }
         ?: streams.minByOrNull { it.qualityRank }
+}
+
+@Composable
+internal fun InPlayerEpisodeDrawer(
+    episodes: List<EpisodeSource>,
+    currentIndex: Int,
+    animeTitle: String,
+    otherTitles: List<String>,
+    episodeDrawerFocus: FocusRequester = remember { FocusRequester() },
+    onSelectEpisode: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    val episodeListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = currentIndex.coerceAtLeast(0),
+    )
+    LaunchedEffect(currentIndex, episodes.size) {
+        if (episodes.isNotEmpty()) {
+            episodeListState.scrollToItem(currentIndex.coerceIn(0, episodes.lastIndex))
+        }
+        withFrameNanos {}
+        runCatching { episodeDrawerFocus.requestFocus() }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0x99000000))
+            .testTag("player_episode_drawer"),
+        contentAlignment = Alignment.CenterEnd,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(400.dp)
+                .fillMaxHeight()
+                .background(AniColors.BgSurface)
+                .border(1.dp, AniColors.BorderSubtle)
+                .padding(20.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Список серий", style = MaterialTheme.typography.headlineSmall)
+                TvActionButton(
+                    text = "Закрыть",
+                    onClick = onClose,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            LazyColumn(
+                state = episodeListState,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                itemsIndexed(episodes, key = { idx, ep -> "${idx}_${ep.id}" }) { idx, ep ->
+                    val isCurrent = idx == currentIndex
+                    val tag = EpisodeMetadataEnricher.resolveEpisodeTag(ep, animeTitle, otherTitles)
+                    PlayerEpisodeDrawerRow(
+                        episode = ep,
+                        episodeTag = tag,
+                        isCurrent = isCurrent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("player_episode_row_${ep.numberLabel}")
+                            .then(if (isCurrent) Modifier.focusRequester(episodeDrawerFocus) else Modifier),
+                        onClick = { onSelectEpisode(idx) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerEpisodeDrawerRow(
+    episode: EpisodeSource,
+    episodeTag: EpisodeTag,
+    isCurrent: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val badgeLabel = EpisodeMetadataEnricher.formatBadgeLabel(episodeTag)
+    val badgeColor = if (episodeTag.isFiller) AniColors.AccentGold else AniColors.AccentCyan
+
+    val bg = when {
+        focused -> Color.White
+        isCurrent -> AniColors.AccentCoralSoft
+        else -> AniColors.BgCard
+    }
+    val borderColor = when {
+        focused -> Color.White
+        isCurrent -> AniColors.AccentCoral
+        episodeTag.isFiller -> AniColors.AccentGold.copy(alpha = 0.55f)
+        episodeTag.isRecap -> AniColors.AccentCyan.copy(alpha = 0.55f)
+        else -> AniColors.BorderSubtle
+    }
+    val titleColor = if (focused) AniColors.BgObsidian else Color.White
+    val subtitleColor = when {
+        focused -> Color(0xFF334155)
+        isCurrent -> Color(0xFFE2E8F0)
+        else -> AniColors.TextSecondary
+    }
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Серия ${episode.numberLabel}",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (isCurrent || focused) FontWeight.Bold else FontWeight.SemiBold,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (badgeLabel != null) {
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (focused) badgeColor.copy(alpha = 0.28f)
+                            else badgeColor.copy(alpha = 0.16f),
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = badgeColor.copy(alpha = 0.75f),
+                            shape = RoundedCornerShape(6.dp),
+                        )
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                        .testTag("player_episode_badge_${episode.numberLabel}"),
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            focused && episodeTag.isFiller -> Color(0xFF92400E)
+                            focused -> Color(0xFF0E7490)
+                            else -> badgeColor
+                        },
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        val epTitle = episode.title?.trim().orEmpty()
+        if (epTitle.isNotEmpty()) {
+            Text(
+                text = epTitle,
+                fontSize = 12.sp,
+                color = subtitleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 @Composable

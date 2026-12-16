@@ -14,6 +14,7 @@ import com.anistation.tv.domain.model.RelatedAnimeItem
 import com.anistation.tv.domain.model.RemoteWatchEntry
 import com.anistation.tv.domain.model.ScheduleEntry
 import com.anistation.tv.domain.model.StreamResolution
+import com.anistation.tv.domain.model.TrailerUtils
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.model.YummyAccount
 import com.anistation.tv.domain.provider.AccountSyncProvider
@@ -390,6 +391,7 @@ class YummyAnimeProvider(
             .distinctBy { it.id }
         val groups = sortEpisodeGroupsForQuality(mergedGroups, preferredQuality)
         val recommendations = recommendationsDeferred.await()
+        val trailerUrl = extractTrailerUrl(detailObj)
 
         AnimeDetails(
             item = baseItem,
@@ -401,6 +403,7 @@ class YummyAnimeProvider(
             isFavorite = isFav,
             relatedAnime = relatedAnime,
             recommendations = recommendations,
+            trailerUrl = trailerUrl,
         )
     }
 
@@ -878,6 +881,22 @@ class YummyAnimeProvider(
                 maxQualityHint = qualityHintForPlayer(player),
             )
         }
+    }
+
+    private fun extractTrailerUrl(detailObj: JsonObject): String? {
+        val candidateElems = listOfNotNull(detailObj["trailer"], detailObj["promo"])
+        for (elem in candidateElems) {
+            val normalized = when (elem) {
+                is JsonObject -> {
+                    val rawUrl = elem["url"]?.asStringOrNull() ?: elem["link"]?.asStringOrNull()
+                    val ytId = elem["youtube_id"]?.asStringOrNull() ?: elem["id"]?.asStringOrNull()
+                    TrailerUtils.normalizeTrailerUrl(rawUrl, ytId)
+                }
+                else -> TrailerUtils.normalizeTrailerUrl(elem.asStringOrNull())
+            }
+            if (normalized != null) return normalized
+        }
+        return null
     }
 
     private fun extractToken(elem: JsonElement): String? {

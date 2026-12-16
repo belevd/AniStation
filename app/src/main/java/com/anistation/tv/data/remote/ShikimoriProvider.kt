@@ -10,6 +10,7 @@ import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.GenreOption
 import com.anistation.tv.domain.model.RelatedAnimeItem
 import com.anistation.tv.domain.model.StreamResolution
+import com.anistation.tv.domain.model.TrailerUtils
 import com.anistation.tv.domain.provider.AnimeProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -271,6 +272,7 @@ class ShikimoriProvider(
             ?: emptyList()
 
         val ageRating = mapAgeRating(detailObj["rating"]?.asStringOrNull())
+        val shikiTrailerUrl = extractTrailerUrl(detailObj["videos"])
 
         // Resolve playable episodes through YummyAnime / Kodik using Shikimori ID or title
         val yummyMatch = runCatching {
@@ -288,11 +290,12 @@ class ShikimoriProvider(
             }
         }.getOrNull()
 
-        val episodeGroups = if (yummyMatch != null) {
-            runCatching { yummyProvider.getAnimeDetails(yummyMatch.id).episodeGroups }.getOrElse { emptyList() }
+        val yummyDetails = if (yummyMatch != null) {
+            runCatching { yummyProvider.getAnimeDetails(yummyMatch.id) }.getOrNull()
         } else {
-            emptyList()
-        }.ifEmpty {
+            null
+        }
+        val episodeGroups = yummyDetails?.episodeGroups.orEmpty().ifEmpty {
             // Fallback directly to CVH (by MAL/Shikimori ID) + AniLibria 1080p when YummyAnime has no match
             val cvhDeferred = async {
                 val shikiId = baseItem.shikimoriId ?: return@async emptyList()
@@ -341,6 +344,7 @@ class ShikimoriProvider(
             episodeGroups = episodeGroups,
             relatedAnime = relatedDeferred.await(),
             recommendations = similarDeferred.await(),
+            trailerUrl = shikiTrailerUrl ?: yummyDetails?.trailerUrl,
         )
     }
 
@@ -468,6 +472,24 @@ class ShikimoriProvider(
                 status = mapStatus(animeObj["status"]?.asStringOrNull()),
             )
         }.distinctBy { it.id }
+    }
+
+    private fun extractTrailerUrl(videosElem: JsonElement?): String? {
+        val arr = videosElem as? JsonArray ?: return null
+        var fallbackUrl: String? = null
+        for (entry in arr) {
+            val obj = entry as? JsonObject ?: continue
+            val rawUrl = obj["url"]?.asStringOrNull() ?: obj["player_url"]?.asStringOrNull()
+            val normalized = TrailerUtils.normalizeTrailerUrl(rawUrl) ?: continue
+            val kind = obj["kind"]?.asStringOrNull()?.lowercase().orEmpty()
+            if (kind == "pv") {
+                return normalized
+            }
+            if (fallbackUrl == null) {
+                fallbackUrl = normalized
+            }
+        }
+        return fallbackUrl
     }
 
     private fun extractPosterUrl(imageElem: JsonElement?): String {

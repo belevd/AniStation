@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.anistation.tv.data.remote.JikanAnimeMetadata
 import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.CatalogSection
@@ -15,6 +16,7 @@ import com.anistation.tv.domain.model.CatalogType
 import com.anistation.tv.domain.model.GenreOption
 import com.anistation.tv.domain.model.ScheduleEntry
 import com.anistation.tv.domain.provider.AnimeProvider
+import com.anistation.tv.ui.screens.HeroSlide
 import java.util.Calendar
 
 enum class YearFilterPreset(val label: String, val range: Pair<Int?, Int?>) {
@@ -53,6 +55,8 @@ enum class SettingsTabSelection(val label: String) {
 class HomeTabState {
     var selectedProviderFilter by mutableStateOf<String?>(null)
     var sections by mutableStateOf<List<CatalogSection>>(emptyList())
+    var heroSlides by mutableStateOf<List<HeroSlide>>(emptyList())
+    var heroSlideIndex by mutableIntStateOf(0)
     var heroItem by mutableStateOf<AnimeItem?>(null)
     var isLoading by mutableStateOf(false)
     var errorMsg by mutableStateOf<String?>(null)
@@ -136,6 +140,7 @@ class ScheduleTabState {
 @Stable
 class DetailsScreenState {
     var details by mutableStateOf<AnimeDetails?>(null)
+    var jikanMetadata by mutableStateOf<JikanAnimeMetadata?>(null)
     var selectedGroupIndex by mutableIntStateOf(0)
     var selectedChunkIndex by mutableIntStateOf(0)
     var restoredFromWatchState by mutableStateOf(false)

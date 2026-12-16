@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -36,12 +37,15 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,22 +70,32 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import com.anistation.tv.auth.CompanionAuthServer
+import com.anistation.tv.auth.CompanionServerState
 import com.anistation.tv.data.AnimeRepository
+import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.navigation.SearchTabState
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val SearchBarRowHeight = 56.dp
 
@@ -147,6 +162,8 @@ fun SearchScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
+    val searchHistory = settings.searchHistory
     var searchJob by remember { mutableStateOf<Job?>(null) }
     var requestSeq by remember { mutableIntStateOf(0) }
 
@@ -158,8 +175,11 @@ fun SearchScreen(
     var voiceFeedbackMessage by remember { mutableStateOf<String?>(null) }
     var voiceFeedbackIsError by remember { mutableStateOf(false) }
     var activeRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var showQrSearchDialog by remember { mutableStateOf(false) }
 
     val voiceButtonFocus = remember { FocusRequester() }
+    val qrButtonFocus = remember { FocusRequester() }
+    val searchInputFocus = remember { FocusRequester() }
     val voiceCancelFocus = remember { FocusRequester() }
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
@@ -208,6 +228,7 @@ fun SearchScreen(
 
         searchJob = scope.launch {
             try {
+                launch { runCatching { repository.settingsStore.addSearchHistory(trimmed) } }
                 val results = repository.searchAll(trimmed)
                 if (seq != requestSeq) return@launch
                 state.resultsByProvider = results
@@ -223,6 +244,66 @@ fun SearchScreen(
                 }
             }
         }
+    }
+
+    suspend fun executeSearchFromCompanion(q: String): Result<Int> = withContext(Dispatchers.Main.immediate) {
+        val trimmed = q.trim()
+        if (trimmed.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Введите название аниме"))
+        }
+        searchJob?.cancel()
+        val seq = ++requestSeq
+        voiceFeedbackMessage = null
+        state.query = trimmed
+        state.isSearching = true
+        state.errorMsg = null
+        state.hasSearched = true
+
+        val deferred = CompletableDeferred<Result<Int>>()
+        searchJob = scope.launch {
+            try {
+                launch { runCatching { repository.settingsStore.addSearchHistory(trimmed) } }
+                val results = repository.searchAll(trimmed)
+                if (seq != requestSeq) {
+                    deferred.cancel()
+                    return@launch
+                }
+                state.resultsByProvider = results
+                deferred.complete(Result.success(results.values.sumOf { it.size }))
+            } catch (e: CancellationException) {
+                deferred.cancel(e)
+                throw e
+            } catch (err: Throwable) {
+                if (seq == requestSeq) {
+                    state.resultsByProvider = emptyMap()
+                    state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка поиска по источникам"
+                }
+                deferred.complete(Result.failure(err))
+            } finally {
+                if (seq == requestSeq) {
+                    state.isSearching = false
+                }
+            }
+        }
+        deferred.await()
+    }
+
+    val companionServer = remember(repository) {
+        CompanionAuthServer(
+            onSearchQueryReceived = { query -> executeSearchFromCompanion(query) },
+        )
+    }
+    val companionState by companionServer.state.collectAsState()
+
+    // Start local Wi-Fi companion server ONLY while the QR search dialog is open (#41)
+    val shouldRunCompanionServer = showQrSearchDialog && isTopLayer
+    DisposableEffect(companionServer, shouldRunCompanionServer) {
+        if (shouldRunCompanionServer) {
+            companionServer.start()
+        } else {
+            companionServer.stop()
+        }
+        onDispose { companionServer.stop() }
     }
 
     fun startInAppSpeechRecognizer() {
@@ -425,7 +506,7 @@ fun SearchScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         OutlinedTextField(
                             value = state.query,
@@ -438,6 +519,7 @@ fun SearchScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(SearchBarRowHeight)
+                                .focusRequester(searchInputFocus)
                                 .testTag("search_input"),
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -481,6 +563,21 @@ fun SearchScreen(
                                 }
                             },
                         )
+                        TvActionButton(
+                            text = "С телефона (QR)",
+                            icon = Icons.Rounded.QrCode2,
+                            selected = showQrSearchDialog,
+                            modifier = Modifier
+                                .height(SearchBarRowHeight)
+                                .focusRequester(qrButtonFocus)
+                                .testTag("search_qr_button"),
+                            onClick = {
+                                if (isVoiceListening && activeRecognizer != null) {
+                                    stopInAppVoiceRecognition()
+                                }
+                                showQrSearchDialog = true
+                            },
+                        )
                     }
 
                     if (voiceFeedbackMessage != null) {
@@ -511,6 +608,58 @@ fun SearchScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = if (voiceFeedbackIsError) Color.White else AniColors.TextSecondary,
                             )
+                        }
+                    }
+
+                    if (searchHistory.isNotEmpty()) {
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("search_history_section"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = AniColors.AccentCyan,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Недавние запросы",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = AniColors.TextSecondary,
+                                )
+                            }
+                            TvChip(
+                                text = "Очистить",
+                                selected = false,
+                                accentColor = AniColors.AccentCoral,
+                                modifier = Modifier.testTag("search_history_clear"),
+                                onClick = {
+                                    scope.launch { repository.settingsStore.clearSearchHistory() }
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        LazyRow(
+                            contentPadding = PaddingValues(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(searchHistory, key = { "history_$it" }) { historyItem ->
+                                TvChip(
+                                    text = historyItem,
+                                    selected = state.query.equals(historyItem, ignoreCase = true),
+                                    accentColor = AniColors.AccentCyan,
+                                    modifier = Modifier.testTag("search_history_chip_$historyItem"),
+                                    onClick = { executeSearch(historyItem) },
+                                )
+                            }
                         }
                     }
 
@@ -687,6 +836,196 @@ fun SearchScreen(
                             },
                         )
                     }
+                }
+            }
+        }
+
+        if (showQrSearchDialog) {
+            SearchQrCompanionDialog(
+                serverState = companionState,
+                isSearching = state.isSearching,
+                hasResults = state.resultsByProvider.values.any { it.isNotEmpty() },
+                onShowResults = {
+                    showQrSearchDialog = false
+                    scope.launch {
+                        withFrameNanos {}
+                        val firstCardKey = state.resultsByProvider.entries
+                            .firstOrNull { it.value.isNotEmpty() }
+                            ?.let { (provider, items) -> "search:${provider.id}:${items.first().compositeKey}" }
+                        val focusedResult = firstCardKey != null &&
+                            runCatching { focusRequesters[firstCardKey]?.requestFocus() }.isSuccess
+                        if (!focusedResult) {
+                            runCatching { qrButtonFocus.requestFocus() }
+                        }
+                    }
+                },
+                onDismiss = {
+                    showQrSearchDialog = false
+                    scope.launch {
+                        withFrameNanos {}
+                        runCatching { qrButtonFocus.requestFocus() }
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun SearchQrCompanionDialog(
+    serverState: CompanionServerState,
+    isSearching: Boolean,
+    hasResults: Boolean,
+    onShowResults: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val searchUrl = remember(serverState.url) {
+        if (serverState.url.isNotBlank()) "${serverState.url}/search" else ""
+    }
+    val qrBitmap = remember(searchUrl) {
+        if (searchUrl.isNotBlank()) CompanionAuthServer.generateQrBitmap(searchUrl, 400) else null
+    }
+    val showResultsFocus = remember { FocusRequester() }
+    val closeFocus = remember { FocusRequester() }
+    val hasReceivedQuery = serverState.lastSearchQuery.isNotBlank()
+
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        runCatching { closeFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C))
+                .testTag("search_qr_dialog"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(680.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.5.dp, AniColors.AccentCoral.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                    .padding(26.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Rounded.QrCode2, null, tint = AniColors.AccentCoral)
+                    Text("Поиск с телефона (QR)", style = MaterialTheme.typography.headlineSmall)
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (qrBitmap != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White)
+                            .padding(12.dp),
+                        ) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = "QR для ввода поискового запроса с телефона",
+                                modifier = Modifier.size(196.dp),
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "Отсканируйте QR-код на телефоне (в той же Wi-Fi сети) и введите название аниме. Диалог остаётся открытым для исправления опечаток и повторных запросов.",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (searchUrl.isNotBlank()) {
+                            Text(
+                                text = searchUrl,
+                                color = AniColors.AccentCyan,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                modifier = Modifier.testTag("search_qr_url"),
+                            )
+                        } else {
+                            Text(
+                                text = serverState.error ?: "Запуск локального Wi-Fi сервера...",
+                                color = AniColors.TextSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+
+                        if (hasReceivedQuery) {
+                            val resultText = when {
+                                isSearching || serverState.lastSearchCount == null ->
+                                    "Запрос «${serverState.lastSearchQuery}» • Идёт поиск..."
+                                else ->
+                                    "Запрос «${serverState.lastSearchQuery}» • Найдено результатов: ${serverState.lastSearchCount}"
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(AniColors.BgCard)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (serverState.error != null) AniColors.AccentCoral else AniColors.AccentEmerald.copy(alpha = 0.6f),
+                                        shape = RoundedCornerShape(12.dp),
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag("search_qr_status"),
+                            ) {
+                                Text(
+                                    text = serverState.error ?: resultText,
+                                    color = if (serverState.error != null) AniColors.AccentCoral else AniColors.AccentEmerald,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        } else if (serverState.statusMessage.isNotBlank()) {
+                            Text(
+                                text = serverState.statusMessage,
+                                color = AniColors.AccentGold,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                ) {
+                    if (hasReceivedQuery || hasResults) {
+                        TvActionButton(
+                            text = "Показать результаты",
+                            icon = Icons.Rounded.Visibility,
+                            primary = true,
+                            modifier = Modifier
+                                .focusRequester(showResultsFocus)
+                                .testTag("search_qr_show_results_button"),
+                            onClick = onShowResults,
+                        )
+                    }
+                    TvActionButton(
+                        text = "Закрыть",
+                        modifier = Modifier
+                            .focusRequester(closeFocus)
+                            .testTag("search_qr_close_button"),
+                        onClick = onDismiss,
+                    )
                 }
             }
         }
