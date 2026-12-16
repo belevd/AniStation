@@ -18,7 +18,7 @@ description: AniStation TV project map, engineering workflow, signing, and Jetpa
 ## Engineering Workflow & Multi-Chat Conventions
 - **Language**: Communicate concisely with the user in **Russian**; keep code, identifiers, commit messages, and ADRs clean and consistent.
 - **Context First**: Before making architectural changes, check `docs/adr/README.md` and `CONTRIBUTING.md`; record new significant architectural decisions as the next `docs/adr/00XX-*.md`.
-- **Git Discipline**: Work on feature/fix branches (`feat/...`, `fix/...`), merge with `--no-ff` into `main`, and cut annotated tags `vX.Y.Z` (use the `anistation-release` skill for releases).
+- **Git Discipline**: Work on feature/fix branches (`feat/...`, `fix/...`), merge with `--no-ff` into `main`, cut annotated tags `vX.Y.Z`, and clean up temporary worktrees + merged branches after release (use the `anistation-release` skill).
 - **Parallel Chats Safety**: Never revert, discard, or overwrite unrelated uncommitted changes in the working tree (another chat or IDE session may be working concurrently); stage only the files you intentionally changed.
 - **Database Safety**: Preserve user watch history & profiles across upgrades — never use `fallbackToDestructiveMigration()`; always write an explicit Room `Migration` when changing schema.
 
@@ -37,6 +37,7 @@ description: AniStation TV project map, engineering workflow, signing, and Jetpa
 - **Responsive Grids & Long Pickers**: Build multi-column grids with `BoxWithConstraints` + `calculateGridColumns` + `Modifier.weight(1f)` + trailing spacers; for long lists (dubbings, episode ranges), use compact trigger buttons opening isolated `Dialog` pickers rather than competing horizontal rows.
 - **First-Press Back Reliability**: Handle Back on secondary tabs (return to Home); in the player, exit immediately on Back when paused (`!isPlaying`) and avoid silent Back interception; set `isFocusable = false` and `isFocusableInTouchMode = false` on `PlayerView` and `WebView`.
 - **Complete TV Action Flows**: On TV (no browser/mouse), avoid half-finished read-only actions — e.g., update checkers must download and launch the installer directly via `FileProvider` rather than only displaying a URL.
+- **Tab & Rail Focus Boundaries**: On screens with horizontal category tabs beside the left rail, group the screen with `focusGroup()` + `focusProperties { enter / exit }` so entering from the rail lands on the active tab (not the geometrically closest lower row), `Up` from tab content returns to the active tab, and `Down` at the bottom of a tab does not leak sideways into the left rail (`FocusRequester.Cancel`); keep `CompanionAuthServer` running only while a QR dialog is actually open.
 
 ## Local Build Environment (macOS)
 - `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home`

@@ -11,12 +11,17 @@ description: >-
 Follow these steps in order whenever cutting a new `vX.Y.Z` release of AniStation TV.
 
 ## 1. Prepare Branch & Version Metadata
-1. Ensure work is on a clean feature/fix branch cut from `main`.
-2. In `app/build.gradle.kts`, increment `versionCode` by `+1` and bump `versionName` (`MAJOR.MINOR.PATCH`).
-3. Add a `## [X.Y.Z] - YYYY-MM-DD (versionCode = N)` section at the top of `CHANGELOG.md`.
-4. Keep `README.md` version-agnostic (no hardcoded release numbers — badges link to `releases/latest`); update `README.md` only when adding or removing major user-facing capabilities.
+1. Sync refs first (`git fetch origin --tags`) and inspect `git log --all --oneline -n 10` plus `git tag --sort=-v:refname | head -n 5` so `versionCode` and `versionName` are strictly higher than the latest `origin/main` release (parallel chats may have shipped a newer version).
+2. Ensure work is on a clean feature/fix branch cut from `main`.
+3. In `app/build.gradle.kts`, increment `versionCode` by `+1` above the latest `main` and bump `versionName` (`MAJOR.MINOR.PATCH`).
+4. Add a `## [X.Y.Z] - YYYY-MM-DD (versionCode = N)` section at the top of `CHANGELOG.md`.
+5. Keep `README.md` version-agnostic (no hardcoded release numbers — badges link to `releases/latest`); update `README.md` only when adding or removing major user-facing capabilities.
 
 ## 2. Run Tests, Lint & Signed Release Build
+> [!IMPORTANT]
+> **Worktree signing pitfall:** gitignored signing files (`release-keystore.jks`, `keystore.properties`, `local.properties`) live only in the primary checkout `/Users/belevd/Projects/AniStation`, not in git worktrees. Running `assembleRelease` inside a worktree silently falls back to the debug key.
+> If working in a git worktree: commit the feature + version/changelog bump on the worktree branch first, verify `/Users/belevd/Projects/AniStation` is clean on `main`, merge `--no-ff` there, and run the release build, verification, tag, and push **from `/Users/belevd/Projects/AniStation`** (only tag/push after APK verification passes).
+
 Run from `/Users/belevd/Projects/AniStation`:
 ```bash
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home
@@ -38,7 +43,7 @@ Confirm:
 - `Signer #1 certificate DN: CN=AniStation TV, ...` (never Android Debug)
 - Only one `AniStation-v<VERSION>.apk` exists in the repository root.
 
-## 4. Commit, Merge, Tag & Push
+## 4. Commit, Merge, Tag, Push & Cleanup
 ```bash
 git status -sb   # verify no .apk, keystore.properties, release-keystore.jks, or local.properties are staged
 git add CHANGELOG.md app/build.gradle.kts app/src/
@@ -48,5 +53,13 @@ git merge --no-ff <branch> -m "Merge branch '<branch>' (v<VERSION>)"
 git tag -a "v<VERSION>" -m "Release v<VERSION> (versionCode <N>): <short summary>"
 git push origin main "v<VERSION>"
 git branch -d <branch>
+```
+When releasing from a git worktree (after `git push origin main "v<VERSION>"` succeeds):
+```bash
+# Run from /Users/belevd/Projects/AniStation after confirming `git status -s` in the worktree is clean.
+# Note: removing the current chat's CWD worktree disables further shell commands in that chat — do this last.
+git -C /Users/belevd/Projects/AniStation worktree remove <worktree-path>
+git -C /Users/belevd/Projects/AniStation worktree prune
+git -C /Users/belevd/Projects/AniStation branch -d <branch>
 ```
 Pushing tag `v<VERSION>` automatically triggers `.github/workflows/release.yml`, which builds, signs with repository secrets, and publishes the APK asset to GitHub Releases for in-app OTA updates.
