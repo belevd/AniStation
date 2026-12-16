@@ -89,10 +89,17 @@ import com.anistation.tv.domain.model.FillerGuide
 import com.anistation.tv.domain.model.RelatedAnimeItem
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.provider.AnimeProvider
+import com.anistation.tv.player.DubbingFilterState
+import com.anistation.tv.player.DubbingPickerLogic
+import com.anistation.tv.player.DubbingQualityFilter
+import com.anistation.tv.player.DubbingType
 import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.player.PlayerLogic
 import com.anistation.tv.ui.components.AnimeCoverImage
 import com.anistation.tv.ui.components.AnimePosterCard
+import com.anistation.tv.ui.components.DubbingFilterBar
+import com.anistation.tv.ui.components.DubbingPickerEmptyState
+import com.anistation.tv.ui.components.DubbingPickerEntryRow
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.components.calculateGridColumns
@@ -203,33 +210,40 @@ fun DetailsScreen(
 
     // Restore user's preferred translation/player group & episode chunk whenever persisted state arrives
     // or updates (e.g., after switching dubbing inside the player and returning to DetailsScreen).
-    LaunchedEffect(savedState.details, dubbingPreference, watchState) {
+    // For brand-new titles with no per-anime preference or watch history, honor persisted TV filter defaults.
+    LaunchedEffect(savedState.details, dubbingPreference, watchState, settings.dubbingFilterState) {
         val loaded = savedState.details ?: return@LaunchedEffect
         val pref = dubbingPreference
         val state = watchState
+        val savedFilter = settings.dubbingFilterState
 
         val preferredSignature = when {
             pref != null -> "pref:${pref.groupId}:${pref.translationName}:${pref.playerName}:${pref.updatedAtMs}"
             state != null && state.lastTranslationName.isNotBlank() ->
                 "watch:${state.lastTranslationName}:${state.lastPlayerName}:${state.updatedAtMs}"
+            savedFilter.hasActiveFilter && savedState.lastAppliedDubbingSignature == null ->
+                "filter:${savedFilter.type.storedKey}:${savedFilter.quality.storedKey}:${savedFilter.playerKey}"
             else -> null
         }
 
         var resolvedGroupIndex = savedState.selectedGroupIndex
         if (preferredSignature != null && preferredSignature != savedState.lastAppliedDubbingSignature && loaded.episodeGroups.isNotEmpty()) {
-            val idx = if (pref != null) {
-                PlayerLogic.findPreferredEpisodeGroupIndex(
+            val idx = when {
+                pref != null -> PlayerLogic.findPreferredEpisodeGroupIndex(
                     groups = loaded.episodeGroups,
                     preferredGroupId = pref.groupId,
                     preferredTranslation = pref.translationName,
                     preferredPlayer = pref.playerName,
                 )
-            } else {
-                PlayerLogic.findPreferredEpisodeGroupIndex(
+                state != null && state.lastTranslationName.isNotBlank() -> PlayerLogic.findPreferredEpisodeGroupIndex(
                     groups = loaded.episodeGroups,
                     preferredGroupId = null,
-                    preferredTranslation = state?.lastTranslationName,
-                    preferredPlayer = state?.lastPlayerName,
+                    preferredTranslation = state.lastTranslationName,
+                    preferredPlayer = state.lastPlayerName,
+                )
+                else -> DubbingPickerLogic.findDefaultGroupIndexForFilter(
+                    groups = loaded.episodeGroups,
+                    savedFilter = savedFilter,
                 )
             }
             if (idx >= 0) {
@@ -783,8 +797,11 @@ fun DetailsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                val smartDubbingCount = remember(groups) {
+                                    DubbingPickerLogic.buildPickerEntries(groups).size
+                                }
                                 TvActionButton(
-                                    text = "Озвучка: ${activeGroup.displayLabelWithQuality} (${groups.size})",
+                                    text = "Озвучка: ${activeGroup.displayLabelWithQuality} ($smartDubbingCount)",
                                     icon = Icons.Rounded.RecordVoiceOver,
                                     selected = showDubbingDialog,
                                     modifier = Modifier
@@ -935,10 +952,24 @@ fun DetailsScreen(
             DubbingPickerDialog(
                 groups = groups,
                 selectedIndex = safeGroupIndex,
+                savedFilter = settings.dubbingFilterState,
+                onSelectType = { type ->
+                    scope.launch { repository.settingsStore.setDubbingTypeFilter(type) }
+                },
+                onSelectQuality = { quality ->
+                    scope.launch { repository.settingsStore.setDubbingQualityFilter(quality) }
+                },
+                onSelectPlayer = { playerKey ->
+                    scope.launch { repository.settingsStore.setDubbingPlayerFilter(playerKey) }
+                },
+                onResetFilters = {
+                    scope.launch { repository.settingsStore.resetDubbingFilters() }
+                },
                 onSelect = { idx ->
                     savedState.selectedGroupIndex = idx
                     savedState.restoredFromWatchState = true
                     groups.getOrNull(idx)?.let { chosenGroup ->
+                        savedState.lastAppliedDubbingSignature = "manual:${chosenGroup.id}:$idx"
                         repository.saveDubbingPreferenceAsync(providerId, animeId, chosenGroup)
                     }
                     val newEpisodes = groups.getOrNull(idx)?.episodes.orEmpty()
@@ -1037,6 +1068,11 @@ fun DetailsScreen(
 private fun DubbingPickerDialog(
     groups: List<EpisodeGroup>,
     selectedIndex: Int,
+    savedFilter: DubbingFilterState,
+    onSelectType: (DubbingType) -> Unit,
+    onSelectQuality: (DubbingQualityFilter) -> Unit,
+    onSelectPlayer: (String) -> Unit,
+    onResetFilters: () -> Unit,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1045,20 +1081,49 @@ private fun DubbingPickerDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         val safeSelectedIndex = selectedIndex.coerceIn(0, (groups.size - 1).coerceAtLeast(0))
-        val listState = rememberLazyListState()
-        val itemFocusRequesters = remember(groups.size) { List(groups.size) { FocusRequester() } }
+        val availableFilters = remember(groups) { DubbingPickerLogic.computeAvailableFilters(groups) }
+        var hasLocalOverride by remember(groups) { mutableStateOf(false) }
+        var filterState by remember(groups) {
+            mutableStateOf(DubbingPickerLogic.resolveEffectiveFilter(groups, savedFilter))
+        }
+        LaunchedEffect(savedFilter, groups) {
+            if (!hasLocalOverride) {
+                filterState = DubbingPickerLogic.resolveEffectiveFilter(groups, savedFilter)
+            }
+        }
 
-        LaunchedEffect(groups.size, safeSelectedIndex) {
-            if (groups.isEmpty()) return@LaunchedEffect
-            listState.scrollToItem((safeSelectedIndex - 1).coerceAtLeast(0))
+        val entries = remember(groups, filterState) {
+            DubbingPickerLogic.buildPickerEntries(groups, filterState)
+        }
+        val selectedEntryIdx = remember(entries, safeSelectedIndex) {
+            entries.indexOfFirst { it.containsGroupIndex(safeSelectedIndex) }
+        }
+        val listState = rememberLazyListState()
+        val entryFocusRequesters = remember(entries) {
+            entries.associate { it.id to FocusRequester() }
+        }
+        val emptyResetFocusRequester = remember { FocusRequester() }
+        var focusRestoreSeq by remember { mutableIntStateOf(0) }
+
+        // Focus selected row on initial dialog open (and after explicit Reset Filters),
+        // without stealing focus from filter chips while the user toggles filters.
+        LaunchedEffect(focusRestoreSeq) {
+            if (entries.isEmpty()) {
+                withFrameNanos {}
+                runCatching { emptyResetFocusRequester.requestFocus() }
+                return@LaunchedEffect
+            }
+            val targetIdx = if (selectedEntryIdx >= 0) selectedEntryIdx else 0
+            val targetId = entries[targetIdx].id
+            listState.scrollToItem((targetIdx - 1).coerceAtLeast(0))
             withFrameNanos {}
             val focused = runCatching {
-                itemFocusRequesters[safeSelectedIndex].requestFocus()
+                entryFocusRequesters[targetId]?.requestFocus()
             }.isSuccess
             if (!focused) {
-                listState.scrollToItem(safeSelectedIndex)
+                listState.scrollToItem(targetIdx)
                 withFrameNanos {}
-                runCatching { itemFocusRequesters[safeSelectedIndex].requestFocus() }
+                runCatching { entryFocusRequesters[targetId]?.requestFocus() }
             }
         }
 
@@ -1070,13 +1135,13 @@ private fun DubbingPickerDialog(
         ) {
             Column(
                 modifier = Modifier
-                    .width(640.dp)
-                    .heightIn(max = 460.dp)
+                    .width(700.dp)
+                    .heightIn(max = 500.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(AniColors.BgSurface)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1098,31 +1163,68 @@ private fun DubbingPickerDialog(
                             style = MaterialTheme.typography.headlineSmall,
                         )
                     }
+                    val countLabel = if (filterState.isAutoPlayer && entries.size != groups.size) {
+                        "Показано: ${entries.size} (ист.: ${groups.size})"
+                    } else {
+                        "Всего: ${entries.size}"
+                    }
                     Text(
-                        text = "Всего: ${groups.size}",
+                        text = countLabel,
                         style = MaterialTheme.typography.bodyMedium,
                         color = AniColors.TextMuted,
                     )
                 }
 
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    itemsIndexed(
-                        items = groups,
-                        key = { idx, group -> "${group.id}_$idx" },
-                    ) { idx, group ->
-                        DubbingPickerRow(
-                            group = group,
-                            isSelected = idx == safeSelectedIndex,
-                            focusRequester = itemFocusRequesters[idx],
-                            onClick = { onSelect(idx) },
-                        )
+                DubbingFilterBar(
+                    availableFilters = availableFilters,
+                    filterState = filterState,
+                    onSelectType = { type ->
+                        hasLocalOverride = true
+                        filterState = filterState.copy(type = type)
+                        onSelectType(type)
+                    },
+                    onSelectQuality = { quality ->
+                        hasLocalOverride = true
+                        filterState = filterState.copy(quality = quality)
+                        onSelectQuality(quality)
+                    },
+                    onSelectPlayer = { playerKey ->
+                        hasLocalOverride = true
+                        filterState = filterState.copy(playerKey = playerKey)
+                        onSelectPlayer(playerKey)
+                    },
+                )
+
+                if (entries.isEmpty()) {
+                    DubbingPickerEmptyState(
+                        resetFocusRequester = emptyResetFocusRequester,
+                        onResetFilters = {
+                            hasLocalOverride = true
+                            filterState = DubbingFilterState()
+                            onResetFilters()
+                            focusRestoreSeq += 1
+                        },
+                    )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(
+                            items = entries,
+                            key = { _, entry -> entry.id },
+                        ) { _, entry ->
+                            DubbingPickerEntryRow(
+                                entry = entry,
+                                isSelected = entry.containsGroupIndex(safeSelectedIndex),
+                                focusRequester = entryFocusRequesters[entry.id],
+                                onClick = { onSelect(entry.primaryGroupIndex) },
+                            )
+                        }
                     }
                 }
 
@@ -1131,130 +1233,25 @@ private fun DubbingPickerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val footerHint = if (filterState.isAutoPlayer && availableFilters.showPlayerRow) {
+                        "Автовыбор лучшего плеера с авто-фолбэком"
+                    } else {
+                        "Выберите озвучку или нажмите «Назад»"
+                    }
                     Text(
-                        text = "Выберите озвучку или нажмите «Назад»",
+                        text = footerHint,
                         style = MaterialTheme.typography.bodyMedium,
                         color = AniColors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    Spacer(Modifier.width(12.dp))
                     TvActionButton(
                         text = "Закрыть",
                         onClick = onDismiss,
                     )
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DubbingPickerRow(
-    group: EpisodeGroup,
-    isSelected: Boolean,
-    focusRequester: FocusRequester,
-    onClick: () -> Unit,
-) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "dubRowScale")
-
-    val bg = when {
-        focused -> Color.White
-        isSelected -> AniColors.AccentCoralSoft
-        else -> AniColors.BgCard
-    }
-    val textColor = when {
-        focused -> AniColors.BgObsidian
-        else -> Color.White
-    }
-    val borderColor = when {
-        focused -> Color.White
-        isSelected -> AniColors.AccentCoral
-        else -> AniColors.BorderSubtle
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .graphicsLayer {
-                val s = scaleState.value
-                scaleX = s
-                scaleY = s
-            }
-            .focusRequester(focusRequester)
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = group.displayLabel,
-            style = MaterialTheme.typography.titleMedium,
-            color = textColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(12.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            group.maxQualityHint?.takeIf { it.isNotBlank() }?.let { hint ->
-                val isFullHd = hint.contains("1080") || hint.contains("2K", ignoreCase = true) || hint.contains("4K", ignoreCase = true)
-                val badgeBg = when {
-                    focused && isFullHd -> AniColors.AccentEmerald.copy(alpha = 0.22f)
-                    focused -> Color(0x1A090B12)
-                    isFullHd -> AniColors.AccentEmerald.copy(alpha = 0.20f)
-                    else -> AniColors.BgObsidian.copy(alpha = 0.65f)
-                }
-                val badgeTextColor = when {
-                    focused && isFullHd -> Color(0xFF047857)
-                    focused -> Color(0xFF475569)
-                    isFullHd -> AniColors.AccentEmerald
-                    else -> AniColors.TextSecondary
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(badgeBg)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = hint,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = badgeTextColor,
-                        maxLines = 1,
-                    )
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (focused) Color(0x1A090B12)
-                        else AniColors.BgObsidian.copy(alpha = 0.65f),
-                    )
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Text(
-                    text = "${group.episodes.size} сер.",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (focused) Color(0xFF334155) else AniColors.AccentCyan,
-                    maxLines = 1,
-                )
-            }
-            if (isSelected) {
-                Icon(
-                    imageVector = Icons.Rounded.CheckCircle,
-                    contentDescription = "Выбрано",
-                    tint = if (focused) AniColors.AccentCoral else AniColors.AccentEmerald,
-                    modifier = Modifier.size(20.dp),
-                )
             }
         }
     }
