@@ -17,6 +17,7 @@ import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.model.YummyAccount
 import com.anistation.tv.domain.provider.AccountSyncProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonArray
@@ -49,6 +50,35 @@ class YummyAnimeProvider(
     companion object {
         const val ID = "yummy"
         private const val BASE_URL = "https://api.yani.tv"
+        internal const val STATIC_HOST_URL = "https://static.yani.tv"
+        private val POSTER_SIZE_KEYS = listOf("fullsize", "big", "medium", "small", "huge")
+
+        internal fun isPlaceholderPoster(raw: String): Boolean {
+            val lower = raw.lowercase()
+            return lower.contains("default-poster") || lower.contains("no-photo")
+        }
+
+        private fun isAvifUrl(raw: String): Boolean =
+            raw.substringBefore('?').substringBefore('#').lowercase().endsWith(".avif")
+
+        internal fun extractPosterUrl(posterElement: JsonElement?): String {
+            val chosen: String? = when (posterElement) {
+                is JsonObject -> {
+                    val candidates = POSTER_SIZE_KEYS.mapNotNull { key ->
+                        posterElement[key]?.asStringOrNull()?.trim()?.takeIf {
+                            it.isNotBlank() && !isPlaceholderPoster(it)
+                        }
+                    }
+                    // Prefer jpg/webp over avif for universal Android TV compatibility
+                    candidates.firstOrNull { !isAvifUrl(it) } ?: candidates.firstOrNull()
+                }
+                else -> posterElement?.asStringOrNull()?.trim()?.takeIf {
+                    it.isNotBlank() && !isPlaceholderPoster(it)
+                }
+            }
+            if (chosen.isNullOrBlank()) return ""
+            return NetworkHelper.normalizeUrl(chosen, STATIC_HOST_URL)
+        }
     }
 
     override val id: String = ID
@@ -106,46 +136,62 @@ class YummyAnimeProvider(
     override suspend fun getHomeSections(): List<CatalogSection> = coroutineScope {
         val popularDeferred = async {
             runCatching {
-                parseAnimeList(getResponseElement("/anime?sort=views&limit=18"))
-            }.getOrElse { emptyList() }
+                parseAnimeList(getResponseElement("/anime?sort=views&sort_forward=false&limit=18"))
+            }
         }
         val ongoingDeferred = async {
             runCatching {
-                parseAnimeList(getResponseElement("/anime?status=ongoing&sort=views&limit=18"))
-            }.getOrElse { emptyList() }
+                parseAnimeList(getResponseElement("/anime?status=ongoing&sort=views&sort_forward=false&limit=18"))
+            }
         }
         val topRatedDeferred = async {
             runCatching {
-                parseAnimeList(getResponseElement("/anime?sort=rating&limit=18"))
-            }.getOrElse { emptyList() }
+                parseAnimeList(getResponseElement("/anime?sort=top&limit=18"))
+            }
         }
 
-        buildList {
-            popularDeferred.await().takeIf { it.isNotEmpty() }?.let {
+        val popularRes = popularDeferred.await()
+        val ongoingRes = ongoingDeferred.await()
+        val topRatedRes = topRatedDeferred.await()
+
+        val errors = listOfNotNull(
+            popularRes.exceptionOrNull(),
+            ongoingRes.exceptionOrNull(),
+            topRatedRes.exceptionOrNull(),
+        )
+        errors.firstOrNull { it is CancellationException }?.let { throw it }
+
+        val sections = buildList {
+            popularRes.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 add(CatalogSection("yummy_popular", "Популярное на YummyAnime", "Самые просматриваемые тайтлы", ID, it))
             }
-            ongoingDeferred.await().takeIf { it.isNotEmpty() }?.let {
+            ongoingRes.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 add(CatalogSection("yummy_ongoing", "Сейчас выходят", "Актуальные онгоинги", ID, it))
             }
-            topRatedDeferred.await().takeIf { it.isNotEmpty() }?.let {
+            topRatedRes.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 add(CatalogSection("yummy_top", "Топ по рейтингу", "Лучшее по оценкам зрителей", ID, it))
             }
         }
+
+        if (sections.isEmpty() && errors.isNotEmpty()) {
+            throw errors.first()
+        }
+        sections
     }
 
     override suspend fun getCatalog(page: Int, filter: CatalogFilter): List<AnimeItem> {
         val limit = 24
         val offset = page * limit
-        val sortParam = when (filter.sort) {
-            CatalogSort.POPULAR -> "views"
-            CatalogSort.RATING -> "rating"
-            CatalogSort.NEWEST -> "year"
-            CatalogSort.UPDATED -> "top"
+        val sortParams = when (filter.sort) {
+            CatalogSort.POPULAR -> listOf("sort=views", "sort_forward=false")
+            CatalogSort.RATING -> listOf("sort=top")
+            CatalogSort.NEWEST -> listOf("sort=year", "sort_forward=false")
+            CatalogSort.UPDATED -> listOf("sort=views", "sort_forward=false")
         }
         val params = buildList {
             add("limit=$limit")
             add("offset=$offset")
-            add("sort=$sortParam")
+            addAll(sortParams)
             when (filter.status) {
                 CatalogStatus.ONGOING -> add("status=ongoing")
                 CatalogStatus.RELEASED -> add("status=released")
@@ -413,6 +459,7 @@ class YummyAnimeProvider(
             avatarsObj?.get("big")?.asStringOrNull()
                 ?: avatarsObj?.get("full")?.asStringOrNull()
                 ?: avatarsObj?.get("small")?.asStringOrNull(),
+            STATIC_HOST_URL,
         )
 
         settingsStore.saveYummySession(
@@ -603,7 +650,8 @@ class YummyAnimeProvider(
                         ?: elem["full"]?.asStringOrNull()
                     else -> elem.asStringOrNull()
                 }
-            }?.let { NetworkHelper.normalizeUrl(it) }
+            }?.takeUnless { isPlaceholderPoster(it) }
+            ?.let { NetworkHelper.normalizeUrl(it, STATIC_HOST_URL) }
 
         val remoteIdsObj = obj["remote_ids"] as? JsonObject
         val shikimoriId = remoteIdsObj?.get("shikimori_id")?.asIntOrNull()?.takeIf { it > 0 }
@@ -688,21 +736,6 @@ class YummyAnimeProvider(
                 playerBoost + it.episodes.size
             },
         )
-    }
-
-    private fun extractPosterUrl(posterElement: JsonElement?): String {
-        val raw = when (posterElement) {
-            is JsonObject -> {
-                // Prefer webp/jpg over avif for universal Android 7-14 compatibility
-                posterElement["big"]?.asStringOrNull()
-                    ?: posterElement["fullsize"]?.asStringOrNull()
-                    ?: posterElement["medium"]?.asStringOrNull()
-                    ?: posterElement["small"]?.asStringOrNull()
-                    ?: posterElement["huge"]?.asStringOrNull()
-            }
-            else -> posterElement?.asStringOrNull()
-        }
-        return NetworkHelper.normalizeUrl(raw)
     }
 
     private fun extractToken(elem: JsonElement): String? {

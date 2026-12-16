@@ -1,8 +1,10 @@
 package com.anistation.tv.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -10,13 +12,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -30,9 +35,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
@@ -41,26 +50,26 @@ import com.anistation.tv.domain.model.CatalogFilter
 import com.anistation.tv.domain.model.CatalogSort
 import com.anistation.tv.domain.model.CatalogStatus
 import com.anistation.tv.domain.model.CatalogType
-import com.anistation.tv.domain.model.GenreOption
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.ContinueWatchingCard
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
+import com.anistation.tv.ui.components.calculateGridColumns
+import com.anistation.tv.ui.navigation.CatalogTabState
+import com.anistation.tv.ui.navigation.LibraryTabSelection
+import com.anistation.tv.ui.navigation.LibraryTabState
+import com.anistation.tv.ui.navigation.YearFilterPreset
 import com.anistation.tv.ui.theme.AniColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-
-private enum class LibraryTab(val label: String) {
-    HISTORY("История"),
-    WATCHING("Смотрю"),
-    PLANNED("В планах"),
-    COMPLETED("Просмотрено"),
-    FAVORITE("Избранное"),
-}
 
 @Composable
 fun LibraryScreen(
     repository: AnimeRepository,
+    state: LibraryTabState,
+    isTopLayer: Boolean = true,
     onOpenAnime: (providerId: String, animeId: String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -68,148 +77,187 @@ fun LibraryScreen(
     val history by repository.continueWatchingFlow.collectAsState(initial = emptyList())
     val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
 
-    var selectedTab by remember { mutableStateOf(LibraryTab.HISTORY) }
     var syncStatus by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
 
-    val filteredLibrary = remember(selectedTab, allLibrary) {
-        when (selectedTab) {
-            LibraryTab.HISTORY -> emptyList()
-            LibraryTab.WATCHING -> allLibrary.filter { it.listType == WatchListType.WATCHING.name }
-            LibraryTab.PLANNED -> allLibrary.filter { it.listType == WatchListType.PLANNED.name }
-            LibraryTab.COMPLETED -> allLibrary.filter { it.listType == WatchListType.COMPLETED.name }
-            LibraryTab.FAVORITE -> allLibrary.filter { it.isFavorite || it.listType == WatchListType.FAVORITE.name }
+    val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
+
+    val filteredLibrary = remember(state.selectedTab, allLibrary) {
+        when (state.selectedTab) {
+            LibraryTabSelection.HISTORY -> emptyList()
+            LibraryTabSelection.WATCHING -> allLibrary.filter { it.listType == WatchListType.WATCHING.name }
+            LibraryTabSelection.PLANNED -> allLibrary.filter { it.listType == WatchListType.PLANNED.name }
+            LibraryTabSelection.COMPLETED -> allLibrary.filter { it.listType == WatchListType.COMPLETED.name }
+            LibraryTabSelection.FAVORITE -> allLibrary.filter { it.isFavorite || it.listType == WatchListType.FAVORITE.name }
         }
     }
 
-    LazyColumn(
+    LaunchedEffect(isTopLayer) {
+        if (!isTopLayer) return@LaunchedEffect
+        val targetKey = state.lastFocusedKey ?: return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        val focused = focusRequesters.containsKey(targetKey) && runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
+        if (!focused) {
+            runCatching { focusRequesters.values.firstOrNull()?.requestFocus() }
+        }
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(AniColors.BgObsidian),
-        contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        item(key = "lib_header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("Моя библиотека", style = MaterialTheme.typography.headlineMedium)
-                    syncStatus?.let {
-                        Spacer(Modifier.height(4.dp))
-                        Text(it, style = MaterialTheme.typography.bodyMedium, color = AniColors.AccentEmerald)
+        val availableWidth = (maxWidth - 64.dp).coerceAtLeast(240.dp)
+        val historyCols = calculateGridColumns(availableWidth, minCardWidth = 240.dp, spacing = 16.dp)
+        val posterCols = calculateGridColumns(availableWidth, minCardWidth = 148.dp, spacing = 16.dp)
+
+        LazyColumn(
+            state = state.listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            item(key = "lib_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text("Моя библиотека", style = MaterialTheme.typography.headlineMedium)
+                        syncStatus?.let {
+                            Spacer(Modifier.height(4.dp))
+                            Text(it, style = MaterialTheme.typography.bodyMedium, color = AniColors.AccentEmerald)
+                        }
+                    }
+                    if (settings.yummyAccount.isLoggedIn) {
+                        TvActionButton(
+                            text = if (isSyncing) "Синхронизация..." else "Синхронизировать YummyAnime",
+                            icon = Icons.Rounded.Sync,
+                            primary = true,
+                            onClick = {
+                                if (!isSyncing) {
+                                    scope.launch {
+                                        isSyncing = true
+                                        syncStatus = repository.syncYummyCloudData().fold(
+                                            onSuccess = { it },
+                                            onFailure = { "Ошибка синхронизации: ${it.message}" },
+                                        )
+                                        isSyncing = false
+                                    }
+                                }
+                            },
+                        )
                     }
                 }
-                if (settings.yummyAccount.isLoggedIn) {
-                    TvActionButton(
-                        text = if (isSyncing) "Синхронизация..." else "Синхронизировать YummyAnime",
-                        icon = Icons.Rounded.Sync,
-                        primary = true,
-                        onClick = {
-                            if (!isSyncing) {
-                                scope.launch {
-                                    isSyncing = true
-                                    syncStatus = repository.syncYummyCloudData().fold(
-                                        onSuccess = { it },
-                                        onFailure = { "Ошибка синхронизации: ${it.message}" },
-                                    )
-                                    isSyncing = false
-                                }
+            }
+
+            item(key = "lib_tabs") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(LibraryTabSelection.entries, key = { it.name }) { tab ->
+                        TvChip(
+                            text = tab.label,
+                            selected = tab == state.selectedTab,
+                            onClick = { state.selectedTab = tab },
+                        )
+                    }
+                }
+            }
+
+            if (state.selectedTab == LibraryTabSelection.HISTORY) {
+                if (history.isEmpty()) {
+                    item(key = "empty_history") {
+                        Text(
+                            text = "История просмотров пока пуста. Включите любую серию — AniStation автоматически запомнит точное время остановки.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = AniColors.TextSecondary,
+                        )
+                    }
+                } else {
+                    val rows = history.chunked(historyCols)
+                    itemsIndexed(rows, key = { idx, _ -> "hist_row_${historyCols}_$idx" }) { _, rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            rowItems.forEach { entry ->
+                                val cardKey = "hist:${entry.compositeKey}"
+                                ContinueWatchingCard(
+                                    entry = entry,
+                                    cardWidth = null,
+                                    modifier = Modifier.weight(1f),
+                                    focusRequester = requesterFor(cardKey),
+                                    onClick = {
+                                        state.lastFocusedKey = cardKey
+                                        onOpenAnime(entry.providerId, entry.animeId)
+                                    },
+                                )
                             }
-                        },
-                    )
-                }
-            }
-        }
-
-        item(key = "lib_tabs") {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(LibraryTab.entries) { tab ->
-                    TvChip(
-                        text = tab.label,
-                        selected = tab == selectedTab,
-                        onClick = { selectedTab = tab },
-                    )
-                }
-            }
-        }
-
-        if (selectedTab == LibraryTab.HISTORY) {
-            if (history.isEmpty()) {
-                item(key = "empty_history") {
-                    Text(
-                        text = "История просмотров пока пуста. Включите любую серию — AniStation автоматически запомнит точное время остановки.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AniColors.TextSecondary,
-                    )
-                }
-            } else {
-                val rows = history.chunked(3)
-                itemsIndexed(rows, key = { idx, _ -> "hist_row_$idx" }) { _, rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        rowItems.forEach { entry ->
-                            ContinueWatchingCard(
-                                entry = entry,
-                                onClick = { onOpenAnime(entry.providerId, entry.animeId) },
-                            )
+                            repeat(historyCols - rowItems.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }
-            }
-        } else {
-            if (filteredLibrary.isEmpty()) {
-                item(key = "empty_list") {
-                    Text(
-                        text = "В списке «${selectedTab.label}» пока нет аниме. Добавьте тайтл со страницы аниме или синхронизируйте аккаунт YummyAnime.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AniColors.TextSecondary,
-                    )
-                }
             } else {
-                val rows = filteredLibrary.chunked(5)
-                itemsIndexed(rows, key = { idx, _ -> "lib_row_${selectedTab.name}_$idx" }) { _, rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        rowItems.forEach { entry ->
-                            AnimePosterCard(
-                                item = AnimeItem(
-                                    providerId = entry.providerId,
-                                    id = entry.animeId,
-                                    title = entry.title,
-                                    posterUrl = entry.posterUrl,
-                                    year = entry.year,
-                                    rating = entry.rating,
-                                ),
-                                onClick = { onOpenAnime(entry.providerId, entry.animeId) },
-                            )
+                if (filteredLibrary.isEmpty()) {
+                    item(key = "empty_list") {
+                        Text(
+                            text = "В списке «${state.selectedTab.label}» пока нет аниме. Добавьте тайтл со страницы аниме или синхронизируйте аккаунт YummyAnime.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = AniColors.TextSecondary,
+                        )
+                    }
+                } else {
+                    val rows = filteredLibrary.chunked(posterCols)
+                    itemsIndexed(
+                        rows,
+                        key = { idx, _ -> "lib_row_${state.selectedTab.name}_${posterCols}_$idx" },
+                    ) { _, rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            rowItems.forEach { entry ->
+                                val cardKey = "lib:${state.selectedTab.name}:${entry.compositeKey}"
+                                AnimePosterCard(
+                                    item = AnimeItem(
+                                        providerId = entry.providerId,
+                                        id = entry.animeId,
+                                        title = entry.title,
+                                        posterUrl = entry.posterUrl,
+                                        year = entry.year,
+                                        rating = entry.rating,
+                                    ),
+                                    cardWidth = null,
+                                    modifier = Modifier.weight(1f),
+                                    focusRequester = requesterFor(cardKey),
+                                    onClick = {
+                                        state.lastFocusedKey = cardKey
+                                        onOpenAnime(entry.providerId, entry.animeId)
+                                    },
+                                )
+                            }
+                            repeat(posterCols - rowItems.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                     }
                 }
             }
         }
     }
-}
-
-private enum class YearPreset(val label: String, val range: Pair<Int?, Int?>) {
-    ALL("Все годы", null to null),
-    Y2026("2026", 2026 to 2026),
-    Y2025("2025", 2025 to 2025),
-    Y2024("2024", 2024 to 2024),
-    Y2020_2023("2020–2023", 2020 to 2023),
-    BEFORE_2020("До 2020", null to 2019),
 }
 
 @Composable
 fun CatalogScreen(
     repository: AnimeRepository,
+    state: CatalogTabState,
+    isTopLayer: Boolean = true,
     onOpenAnime: (providerId: String, animeId: String) -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
@@ -217,272 +265,367 @@ fun CatalogScreen(
         repository.registry.activeProviders(settings.enabledProviders)
     }
 
-    var selectedProviderId by remember(providers) { mutableStateOf(providers.firstOrNull()?.id ?: "yummy") }
-    var sort by remember { mutableStateOf(CatalogSort.POPULAR) }
-    var status by remember { mutableStateOf(CatalogStatus.ALL) }
-    var selectedType by remember { mutableStateOf(CatalogType.ALL) }
-    var selectedYearPreset by remember { mutableStateOf(YearPreset.ALL) }
-    var genres by remember { mutableStateOf<List<GenreOption>>(emptyList()) }
-    var selectedGenre by remember { mutableStateOf<String?>(null) }
-    var page by remember { mutableIntStateOf(0) }
-    var items by remember { mutableStateOf<List<AnimeItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var reloadTick by remember { mutableIntStateOf(0) }
-    var loadMoreJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var loadJob by remember { mutableStateOf<Job?>(null) }
+    var requestSeq by remember { mutableIntStateOf(0) }
+
+    val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
+
+    LaunchedEffect(providers) {
+        if (providers.isNotEmpty() && providers.none { it.id == state.selectedProviderId }) {
+            state.selectedProviderId = providers.first().id
+        }
+    }
 
     fun buildFilter(): CatalogFilter {
-        val yearRange = selectedYearPreset.range
+        val yearRange = state.selectedYearPreset.range
         return CatalogFilter(
-            sort = sort,
-            status = status,
-            genre = selectedGenre,
-            type = selectedType,
+            sort = state.sort,
+            status = state.status,
+            genre = state.selectedGenre,
+            type = state.selectedType,
             yearFrom = yearRange.first,
             yearTo = yearRange.second,
         )
     }
 
-    fun loadNextPage() {
-        val nextPage = page + 1
-        val providerSnapshot = selectedProviderId
+    val filterSignature = buildString {
+        append(state.selectedProviderId).append('|')
+        append(state.sort.name).append('|')
+        append(state.status.name).append('|')
+        append(state.selectedType.name).append('|')
+        append(state.selectedYearPreset.name).append('|')
+        append(state.selectedGenre.orEmpty())
+    }
+
+    fun loadFirstPage(force: Boolean = false) {
+        if (!force && state.lastFilterSignature == filterSignature) {
+            return
+        }
+        loadJob?.cancel()
+        val seq = ++requestSeq
+        val providerSnapshot = state.selectedProviderId
         val filterSnapshot = buildFilter()
-        loadMoreJob?.cancel()
-        loadMoreJob = scope.launch {
-            isLoading = true
-            errorMsg = null
-            runCatching {
-                repository.loadCatalog(providerSnapshot, nextPage, filterSnapshot)
-            }.onSuccess { loaded ->
-                if (selectedProviderId == providerSnapshot) {
-                    items = (items + loaded).distinctBy { it.compositeKey }
-                    page = nextPage
-                }
-            }.onFailure { err ->
-                if (err !is kotlinx.coroutines.CancellationException) {
-                    errorMsg = err.message ?: "Ошибка загрузки каталога"
+        val sigSnapshot = filterSignature
+
+        if (state.lastFilterSignature != sigSnapshot) {
+            state.items = emptyList()
+        }
+        state.isLoading = true
+        state.errorMsg = null
+
+        loadJob = scope.launch {
+            try {
+                val loaded = repository.loadCatalog(providerSnapshot, 0, filterSnapshot)
+                if (seq != requestSeq) return@launch
+                state.items = loaded.distinctBy { it.compositeKey }
+                state.page = 0
+                state.lastFilterSignature = sigSnapshot
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                if (seq != requestSeq) return@launch
+                state.items = emptyList()
+                state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка загрузки каталога"
+                state.lastFilterSignature = sigSnapshot
+            } finally {
+                if (seq == requestSeq) {
+                    state.isLoading = false
                 }
             }
-            isLoading = false
         }
     }
 
-    LaunchedEffect(selectedProviderId) {
-        selectedGenre = null
-        genres = emptyList()
-        genres = runCatching { repository.getGenres(selectedProviderId) }.getOrDefault(emptyList())
-    }
+    fun loadNextPage() {
+        val nextPage = state.page + 1
+        val providerSnapshot = state.selectedProviderId
+        val filterSnapshot = buildFilter()
+        loadJob?.cancel()
+        val seq = ++requestSeq
+        state.isLoading = true
+        state.errorMsg = null
 
-    LaunchedEffect(
-        selectedProviderId,
-        sort,
-        status,
-        selectedType,
-        selectedYearPreset,
-        selectedGenre,
-        reloadTick,
-    ) {
-        loadMoreJob?.cancel()
-        isLoading = true
-        errorMsg = null
-        runCatching {
-            repository.loadCatalog(selectedProviderId, 0, buildFilter())
-        }.onSuccess { loaded ->
-            items = loaded.distinctBy { it.compositeKey }
-            page = 0
-        }.onFailure { err ->
-            items = emptyList()
-            errorMsg = err.message ?: "Ошибка загрузки каталога"
+        loadJob = scope.launch {
+            try {
+                val loaded = repository.loadCatalog(providerSnapshot, nextPage, filterSnapshot)
+                if (seq != requestSeq) return@launch
+                if (state.selectedProviderId == providerSnapshot) {
+                    state.items = (state.items + loaded).distinctBy { it.compositeKey }
+                    state.page = nextPage
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                if (seq != requestSeq) return@launch
+                state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка загрузки каталога"
+            } finally {
+                if (seq == requestSeq) {
+                    state.isLoading = false
+                }
+            }
         }
-        isLoading = false
     }
 
-    LazyColumn(
+    LaunchedEffect(state.selectedProviderId) {
+        if (state.genresLoadedForProvider != state.selectedProviderId) {
+            val providerId = state.selectedProviderId
+            state.selectedGenre = null
+            state.genres = emptyList()
+            val loadedGenres = runCatching { repository.getGenres(providerId) }.getOrDefault(emptyList())
+            if (state.selectedProviderId == providerId) {
+                state.genres = loadedGenres
+                state.genresLoadedForProvider = providerId
+            }
+        }
+    }
+
+    LaunchedEffect(filterSignature) {
+        loadFirstPage(force = false)
+    }
+
+    LaunchedEffect(isTopLayer) {
+        if (!isTopLayer) return@LaunchedEffect
+        val targetKey = state.lastFocusedKey ?: return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        val focused = focusRequesters.containsKey(targetKey) && runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
+        if (!focused) {
+            runCatching { focusRequesters.values.firstOrNull()?.requestFocus() }
+        }
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(AniColors.BgObsidian),
-        contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        item(key = "cat_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Каталоги и фильтры", style = MaterialTheme.typography.headlineMedium)
+        val availableWidth = (maxWidth - 64.dp).coerceAtLeast(240.dp)
+        val posterCols = calculateGridColumns(availableWidth, minCardWidth = 148.dp, spacing = 16.dp)
 
-                // Provider selector
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(providers, key = { it.id }) { provider ->
-                        TvChip(
-                            text = provider.displayName,
-                            selected = provider.id == selectedProviderId,
-                            accentColor = Color(provider.accentColorHex),
-                            onClick = {
-                                if (selectedProviderId != provider.id) {
-                                    loadMoreJob?.cancel()
-                                    selectedProviderId = provider.id
-                                    selectedGenre = null
-                                    genres = emptyList()
-                                }
-                            },
-                        )
-                    }
-                }
+        LazyColumn(
+            state = state.listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            item(key = "cat_header") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Каталоги и фильтры", style = MaterialTheme.typography.headlineMedium)
 
-                // Sort & status filters
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(CatalogSort.entries) { s ->
-                        TvChip(
-                            text = s.labelRu,
-                            selected = sort == s,
-                            onClick = { sort = s },
-                        )
-                    }
-                    item { Spacer(Modifier.width(10.dp)) }
-                    items(CatalogStatus.entries) { st ->
-                        TvChip(
-                            text = st.labelRu,
-                            selected = status == st,
-                            accentColor = AniColors.AccentCyan,
-                            onClick = { status = st },
-                        )
-                    }
-                }
-
-                // Type filters
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text("Тип:", style = MaterialTheme.typography.bodyMedium, color = AniColors.TextSecondary)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(CatalogType.entries, key = { it.name }) { type ->
+                    // Provider selector
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(providers, key = { it.id }) { provider ->
                             TvChip(
-                                text = type.labelRu,
-                                selected = selectedType == type,
-                                accentColor = AniColors.AccentGold,
-                                onClick = { selectedType = type },
+                                text = provider.displayName,
+                                selected = provider.id == state.selectedProviderId,
+                                accentColor = Color(provider.accentColorHex),
+                                onClick = {
+                                    if (state.selectedProviderId != provider.id) {
+                                        loadJob?.cancel()
+                                        state.selectedProviderId = provider.id
+                                        state.selectedGenre = null
+                                        state.genres = emptyList()
+                                        state.genresLoadedForProvider = null
+                                    }
+                                },
                             )
                         }
                     }
-                }
 
-                // Year presets
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text("Год:", style = MaterialTheme.typography.bodyMedium, color = AniColors.TextSecondary)
+                    // Sort & status filters
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(YearPreset.entries, key = { it.name }) { preset ->
+                        items(CatalogSort.entries, key = { "sort_${it.name}" }) { s ->
                             TvChip(
-                                text = preset.label,
-                                selected = selectedYearPreset == preset,
-                                accentColor = AniColors.AccentEmerald,
-                                onClick = { selectedYearPreset = preset },
+                                text = s.labelRu,
+                                selected = state.sort == s,
+                                onClick = { state.sort = s },
+                            )
+                        }
+                        item(key = "sort_status_gap") { Spacer(Modifier.width(10.dp)) }
+                        items(CatalogStatus.entries, key = { "status_${it.name}" }) { st ->
+                            TvChip(
+                                text = st.labelRu,
+                                selected = state.status == st,
+                                accentColor = AniColors.AccentCyan,
+                                onClick = { state.status = st },
                             )
                         }
                     }
-                }
 
-                // Dynamic genres
-                if (genres.isNotEmpty()) {
+                    // Type filters
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Жанр:", style = MaterialTheme.typography.bodyMedium, color = AniColors.TextSecondary)
+                        Text("Тип:", style = MaterialTheme.typography.bodyMedium, color = AniColors.TextSecondary)
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            item(key = "genre_all") {
+                            items(CatalogType.entries, key = { it.name }) { type ->
                                 TvChip(
-                                    text = "Все жанры",
-                                    selected = selectedGenre == null,
-                                    accentColor = Color(0xFF8B5CF6),
-                                    onClick = { selectedGenre = null },
+                                    text = type.labelRu,
+                                    selected = state.selectedType == type,
+                                    accentColor = AniColors.AccentGold,
+                                    onClick = { state.selectedType = type },
                                 )
                             }
-                            items(genres.distinctBy { it.id }, key = { it.id }) { genre ->
+                        }
+                    }
+
+                    // Year presets
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("Год:", style = MaterialTheme.typography.bodyMedium, color = AniColors.TextSecondary)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(YearFilterPreset.entries, key = { it.name }) { preset ->
                                 TvChip(
-                                    text = genre.name,
-                                    selected = selectedGenre == genre.id,
-                                    accentColor = Color(0xFF8B5CF6),
-                                    onClick = {
-                                        selectedGenre = if (selectedGenre == genre.id) null else genre.id
-                                    },
+                                    text = preset.label,
+                                    selected = state.selectedYearPreset == preset,
+                                    accentColor = AniColors.AccentEmerald,
+                                    onClick = { state.selectedYearPreset = preset },
                                 )
+                            }
+                        }
+                    }
+
+                    // Dynamic genres
+                    if (state.genres.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text("Жанр:", style = MaterialTheme.typography.bodyMedium, color = AniColors.TextSecondary)
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item(key = "genre_all") {
+                                    TvChip(
+                                        text = "Все жанры",
+                                        selected = state.selectedGenre == null,
+                                        accentColor = Color(0xFF8B5CF6),
+                                        onClick = { state.selectedGenre = null },
+                                    )
+                                }
+                                items(state.genres.distinctBy { it.id }, key = { it.id }) { genre ->
+                                    TvChip(
+                                        text = genre.name,
+                                        selected = state.selectedGenre == genre.id,
+                                        accentColor = Color(0xFF8B5CF6),
+                                        onClick = {
+                                            state.selectedGenre = if (state.selectedGenre == genre.id) null else genre.id
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        if (isLoading && items.isEmpty()) {
-            item(key = "cat_loading") {
-                Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = AniColors.AccentCoral)
+            if (state.isLoading && state.items.isEmpty()) {
+                item(key = "cat_loading") {
+                    Box(Modifier.fillMaxWidth().height(200.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = AniColors.AccentCoral)
+                    }
                 }
-            }
-        } else if (errorMsg != null && items.isEmpty()) {
-            item(key = "cat_err") {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    Text(errorMsg.orEmpty(), color = AniColors.AccentCoral)
-                    Spacer(Modifier.height(12.dp))
-                    TvActionButton(
-                        text = "Повторить",
-                        icon = Icons.Rounded.Refresh,
-                        primary = true,
-                        onClick = { reloadTick++ },
-                    )
+            } else if (state.errorMsg != null && state.items.isEmpty()) {
+                item(key = "cat_err") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(AniColors.BgSurface)
+                            .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = state.errorMsg.orEmpty(),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AniColors.AccentCoral,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Если источник заблокирован провайдером, включите DNS (DoH) в настройках.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AniColors.TextSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TvActionButton(
+                                text = "Повторить",
+                                icon = Icons.Rounded.Refresh,
+                                primary = true,
+                                onClick = { loadFirstPage(force = true) },
+                            )
+                            TvActionButton(
+                                text = "Настройки DNS",
+                                icon = Icons.Rounded.Settings,
+                                onClick = onOpenSettings,
+                            )
+                        }
+                    }
                 }
-            }
-        } else if (items.isEmpty()) {
-            item(key = "cat_empty") {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "По выбранным фильтрам ничего не найдено.",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = AniColors.TextSecondary,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                    TvActionButton(
-                        text = "Сбросить фильтры",
-                        primary = true,
-                        onClick = {
-                            sort = CatalogSort.POPULAR
-                            status = CatalogStatus.ALL
-                            selectedType = CatalogType.ALL
-                            selectedYearPreset = YearPreset.ALL
-                            selectedGenre = null
-                        },
-                    )
-                }
-            }
-        } else {
-            val rows = items.chunked(5)
-            itemsIndexed(rows, key = { idx, _ -> "cat_row_$idx" }) { _, rowItems ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    rowItems.forEach { anime ->
-                        AnimePosterCard(
-                            item = anime,
-                            onClick = { onOpenAnime(anime.providerId, anime.id) },
+            } else if (state.items.isEmpty()) {
+                item(key = "cat_empty") {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "По выбранным фильтрам ничего не найдено.",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = AniColors.TextSecondary,
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        TvActionButton(
+                            text = "Сбросить фильтры",
+                            primary = true,
+                            onClick = {
+                                state.sort = CatalogSort.POPULAR
+                                state.status = CatalogStatus.ALL
+                                state.selectedType = CatalogType.ALL
+                                state.selectedYearPreset = YearFilterPreset.ALL
+                                state.selectedGenre = null
+                            },
                         )
                     }
                 }
-            }
-
-            if (items.isNotEmpty()) {
-                item(key = "cat_more") {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        if (isLoading) {
-                            CircularProgressIndicator(color = AniColors.AccentCoral)
-                        } else {
-                            TvActionButton(
-                                text = "Загрузить ещё",
-                                primary = true,
-                                onClick = { loadNextPage() },
+            } else {
+                val rows = state.items.chunked(posterCols)
+                itemsIndexed(rows, key = { idx, _ -> "cat_row_${posterCols}_$idx" }) { _, rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        rowItems.forEach { anime ->
+                            val cardKey = "cat:${anime.compositeKey}"
+                            AnimePosterCard(
+                                item = anime,
+                                cardWidth = null,
+                                modifier = Modifier.weight(1f),
+                                focusRequester = requesterFor(cardKey),
+                                onClick = {
+                                    state.lastFocusedKey = cardKey
+                                    onOpenAnime(anime.providerId, anime.id)
+                                },
                             )
+                        }
+                        repeat(posterCols - rowItems.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
+                }
+
+                if (state.items.isNotEmpty()) {
+                    item(key = "cat_more") {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            if (state.isLoading) {
+                                CircularProgressIndicator(color = AniColors.AccentCoral)
+                            } else {
+                                TvActionButton(
+                                    text = "Загрузить ещё",
+                                    primary = true,
+                                    onClick = { loadNextPage() },
+                                )
+                            }
                         }
                     }
                 }

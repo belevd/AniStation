@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -32,66 +33,118 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.compose.AsyncImage
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.domain.model.AnimeItem
-import com.anistation.tv.domain.model.CatalogSection
+import com.anistation.tv.ui.components.AnimeCoverImage
 import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.ContinueWatchingCard
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.components.providerBadgeColor
 import com.anistation.tv.ui.components.providerShortName
+import com.anistation.tv.ui.navigation.HomeTabState
 import com.anistation.tv.ui.theme.AniColors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 @Composable
 fun HomeScreen(
     repository: AnimeRepository,
+    state: HomeTabState,
+    isTopLayer: Boolean = true,
     onOpenAnime: (providerId: String, animeId: String) -> Unit,
     onQuickSearchOnePiece: () -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val continueWatching by repository.continueWatchingFlow.collectAsState(initial = emptyList())
+    val activeProviders = remember(settings.enabledProviders) {
+        repository.registry.activeProviders(settings.enabledProviders)
+    }
 
-    var selectedProviderFilter by remember { mutableStateOf<String?>(null) }
-    var sections by remember { mutableStateOf<List<CatalogSection>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var heroItem by remember { mutableStateOf<AnimeItem?>(null) }
+    val visibleContinue = remember(continueWatching, state.selectedProviderFilter) {
+        val filter = state.selectedProviderFilter
+        if (filter == null) continueWatching else continueWatching.filter { it.providerId == filter }
+    }
 
-    fun reload() {
-        scope.launch {
-            isLoading = true
-            errorMsg = null
-            runCatching { repository.loadHomeSections(selectedProviderFilter) }
-                .onSuccess { loaded ->
-                    sections = loaded
-                    if (heroItem == null || loaded.none { s -> s.items.any { it.compositeKey == heroItem?.compositeKey } }) {
-                        heroItem = loaded.firstOrNull()?.items?.firstOrNull()
-                    }
+    var reloadJob by remember { mutableStateOf<Job?>(null) }
+    var requestSeq by remember { mutableIntStateOf(0) }
+    val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
+
+    fun reload(force: Boolean = false) {
+        val signature = "${state.selectedProviderFilter}|${settings.enabledProviders.sorted().joinToString(",")}"
+        if (!force && state.hasLoadedOnce && state.lastLoadedSignature == signature && state.sections.isNotEmpty()) {
+            return
+        }
+
+        reloadJob?.cancel()
+        val seq = ++requestSeq
+        val filterSnapshot = state.selectedProviderFilter
+
+        if (filterSnapshot != null && (state.lastLoadedSignature != signature || state.sections.any { it.providerId != filterSnapshot })) {
+            state.sections = emptyList()
+            if (state.heroItem?.providerId != filterSnapshot) {
+                state.heroItem = null
+            }
+        }
+
+        state.isLoading = true
+        state.errorMsg = null
+
+        reloadJob = scope.launch {
+            try {
+                val rawLoaded = repository.loadHomeSections(filterSnapshot)
+                if (seq != requestSeq) return@launch
+                val loaded = if (filterSnapshot != null) {
+                    rawLoaded.filter { it.providerId == filterSnapshot }
+                } else {
+                    rawLoaded
                 }
-                .onFailure { err ->
-                    errorMsg = err.message ?: "Ошибка загрузки каталога"
+                state.sections = loaded
+                state.hasLoadedOnce = true
+                state.lastLoadedSignature = signature
+                if (state.heroItem == null || loaded.none { s -> s.items.any { it.compositeKey == state.heroItem?.compositeKey } }) {
+                    state.heroItem = loaded.firstOrNull()?.items?.firstOrNull()
                 }
-            isLoading = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                if (seq != requestSeq) return@launch
+                if (state.lastLoadedSignature != signature) {
+                    state.sections = emptyList()
+                }
+                state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка загрузки источника"
+                state.hasLoadedOnce = true
+                state.lastLoadedSignature = signature
+            } finally {
+                if (seq == requestSeq) {
+                    state.isLoading = false
+                }
+            }
         }
     }
 
@@ -99,65 +152,118 @@ fun HomeScreen(
         runCatching { repository.checkForNewEpisodes() }
     }
 
-    LaunchedEffect(selectedProviderFilter, settings.enabledProviders) {
-        reload()
+    LaunchedEffect(state.selectedProviderFilter, settings.enabledProviders) {
+        reload(force = false)
+    }
+
+    LaunchedEffect(isTopLayer, state.hasLoadedOnce) {
+        if (!isTopLayer) return@LaunchedEffect
+        val targetKey = state.lastFocusedKey ?: return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        val focused = runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess && focusRequesters.containsKey(targetKey)
+        if (!focused) {
+            runCatching { focusRequesters.values.firstOrNull()?.requestFocus() }
+        }
     }
 
     LazyColumn(
+        state = state.listState,
         modifier = Modifier
             .fillMaxSize()
             .background(AniColors.BgObsidian),
         contentPadding = PaddingValues(bottom = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(26.dp),
+        verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
-        // 1. Cinematic Hero Banner
+        // 1. Cinematic Hero Banner (fixed height -> zero vertical jump on D-pad navigation)
         item(key = "hero") {
             HeroBanner(
-                item = heroItem,
-                onOpen = { item -> onOpenAnime(item.providerId, item.id) },
+                item = state.heroItem,
+                watchFocusRequester = requesterFor("hero:watch"),
+                detailsFocusRequester = requesterFor("hero:details"),
+                onOpen = { item, key ->
+                    state.lastFocusedKey = key
+                    onOpenAnime(item.providerId, item.id)
+                },
                 onQuickOnePiece = onQuickSearchOnePiece,
             )
         }
 
-        // 2. Source Filter Bar
+        // 2. Source Filter Bar (always mounted as LazyRow so chips never clip or drop focus)
         item(key = "source_filter") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 32.dp),
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 32.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TvChip(
-                    text = "Все источники",
-                    selected = selectedProviderFilter == null,
-                    onClick = { selectedProviderFilter = null },
-                )
-                repository.registry.activeProviders(settings.enabledProviders).forEach { provider ->
+                item(key = "filter_all") {
                     TvChip(
-                        text = provider.displayName,
-                        selected = selectedProviderFilter == provider.id,
-                        accentColor = Color(provider.accentColorHex),
-                        onClick = { selectedProviderFilter = provider.id },
+                        text = "Все источники",
+                        selected = state.selectedProviderFilter == null,
+                        onClick = {
+                            if (state.selectedProviderFilter != null) {
+                                state.selectedProviderFilter = null
+                            }
+                        },
                     )
                 }
-                Spacer(Modifier.weight(1f))
-                TvChip(
-                    text = "One Piece",
-                    selected = false,
-                    accentColor = AniColors.AccentGold,
-                    onClick = onQuickSearchOnePiece,
-                )
-                TvChip(
-                    text = "Обновить",
-                    selected = false,
-                    onClick = { reload() },
-                )
+                items(activeProviders, key = { "filter_${it.id}" }) { provider ->
+                    TvChip(
+                        text = provider.displayName,
+                        selected = state.selectedProviderFilter == provider.id,
+                        accentColor = Color(provider.accentColorHex),
+                        onClick = {
+                            if (state.selectedProviderFilter != provider.id) {
+                                state.selectedProviderFilter = provider.id
+                            }
+                        },
+                    )
+                }
+                item(key = "filter_one_piece") {
+                    TvChip(
+                        text = "One Piece",
+                        selected = false,
+                        accentColor = AniColors.AccentGold,
+                        onClick = onQuickSearchOnePiece,
+                    )
+                }
+                item(key = "filter_refresh") {
+                    TvChip(
+                        text = if (state.isLoading) "Обновление..." else "Обновить",
+                        selected = false,
+                        onClick = { reload(force = true) },
+                    )
+                }
             }
         }
 
-        // 3. Continue Watching Row (Local + YummyAnime Synced)
-        if (continueWatching.isNotEmpty()) {
+        // Inline refresh indicator when reloading over existing content
+        if (state.isLoading && state.sections.isNotEmpty()) {
+            item(key = "refreshing_inline") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 32.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        color = AniColors.AccentCoral,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "Обновление каталога...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextSecondary,
+                    )
+                }
+            }
+        }
+
+        // 3. Continue Watching Row (filtered by selected provider when active)
+        if (visibleContinue.isNotEmpty()) {
             item(key = "continue_watching") {
                 Column {
                     Row(
@@ -167,20 +273,26 @@ fun HomeScreen(
                         Text("Продолжить просмотр", style = MaterialTheme.typography.headlineSmall)
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "${continueWatching.size}",
+                            text = "${visibleContinue.size}",
                             style = MaterialTheme.typography.labelLarge,
                             color = AniColors.AccentCoral,
                         )
                     }
                     Spacer(Modifier.height(14.dp))
                     LazyRow(
+                        state = state.rowStateFor("continue_watching"),
                         contentPadding = PaddingValues(horizontal = 32.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        items(continueWatching, key = { it.compositeKey }) { entry ->
+                        items(visibleContinue, key = { it.compositeKey }) { entry ->
+                            val cardKey = "cw:${entry.compositeKey}"
                             ContinueWatchingCard(
                                 entry = entry,
-                                onClick = { onOpenAnime(entry.providerId, entry.animeId) },
+                                focusRequester = requesterFor(cardKey),
+                                onClick = {
+                                    state.lastFocusedKey = cardKey
+                                    onOpenAnime(entry.providerId, entry.animeId)
+                                },
                             )
                         }
                     }
@@ -188,8 +300,8 @@ fun HomeScreen(
             }
         }
 
-        // 4. Loading / Error States
-        if (isLoading && sections.isEmpty()) {
+        // 4. Loading / Error / Empty States
+        if (state.isLoading && state.sections.isEmpty()) {
             item(key = "loading") {
                 Box(
                     modifier = Modifier
@@ -200,27 +312,100 @@ fun HomeScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(color = AniColors.AccentCoral)
                         Spacer(Modifier.height(12.dp))
-                        Text("Загрузка каталогов...", style = MaterialTheme.typography.bodyLarge, color = AniColors.TextSecondary)
+                        Text(
+                            text = "Загрузка каталогов...",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = AniColors.TextSecondary,
+                        )
                     }
                 }
             }
-        } else if (errorMsg != null && sections.isEmpty()) {
+        } else if (state.errorMsg != null && state.sections.isEmpty()) {
             item(key = "error") {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 32.dp, vertical = 24.dp),
+                        .padding(horizontal = 32.dp, vertical = 20.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AniColors.BgSurface)
+                        .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
+                        .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(errorMsg.orEmpty(), style = MaterialTheme.typography.titleMedium, color = AniColors.AccentCoral)
-                    Spacer(Modifier.height(14.dp))
-                    TvActionButton(text = "Повторить", icon = Icons.Rounded.Refresh, primary = true, onClick = { reload() })
+                    Text(
+                        text = state.errorMsg.orEmpty(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AniColors.AccentCoral,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Проверьте подключение к интернету или включите DNS (DoH) в настройках.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvActionButton(
+                            text = "Повторить",
+                            icon = Icons.Rounded.Refresh,
+                            primary = true,
+                            onClick = { reload(force = true) },
+                        )
+                        TvActionButton(
+                            text = "Настройки DNS (DoH)",
+                            icon = Icons.Rounded.Settings,
+                            onClick = onOpenSettings,
+                        )
+                    }
+                }
+            }
+        } else if (state.hasLoadedOnce && state.sections.isEmpty()) {
+            item(key = "empty") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 32.dp, vertical = 20.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AniColors.BgSurface)
+                        .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = "Источник не вернул разделы каталога",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = AniColors.TextPrimary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Возможно, сервер временно недоступен или требуется настройка DNS (DoH).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextSecondary,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        TvActionButton(
+                            text = "Повторить",
+                            icon = Icons.Rounded.Refresh,
+                            primary = true,
+                            onClick = { reload(force = true) },
+                        )
+                        TvActionButton(
+                            text = "Настройки DNS (DoH)",
+                            icon = Icons.Rounded.Settings,
+                            onClick = onOpenSettings,
+                        )
+                    }
                 }
             }
         }
 
         // 5. Provider Catalog Sections
-        items(sections, key = { it.id }) { section ->
+        items(state.sections, key = { it.id }) { section ->
             Column {
                 Row(
                     modifier = Modifier.padding(horizontal = 32.dp),
@@ -242,14 +427,24 @@ fun HomeScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 LazyRow(
+                    state = state.rowStateFor(section.id),
                     contentPadding = PaddingValues(horizontal = 32.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     items(section.items, key = { it.compositeKey }) { anime ->
+                        val cardKey = "sec:${section.id}:${anime.compositeKey}"
                         AnimePosterCard(
                             item = anime,
-                            onClick = { onOpenAnime(anime.providerId, anime.id) },
-                            onFocused = { heroItem = anime },
+                            focusRequester = requesterFor(cardKey),
+                            onClick = {
+                                state.lastFocusedKey = cardKey
+                                onOpenAnime(anime.providerId, anime.id)
+                            },
+                            onFocused = {
+                                if (state.heroItem?.compositeKey != anime.compositeKey) {
+                                    state.heroItem = anime
+                                }
+                            },
                         )
                     }
                 }
@@ -261,22 +456,25 @@ fun HomeScreen(
 @Composable
 private fun HeroBanner(
     item: AnimeItem?,
-    onOpen: (AnimeItem) -> Unit,
+    watchFocusRequester: FocusRequester,
+    detailsFocusRequester: FocusRequester,
+    onOpen: (AnimeItem, String) -> Unit,
     onQuickOnePiece: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(310.dp)
-            .padding(horizontal = 32.dp, vertical = 14.dp)
+            .height(256.dp)
+            .padding(horizontal = 32.dp, vertical = 10.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(AniColors.BgSurface)
             .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(22.dp)),
     ) {
         if (item != null) {
-            AsyncImage(
-                model = item.backdropUrl ?: item.posterUrl,
-                contentDescription = item.title,
+            AnimeCoverImage(
+                url = item.backdropUrl ?: item.posterUrl,
+                title = item.title,
+                providerId = item.providerId,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -307,9 +505,9 @@ private fun HeroBanner(
 
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.66f)
+                    .fillMaxWidth(0.68f)
                     .align(Alignment.CenterStart)
-                    .padding(horizontal = 32.dp, vertical = 22.dp),
+                    .padding(horizontal = 28.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.Center,
             ) {
                 Row(
@@ -320,13 +518,14 @@ private fun HeroBanner(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(providerBadgeColor(item.providerId))
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text(
                             text = providerShortName(item.providerId),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
+                            maxLines = 1,
                         )
                     }
                     item.rating?.takeIf { it > 0.0 }?.let { r ->
@@ -335,35 +534,42 @@ private fun HeroBanner(
                                 imageVector = Icons.Rounded.Star,
                                 contentDescription = null,
                                 tint = AniColors.AccentGold,
-                                modifier = Modifier.size(15.dp),
+                                modifier = Modifier.size(14.dp),
                             )
                             Spacer(Modifier.width(3.dp))
                             Text(
                                 text = String.format(Locale.US, "%.1f", r),
                                 fontWeight = FontWeight.Bold,
                                 color = AniColors.AccentGold,
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
+                                maxLines = 1,
                             )
                         }
                     }
                     item.year?.let {
-                        Text("$it", color = AniColors.TextSecondary, fontSize = 13.sp)
+                        Text("$it", color = AniColors.TextSecondary, fontSize = 12.sp, maxLines = 1)
                     }
                     item.status?.takeIf { it.isNotBlank() }?.let {
-                        Text("• $it", color = AniColors.TextSecondary, fontSize = 13.sp)
+                        Text(
+                            text = "• $it",
+                            color = AniColors.TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(6.dp))
                 Text(
                     text = item.title,
-                    style = MaterialTheme.typography.displaySmall,
-                    maxLines = 2,
+                    style = MaterialTheme.typography.headlineMedium,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
 
                 if (item.genres.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = item.genres.take(4).joinToString(" • "),
                         style = MaterialTheme.typography.bodyMedium,
@@ -374,7 +580,7 @@ private fun HeroBanner(
                 }
 
                 if (item.description.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         text = item.description.replace("\n", " "),
                         style = MaterialTheme.typography.bodyMedium,
@@ -384,18 +590,20 @@ private fun HeroBanner(
                     )
                 }
 
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(14.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     TvActionButton(
                         text = "Смотреть",
                         icon = Icons.Rounded.PlayArrow,
                         primary = true,
-                        onClick = { onOpen(item) },
+                        modifier = Modifier.focusRequester(watchFocusRequester),
+                        onClick = { onOpen(item, "hero:watch") },
                     )
                     TvActionButton(
                         text = "Подробнее",
                         icon = Icons.Rounded.Info,
-                        onClick = { onOpen(item) },
+                        modifier = Modifier.focusRequester(detailsFocusRequester),
+                        onClick = { onOpen(item, "hero:details") },
                     )
                 }
             }
@@ -403,16 +611,23 @@ private fun HeroBanner(
             Column(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .padding(32.dp),
+                    .padding(28.dp),
             ) {
-                Text("AniStation TV", style = MaterialTheme.typography.displaySmall, color = AniColors.AccentCoral)
-                Spacer(Modifier.height(8.dp))
                 Text(
-                    "Аниме на Яндекс ТВ Станции — YummyAnime, AniLibria и синхронизация прогресса",
+                    text = "AniStation TV",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = AniColors.AccentCoral,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Аниме на Яндекс ТВ Станции — YummyAnime, AniLibria и синхронизация прогресса",
                     style = MaterialTheme.typography.bodyLarge,
                     color = AniColors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
                 TvActionButton(
                     text = "Найти One Piece",
                     icon = Icons.Rounded.Search,

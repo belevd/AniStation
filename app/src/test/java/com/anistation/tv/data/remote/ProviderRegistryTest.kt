@@ -13,7 +13,11 @@ import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.domain.provider.ProviderRegistry
 import com.anistation.tv.player.pickPreferredStream
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -250,5 +254,51 @@ class ProviderRegistryTest {
         assertEquals("special", CatalogType.SPECIAL.yummyParam)
         assertEquals("SPECIAL", CatalogType.SPECIAL.libriaParam)
         assertEquals("special", CatalogType.SPECIAL.shikiParam)
+    }
+
+    @Test
+    fun filtersYummyDefaultPosterAndNormalizesToStaticYaniHost() {
+        // Placeholder posters must resolve to empty string so UI renders local fallback
+        assertEquals("", YummyAnimeProvider.extractPosterUrl(JsonPrimitive("/img/default-poster.jpg")))
+        assertEquals("", YummyAnimeProvider.extractPosterUrl(JsonPrimitive("https://yummyani.me/img/default-poster.jpg")))
+        assertEquals("", YummyAnimeProvider.extractPosterUrl(JsonPrimitive("/img/no-photo.png")))
+
+        // Protocol-relative and relative poster paths normalize to static.yani.tv, never yummyani.me
+        assertEquals(
+            "https://static.yani.tv/posters/big/1.webp",
+            YummyAnimeProvider.extractPosterUrl(JsonPrimitive("//static.yani.tv/posters/big/1.webp")),
+        )
+        val relativeResult = YummyAnimeProvider.extractPosterUrl(JsonPrimitive("/posters/big/42.jpg"))
+        assertEquals("https://static.yani.tv/posters/big/42.jpg", relativeResult)
+        assertFalse(relativeResult.contains("yummyani.me"))
+
+        // JsonObject skips default-poster and prefers jpg/webp over avif
+        val posterObj = buildJsonObject {
+            put("fullsize", "/img/default-poster.jpg")
+            put("big", "//static.yani.tv/posters/big/100.avif")
+            put("medium", "//static.yani.tv/posters/medium/100.webp")
+            put("small", "//static.yani.tv/posters/small/100.jpg")
+        }
+        assertEquals(
+            "https://static.yani.tv/posters/medium/100.webp",
+            YummyAnimeProvider.extractPosterUrl(posterObj),
+        )
+
+        // Falls back to avif if only avif is valid
+        val avifOnlyObj = buildJsonObject {
+            put("fullsize", "//static.yani.tv/posters/fullsize/200.avif")
+            put("big", "/img/default-poster.jpg")
+        }
+        assertEquals(
+            "https://static.yani.tv/posters/fullsize/200.avif",
+            YummyAnimeProvider.extractPosterUrl(avifOnlyObj),
+        )
+
+        // All placeholder entries in JsonObject -> empty string
+        val allPlaceholderObj = buildJsonObject {
+            put("fullsize", "/img/default-poster.jpg")
+            put("big", "/img/no-photo.jpg")
+        }
+        assertEquals("", YummyAnimeProvider.extractPosterUrl(allPlaceholderObj))
     }
 }

@@ -60,6 +60,7 @@ import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.player.AnimePlayerScreen
 import com.anistation.tv.player.PlaybackRequest
+import com.anistation.tv.ui.navigation.NavigationStateStore
 import com.anistation.tv.ui.screens.AccountSettingsScreen
 import com.anistation.tv.ui.screens.CatalogScreen
 import com.anistation.tv.ui.screens.DetailsScreen
@@ -134,6 +135,7 @@ private fun AniStationRoot(
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val pendingDeepLink by deepLinkFlow.collectAsState()
 
+    val navState = remember { NavigationStateStore() }
     var activeNav by remember { mutableStateOf(NavSection.HOME) }
     var pendingSearchQuery by remember { mutableStateOf("") }
     val animeBackStack = remember { mutableStateListOf<AnimeRoute>() }
@@ -162,89 +164,107 @@ private fun AniStationRoot(
         onConsumeDeepLink()
     }
 
-    // Layer 3: Fullscreen Cinema Video Player
     val playback = activePlayback
-    if (playback != null) {
-        AnimePlayerScreen(
-            request = playback,
-            repository = repository,
-            onClose = { activePlayback = null },
-        )
-        return
-    }
-
-    // Layer 2: Fullscreen Anime Details & Episodes (with back-stack for related/similar/source switching)
     val animeRoute = animeBackStack.lastOrNull()
-    if (animeRoute != null) {
-        key(animeRoute) {
-            DetailsScreen(
-                providerId = animeRoute.providerId,
-                animeId = animeRoute.animeId,
+
+    // Render only the active top layer so TV D-pad focus can NEVER leak into obscured layers
+    // and ExoPlayer gets full GPU resources, while NavigationStateStore preserves 100% of
+    // tab filters, loaded lists, scroll offsets, and focus keys across Back navigation.
+    when {
+        playback != null -> {
+            AnimePlayerScreen(
+                request = playback,
                 repository = repository,
-                onBack = ::popAnime,
-                onPlay = { req -> activePlayback = req },
-                onOpenAnime = ::openAnime,
+                onClose = { activePlayback = null },
             )
         }
-        return
-    }
 
-    // Layer 1: Main TV Shell (Left Navigation Rail + Content Canvas)
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(AniColors.BgObsidian),
-    ) {
-        TvNavigationRail(
-            selected = activeNav,
-            profileName = settings.activeProfile.name,
-            isLoggedIn = settings.yummyAccount.isLoggedIn,
-            nickname = settings.yummyAccount.nickname,
-            onSelect = { section ->
-                if (section != NavSection.SEARCH) {
-                    pendingSearchQuery = ""
-                }
-                activeNav = section
-            },
-        )
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-        ) {
-            when (activeNav) {
-                NavSection.HOME -> HomeScreen(
+        animeRoute != null -> {
+            key(animeRoute) {
+                DetailsScreen(
+                    providerId = animeRoute.providerId,
+                    animeId = animeRoute.animeId,
                     repository = repository,
+                    onBack = ::popAnime,
+                    onPlay = { req -> activePlayback = req },
                     onOpenAnime = ::openAnime,
-                    onQuickSearchOnePiece = {
-                        pendingSearchQuery = "One Piece"
-                        activeNav = NavSection.SEARCH
+                    savedState = navState.detailsStateFor(animeRoute.providerId, animeRoute.animeId),
+                    isTopLayer = true,
+                )
+            }
+        }
+
+        else -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(AniColors.BgObsidian),
+            ) {
+                TvNavigationRail(
+                    selected = activeNav,
+                    profileName = settings.activeProfile.name,
+                    isLoggedIn = settings.yummyAccount.isLoggedIn,
+                    nickname = settings.yummyAccount.nickname,
+                    onSelect = { section ->
+                        if (section != NavSection.SEARCH) {
+                            pendingSearchQuery = ""
+                        }
+                        activeNav = section
                     },
                 )
 
-                NavSection.SEARCH -> SearchScreen(
-                    repository = repository,
-                    initialQuery = pendingSearchQuery,
-                    onOpenAnime = ::openAnime,
-                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    when (activeNav) {
+                        NavSection.HOME -> HomeScreen(
+                            repository = repository,
+                            state = navState.home,
+                            isTopLayer = true,
+                            onOpenAnime = ::openAnime,
+                            onQuickSearchOnePiece = {
+                                pendingSearchQuery = "One Piece"
+                                activeNav = NavSection.SEARCH
+                            },
+                            onOpenSettings = { activeNav = NavSection.SETTINGS },
+                        )
 
-                NavSection.LIBRARY -> LibraryScreen(
-                    repository = repository,
-                    onOpenAnime = ::openAnime,
-                )
+                        NavSection.SEARCH -> SearchScreen(
+                            repository = repository,
+                            state = navState.search,
+                            isTopLayer = true,
+                            initialQuery = pendingSearchQuery,
+                            onOpenAnime = ::openAnime,
+                            onOpenSettings = { activeNav = NavSection.SETTINGS },
+                        )
 
-                NavSection.CATALOG -> CatalogScreen(
-                    repository = repository,
-                    onOpenAnime = ::openAnime,
-                )
+                        NavSection.LIBRARY -> LibraryScreen(
+                            repository = repository,
+                            state = navState.library,
+                            isTopLayer = true,
+                            onOpenAnime = ::openAnime,
+                        )
 
-                NavSection.SCHEDULE -> ScheduleScreen(
-                    repository = repository,
-                    onOpenAnime = ::openAnime,
-                )
+                        NavSection.CATALOG -> CatalogScreen(
+                            repository = repository,
+                            state = navState.catalog,
+                            isTopLayer = true,
+                            onOpenAnime = ::openAnime,
+                            onOpenSettings = { activeNav = NavSection.SETTINGS },
+                        )
 
-                NavSection.SETTINGS -> AccountSettingsScreen(repository = repository)
+                        NavSection.SCHEDULE -> ScheduleScreen(
+                            repository = repository,
+                            state = navState.schedule,
+                            isTopLayer = true,
+                            onOpenAnime = ::openAnime,
+                        )
+
+                        NavSection.SETTINGS -> AccountSettingsScreen(repository = repository)
+                    }
+                }
             }
         }
     }

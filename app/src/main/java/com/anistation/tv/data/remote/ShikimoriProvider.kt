@@ -11,6 +11,7 @@ import com.anistation.tv.domain.model.GenreOption
 import com.anistation.tv.domain.model.RelatedAnimeItem
 import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.provider.AnimeProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -34,9 +35,11 @@ class ShikimoriProvider(
 
     companion object {
         const val ID = "shikimori"
-        private const val BASE_URL = "https://shikimori.io/api"
-        private const val HOST_URL = "https://shikimori.io"
-        private const val USER_AGENT = "AniStationTV/1.2"
+        private const val PRIMARY_HOST = "https://shikimori.io"
+        private const val FALLBACK_HOST = "https://shikimori.one"
+        private const val USER_AGENT = "AniStationTV/1.4 (Android TV)"
+        private const val NETWORK_ERROR_MESSAGE =
+            "Shikimori (shikimori.io) недоступен в вашей сети. Попробуйте включить DNS-over-HTTPS (Cloudflare или AdGuard) в Настройках."
         private val BBCODE_TAG_REGEX = Regex("""\[/?[a-zA-Z0-9_]+(?:=[^\]]*)?\]""")
     }
 
@@ -50,10 +53,13 @@ class ShikimoriProvider(
     @Volatile
     private var cachedGenres: List<GenreOption>? = null
 
+    @Volatile
+    private var activeHost: String = PRIMARY_HOST
+
     private val rateLimitMutex = Mutex()
     private var lastRequestTs: Long = 0L
 
-    private suspend fun getJson(path: String): JsonElement {
+    private suspend fun executeRequest(host: String, path: String): Pair<Int, JsonElement?> {
         repeat(2) { attempt ->
             rateLimitMutex.withLock {
                 val now = System.currentTimeMillis()
@@ -63,7 +69,7 @@ class ShikimoriProvider(
             }
             val (code, elem) = NetworkHelper.requestJson(
                 method = "GET",
-                url = "$BASE_URL$path",
+                url = "$host/api$path",
                 headers = mapOf(
                     "User-Agent" to USER_AGENT,
                     "Accept" to "application/json",
@@ -73,42 +79,98 @@ class ShikimoriProvider(
                 delay(1_200L)
                 return@repeat
             }
-            if (code !in 200..299 || elem == null) {
-                throw IOException("Shikimori API HTTP $code")
+            return code to elem
+        }
+        return 429 to null
+    }
+
+    private fun mapHttpError(code: Int): IOException = when (code) {
+        403 -> IOException(
+            "Shikimori отклонил запрос (HTTP 403 / защита Cloudflare). Попробуйте включить DNS-over-HTTPS или использовать YummyAnime / AniLibria.",
+        )
+        429 -> IOException(
+            "Shikimori временно ограничил частоту запросов (HTTP 429). Повторите через несколько секунд.",
+        )
+        in 500..599 -> IOException(
+            "Сервер Shikimori временно недоступен (HTTP $code). Повторите попытку позже.",
+        )
+        else -> IOException("Shikimori API HTTP $code")
+    }
+
+    private suspend fun getJson(path: String): JsonElement {
+        val primaryResult = try {
+            executeRequest(PRIMARY_HOST, path)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (primaryErr: IOException) {
+            // Network/DNS/connect/TLS failure on shikimori.io -> try shikimori.one fallback mirror
+            val fallbackResult = try {
+                executeRequest(FALLBACK_HOST, path)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: IOException) {
+                throw IOException(NETWORK_ERROR_MESSAGE, primaryErr)
             }
+            val (fbCode, fbElem) = fallbackResult
+            if (fbCode in 200..299 && fbElem != null) {
+                activeHost = FALLBACK_HOST
+                return fbElem
+            }
+            throw mapHttpError(fbCode)
+        }
+
+        val (code, elem) = primaryResult
+        if (code in 200..299 && elem != null) {
+            activeHost = PRIMARY_HOST
             return elem
         }
-        throw IOException("Shikimori API HTTP 429")
+        throw mapHttpError(code)
     }
 
     override suspend fun getHomeSections(): List<CatalogSection> = coroutineScope {
         val popularDeferred = async {
             runCatching {
                 parseAnimeArray(getJson("/animes?limit=18&order=popularity"))
-            }.getOrElse { emptyList() }
+            }
         }
         val ongoingDeferred = async {
             runCatching {
                 parseAnimeArray(getJson("/animes?limit=18&status=ongoing&order=popularity"))
-            }.getOrElse { emptyList() }
+            }
         }
         val topDeferred = async {
             runCatching {
                 parseAnimeArray(getJson("/animes?limit=18&order=ranked"))
-            }.getOrElse { emptyList() }
+            }
         }
 
-        buildList {
-            popularDeferred.await().takeIf { it.isNotEmpty() }?.let {
+        val popularRes = popularDeferred.await()
+        val ongoingRes = ongoingDeferred.await()
+        val topRes = topDeferred.await()
+
+        val errors = listOfNotNull(
+            popularRes.exceptionOrNull(),
+            ongoingRes.exceptionOrNull(),
+            topRes.exceptionOrNull(),
+        )
+        errors.firstOrNull { it is CancellationException }?.let { throw it }
+
+        val sections = buildList {
+            popularRes.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 add(CatalogSection("shiki_popular", "Популярное на Shikimori", "Самые популярные тайтлы", ID, it))
             }
-            ongoingDeferred.await().takeIf { it.isNotEmpty() }?.let {
+            ongoingRes.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 add(CatalogSection("shiki_ongoing", "Онгоинги Shikimori", "Текущий сезон", ID, it))
             }
-            topDeferred.await().takeIf { it.isNotEmpty() }?.let {
+            topRes.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 add(CatalogSection("shiki_top", "Топ рейтинга Shikimori", "Лучшее по оценкам сообщества", ID, it))
             }
         }
+
+        if (sections.isEmpty() && errors.isNotEmpty()) {
+            throw errors.first()
+        }
+        sections
     }
 
     override suspend fun getCatalog(page: Int, filter: CatalogFilter): List<AnimeItem> {
@@ -311,7 +373,7 @@ class ShikimoriProvider(
                     s["original"]?.asStringOrNull() ?: s["preview"]?.asStringOrNull()
                 }
             }
-            ?.let { NetworkHelper.normalizeUrl(it, HOST_URL) }
+            ?.let { NetworkHelper.normalizeUrl(it, activeHost) }
             ?: posterUrl
 
         val rawStatus = obj["status"]?.asStringOrNull()
@@ -377,7 +439,7 @@ class ShikimoriProvider(
         val path = obj["original"]?.asStringOrNull()
             ?: obj["preview"]?.asStringOrNull()
             ?: obj["x96"]?.asStringOrNull()
-        return NetworkHelper.normalizeUrl(path, HOST_URL)
+        return NetworkHelper.normalizeUrl(path, activeHost)
     }
 
     private fun extractYear(obj: JsonObject): Int? {

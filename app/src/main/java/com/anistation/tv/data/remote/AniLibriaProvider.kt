@@ -13,6 +13,7 @@ import com.anistation.tv.domain.model.ScheduleEntry
 import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.VideoStream
 import com.anistation.tv.domain.provider.AnimeProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonArray
@@ -59,24 +60,38 @@ class AniLibriaProvider : AnimeProvider {
         val latestDeferred = async {
             runCatching {
                 parseReleaseArray(getJson("/anime/releases/latest?limit=18"))
-            }.getOrElse { emptyList() }
+            }
         }
         val popularDeferred = async {
             runCatching {
                 val root = getJson("/anime/catalog/releases?limit=18&page=1&f[sorting]=RATING_DESC")
                 val arr = (root as? JsonObject)?.get("data") ?: root
                 parseReleaseArray(arr)
-            }.getOrElse { emptyList() }
+            }
         }
 
-        buildList {
-            latestDeferred.await().takeIf { it.isNotEmpty() }?.let {
+        val latestRes = latestDeferred.await()
+        val popularRes = popularDeferred.await()
+
+        val errors = listOfNotNull(
+            latestRes.exceptionOrNull(),
+            popularRes.exceptionOrNull(),
+        )
+        errors.firstOrNull { it is CancellationException }?.let { throw it }
+
+        val sections = buildList {
+            latestRes.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 add(CatalogSection("libria_latest", "Свежие серии AniLibria", "Прямой 1080p HLS", ID, it))
             }
-            popularDeferred.await().takeIf { it.isNotEmpty() }?.let {
+            popularRes.getOrNull()?.takeIf { it.isNotEmpty() }?.let {
                 add(CatalogSection("libria_popular", "Популярное на AniLibria", "Высокий рейтинг сообщества", ID, it))
             }
         }
+
+        if (sections.isEmpty() && errors.isNotEmpty()) {
+            throw errors.first()
+        }
+        sections
     }
 
     override suspend fun getCatalog(page: Int, filter: CatalogFilter): List<AnimeItem> {

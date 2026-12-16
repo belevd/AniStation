@@ -65,14 +65,43 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
 
     /**
      * Route all Coil 3 AsyncImage loads through NetworkHelper.okHttpClient so dynamic
-     * DNS-over-HTTPS (DoH) changes immediately apply to posters, backdrops, and avatars.
+     * DNS-over-HTTPS (DoH) changes immediately apply to posters, backdrops, and avatars,
+     * and attach User-Agent + CDN-appropriate Referer headers to avoid hotlink 403s.
      */
     override fun newImageLoader(context: Context): ImageLoader {
         return ImageLoader.Builder(context)
             .components {
                 add(
                     OkHttpNetworkFetcherFactory(
-                        callFactory = { Call.Factory { request -> NetworkHelper.okHttpClient.newCall(request) } },
+                        callFactory = {
+                            Call.Factory { request ->
+                                val host = request.url.host.lowercase()
+                                val builder = request.newBuilder()
+                                if (request.header("User-Agent").isNullOrBlank()) {
+                                    builder.header("User-Agent", NetworkHelper.DEFAULT_USER_AGENT)
+                                }
+                                if (request.header("Referer").isNullOrBlank()) {
+                                    val referer = when {
+                                        host == "yani.tv" || host.endsWith(".yani.tv") ||
+                                            host == "yummyani.me" || host.endsWith(".yummyani.me") ->
+                                            "https://yummyani.me/"
+                                        host == "aniliberty.top" || host.endsWith(".aniliberty.top") ||
+                                            host == "libria.fun" || host.endsWith(".libria.fun") ||
+                                            host == "anilibria.tv" || host.endsWith(".anilibria.tv") ->
+                                            "https://aniliberty.top/"
+                                        host == "shikimori.io" || host.endsWith(".shikimori.io") ||
+                                            host == "shikimori.one" || host.endsWith(".shikimori.one") ||
+                                            host.startsWith("shikimori.") || host.contains(".shikimori.") ->
+                                            "https://shikimori.io/"
+                                        else -> null
+                                    }
+                                    if (referer != null) {
+                                        builder.header("Referer", referer)
+                                    }
+                                }
+                                NetworkHelper.okHttpClient.newCall(builder.build())
+                            }
+                        },
                     ),
                 )
             }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
@@ -31,25 +32,33 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.ui.theme.AniColors
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 fun providerBadgeColor(providerId: String): Color = when (providerId) {
@@ -75,6 +84,87 @@ fun formatTimeMs(ms: Long): String {
         String.format(Locale.US, "%d:%02d:%02d", h, m, s)
     } else {
         String.format(Locale.US, "%02d:%02d", m, s)
+    }
+}
+
+fun calculateGridColumns(maxWidth: Dp, minCardWidth: Dp, spacing: Dp): Int =
+    ((maxWidth + spacing) / (minCardWidth + spacing)).toInt().coerceAtLeast(1)
+
+@Composable
+fun AnimeCoverImage(
+    url: String,
+    title: String,
+    providerId: String,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+) {
+    val accent = providerBadgeColor(providerId)
+    var imageState by remember(url) {
+        mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+    }
+    val showPlaceholder = url.isBlank() || imageState is AsyncImagePainter.State.Error
+
+    Box(
+        modifier = modifier.background(
+            Brush.linearGradient(
+                colors = listOf(AniColors.BgCard, AniColors.BgSurface),
+            ),
+        ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (url.isNotBlank()) {
+            AsyncImage(
+                model = url,
+                contentDescription = title,
+                contentScale = contentScale,
+                onState = { imageState = it },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+
+        if (showPlaceholder) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                accent.copy(alpha = 0.28f),
+                                AniColors.BgCard,
+                                AniColors.BgSurface,
+                            ),
+                        ),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Movie,
+                        contentDescription = null,
+                        tint = accent.copy(alpha = 0.78f),
+                        modifier = Modifier.size(30.dp),
+                    )
+                    if (title.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AniColors.TextPrimary.copy(alpha = 0.85f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 16.sp,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -205,21 +295,26 @@ fun AnimePosterCard(
     item: AnimeItem,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    cardWidth: Dp = 156.dp,
+    cardWidth: Dp? = 156.dp,
     onFocused: (() -> Unit)? = null,
+    focusRequester: FocusRequester? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val scale by animateFloatAsState(if (focused) 1.07f else 1f, tween(150), label = "posterScale")
 
-    if (focused) {
-        onFocused?.invoke()
+    LaunchedEffect(focused) {
+        if (focused) {
+            delay(180)
+            onFocused?.invoke()
+        }
     }
 
     Column(
         modifier = modifier
-            .width(cardWidth)
+            .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
             .scale(scale)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .focusable(interactionSource = interactionSource),
     ) {
@@ -235,9 +330,10 @@ fun AnimePosterCard(
                     shape = RoundedCornerShape(14.dp),
                 ),
         ) {
-            AsyncImage(
-                model = item.posterUrl,
-                contentDescription = item.title,
+            AnimeCoverImage(
+                url = item.posterUrl,
+                title = item.title,
+                providerId = item.providerId,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -335,6 +431,8 @@ fun ContinueWatchingCard(
     entry: AnimeWatchStateEntity,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    cardWidth: Dp? = 276.dp,
+    focusRequester: FocusRequester? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
@@ -342,7 +440,7 @@ fun ContinueWatchingCard(
 
     Box(
         modifier = modifier
-            .width(276.dp)
+            .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
             .height(156.dp)
             .scale(scale)
             .clip(RoundedCornerShape(16.dp))
@@ -352,12 +450,14 @@ fun ContinueWatchingCard(
                 color = if (focused) Color.White else AniColors.BorderSubtle,
                 shape = RoundedCornerShape(16.dp),
             )
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .focusable(interactionSource = interactionSource),
     ) {
-        AsyncImage(
-            model = entry.posterUrl,
-            contentDescription = entry.title,
+        AnimeCoverImage(
+            url = entry.posterUrl,
+            title = entry.title,
+            providerId = entry.providerId,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
@@ -377,7 +477,7 @@ fun ContinueWatchingCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -391,11 +491,14 @@ fun ContinueWatchingCard(
                     fontSize = 9.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (entry.newEpisodesCount > 0) {
@@ -403,7 +506,7 @@ fun ContinueWatchingCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(AniColors.AccentEmerald)
-                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
                     ) {
                         Text(
                             text = "+${entry.newEpisodesCount} нов.",
@@ -411,15 +514,17 @@ fun ContinueWatchingCard(
                             fontWeight = FontWeight.ExtraBold,
                             color = AniColors.BgObsidian,
                             maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
 
                 Box(
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color(0xCC090B12))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
                 ) {
                     val label = if (entry.isCompleted) {
                         "Серия ${entry.lastEpisodeNumber} • Досмотрено"
@@ -428,7 +533,7 @@ fun ContinueWatchingCard(
                     }
                     Text(
                         text = label,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = AniColors.AccentGold,
                         maxLines = 1,
