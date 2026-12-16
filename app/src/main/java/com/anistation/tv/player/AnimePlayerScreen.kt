@@ -80,6 +80,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -400,6 +401,13 @@ fun AnimePlayerScreen(
         }
     }
 
+    fun hideControlsFromUser() {
+        scrubPositionMs = null
+        scrubBurstCount = 0
+        isTimelineFocused = false
+        showControls = false
+    }
+
     fun closeSubMenuToSettingsOrControls(settingsRow: SettingsRowTarget = SettingsRowTarget.DEFAULT) {
         if (returnToSettingsOnSubClose) {
             returnToSettingsOnSubClose = false
@@ -460,12 +468,23 @@ fun AnimePlayerScreen(
             rawPos
         }
         if (effectivePos > 3_000L || effectiveDur > 0L) {
+            val remainingEpisodes = if (currentIndex in activeEpisodes.indices) {
+                activeEpisodes.drop(currentIndex + 1)
+                    .filter { !settings.skipFillers || !FillerGuide.isFiller(request.anime.title, allAltTitles, it.numberSort) }
+                    .map { it.numberLabel }
+            } else {
+                emptyList()
+            }
+            val totalHint = maxOf(activeEpisodes.size, request.anime.episodesAired ?: 0)
             repository.saveWatchProgressAsync(
                 anime = request.anime,
                 episode = ep,
                 positionMs = effectivePos,
                 durationMs = effectiveDur,
                 pushCloud = pushCloud,
+                totalEpisodesHint = totalHint,
+                hasNextEpisodeHint = hasNextEpisode,
+                remainingEpisodeNumbers = remainingEpisodes,
             )
         }
     }
@@ -1067,9 +1086,7 @@ fun AnimePlayerScreen(
             showControls && !isResolving && errorMessage == null && !useWebViewFallback -> {
                 // #30: Explicitly hide controls panel (both when playing AND when paused, without unpausing).
                 // A subsequent Back press when controls are hidden exits to DetailsScreen.
-                scrubPositionMs = null
-                isTimelineFocused = false
-                showControls = false
+                hideControlsFromUser()
             }
             else -> {
                 persistProgressNow(pushCloud = true)
@@ -1256,6 +1273,9 @@ fun AnimePlayerScreen(
                             return@onPreviewKeyEvent true
                         }
                         KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (!PlayerLogic.shouldOpenControlsOnHiddenVerticalDpad(event.nativeKeyEvent.repeatCount)) {
+                                return@onPreviewKeyEvent true
+                            }
                             quickSeekHudText = null
                             touchControls(ControlsFocusTarget.PLAY_PAUSE)
                             return@onPreviewKeyEvent true
@@ -1334,6 +1354,7 @@ fun AnimePlayerScreen(
         Box(
             modifier = Modifier
                 .size(1.dp)
+                .testTag("player_root_focus")
                 .focusRequester(rootFocus)
                 .focusProperties {
                     canFocus = !showControls && !isAnyOverlayOpen && errorMessage == null
@@ -1430,7 +1451,8 @@ fun AnimePlayerScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 44.dp),
+                .padding(bottom = 44.dp)
+                .testTag("player_quick_seek_hud"),
         ) {
             val hudProgress = if (durationMs > 0L) (quickSeekHudTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
             Column(
@@ -1638,12 +1660,13 @@ fun AnimePlayerScreen(
                             .align(Alignment.BottomStart)
                             .padding(horizontal = 32.dp, vertical = 24.dp),
                     ) {
-                        // Focusable Timeline Bar with Frame Preview (#28)
+                        // Focusable Timeline Bar with Frame Preview (#28, #35)
                         PlayerTimelineScrubBar(
                             positionMs = positionMs,
                             durationMs = durationMs,
                             scrubPositionMs = scrubPositionMs,
                             isFocused = isTimelineFocused,
+                            canFocus = showControls && !isAnyOverlayOpen && errorMessage == null,
                             previewFrame = loadedPreviewFrame,
                             expectedFrameIndex = activeScrubCoord?.frameIndex,
                             isLoadingPreview = isLoadingPreviewFrame,
@@ -1698,6 +1721,9 @@ fun AnimePlayerScreen(
                                 scrubBurstCount = 0
                                 touchControls(ControlsFocusTarget.PLAY_PAUSE)
                             },
+                            onHideControls = {
+                                hideControlsFromUser()
+                            },
                         )
 
                         Spacer(Modifier.height(14.dp))
@@ -1738,6 +1764,7 @@ fun AnimePlayerScreen(
                                     contentDescription = if (isPlaying) "Пауза" else "Играть",
                                     primary = true,
                                     modifier = Modifier
+                                        .testTag("player_play_pause_button")
                                         .focusRequester(playPauseFocus)
                                         .focusProperties { up = timelineFocus },
                                     onClick = {
@@ -2756,12 +2783,14 @@ internal fun pickPreferredStream(streams: List<VideoStream>, preferredQuality: I
         ?: streams.minByOrNull { it.qualityRank }
 }
 
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun PlayerTimelineScrubBar(
+internal fun PlayerTimelineScrubBar(
     positionMs: Long,
     durationMs: Long,
     scrubPositionMs: Long?,
     isFocused: Boolean,
+    canFocus: Boolean = true,
     previewFrame: TimelinePreviewFrame?,
     expectedFrameIndex: Int?,
     isLoadingPreview: Boolean,
@@ -2772,6 +2801,7 @@ private fun PlayerTimelineScrubBar(
     onScrubStep: (direction: Int) -> Unit,
     onConfirmScrub: () -> Unit,
     onCancelScrub: () -> Unit,
+    onHideControls: () -> Unit = {},
 ) {
     val activePosMs = (if (isFocused && scrubPositionMs != null) scrubPositionMs else positionMs)
         .coerceIn(0L, durationMs.coerceAtLeast(0L))
@@ -2876,7 +2906,11 @@ private fun PlayerTimelineScrubBar(
                 .fillMaxWidth()
                 .testTag("player_timeline_bar")
                 .focusRequester(focusRequester)
-                .focusProperties { down = downFocusRequester }
+                .focusProperties {
+                    this.canFocus = canFocus
+                    up = FocusRequester.Cancel
+                    down = downFocusRequester
+                }
                 .onFocusChanged { state -> onFocusChanged(state.isFocused) }
                 .onPreviewKeyEvent { event ->
                     if (!isFocused || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -2895,6 +2929,12 @@ private fun PlayerTimelineScrubBar(
                         }
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
                             onCancelScrub()
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            if (PlayerLogic.shouldHideControlsOnTimelineUp(isFocused, event.nativeKeyEvent.repeatCount)) {
+                                onHideControls()
+                            }
                             true
                         }
                         else -> false

@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LibraryAnimeEntity::class,
         AnimeDubbingPreferenceEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -60,12 +60,33 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE anime_watch_state ADD COLUMN isSeriesCompleted INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE anime_watch_state ADD COLUMN isDismissedFromContinueWatching INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    """
+                    UPDATE anime_watch_state
+                    SET isSeriesCompleted = 1
+                    WHERE isCompleted = 1
+                      AND knownEpisodesCount > 0
+                      AND lastEpisodeSort >= knownEpisodesCount
+                      AND newEpisodesCount = 0
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
             "anistation_tv.db",
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .build()
     }
 }

@@ -31,6 +31,7 @@ enum class LibraryTabSelection(val label: String) {
     WATCHING("Смотрю"),
     PLANNED("В планах"),
     COMPLETED("Просмотрено"),
+    DROPPED("Брошено"),
     FAVORITE("Избранное"),
 }
 

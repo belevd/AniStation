@@ -1,5 +1,6 @@
 package com.anistation.tv.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,15 +22,18 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -57,7 +61,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.anistation.tv.data.AnimeRepository
+import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.ui.components.AnimeCoverImage
@@ -113,8 +120,22 @@ fun HomeScreen(
     var reloadJob by remember { mutableStateOf<Job?>(null) }
     var requestSeq by remember { mutableIntStateOf(0) }
     var heroHasFocus by remember { mutableStateOf(false) }
+    var cwActionEntry by remember { mutableStateOf<AnimeWatchStateEntity?>(null) }
+    var pendingFocusKeyAfterDialog by remember { mutableStateOf<String?>(null) }
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
+
+    LaunchedEffect(pendingFocusKeyAfterDialog, cwActionEntry) {
+        val targetKey = pendingFocusKeyAfterDialog ?: return@LaunchedEffect
+        if (cwActionEntry != null) return@LaunchedEffect
+        withFrameNanos {}
+        withFrameNanos {}
+        val focused = runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
+        if (!focused) {
+            runCatching { focusRequesters["filter_all"]?.requestFocus() }
+        }
+        pendingFocusKeyAfterDialog = null
+    }
 
     // #33: Whenever D-pad focus enters the HeroBanner from below, scroll the LazyColumn all the way
     // back to (0, 0) so the entire banner (artwork, title, metadata, and buttons) is visible at once.
@@ -245,6 +266,7 @@ fun HomeScreen(
                     TvChip(
                         text = "Все источники",
                         selected = state.selectedProviderFilter == null,
+                        modifier = Modifier.focusRequester(requesterFor("filter_all")),
                         onClick = {
                             if (state.selectedProviderFilter != null) {
                                 state.selectedProviderFilter = null
@@ -314,6 +336,12 @@ fun HomeScreen(
                             style = MaterialTheme.typography.labelLarge,
                             color = AniColors.AccentCoral,
                         )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "• Удерживайте OK для действий",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AniColors.TextMuted,
+                        )
                     }
                     Spacer(Modifier.height(6.dp))
                     CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
@@ -326,10 +354,14 @@ fun HomeScreen(
                             val cardKey = "cw:${entry.compositeKey}"
                             ContinueWatchingCard(
                                 entry = entry,
+                                modifier = Modifier.testTag("cw_card_${entry.compositeKey}"),
                                 focusRequester = requesterFor(cardKey),
                                 onClick = {
                                     state.lastFocusedKey = cardKey
                                     onOpenAnime(entry.providerId, entry.animeId)
+                                },
+                                onLongClick = {
+                                    cwActionEntry = entry
                                 },
                             )
                         }
@@ -494,6 +526,122 @@ fun HomeScreen(
             }
         }
     }
+    }
+
+    cwActionEntry?.let { entry ->
+        val nextFocusKeyAfterRemoval = remember(entry.compositeKey, visibleContinue) {
+            val idx = visibleContinue.indexOfFirst { it.compositeKey == entry.compositeKey }
+            val neighbor = visibleContinue.getOrNull(idx + 1) ?: visibleContinue.getOrNull(idx - 1)
+            neighbor?.let { "cw:${it.compositeKey}" } ?: "filter_all"
+        }
+        ContinueWatchingActionDialog(
+            entry = entry,
+            onOpen = {
+                cwActionEntry = null
+                state.lastFocusedKey = "cw:${entry.compositeKey}"
+                onOpenAnime(entry.providerId, entry.animeId)
+            },
+            onDismissFromRow = {
+                cwActionEntry = null
+                pendingFocusKeyAfterDialog = nextFocusKeyAfterRemoval
+                scope.launch { repository.removeFromContinueWatching(entry.compositeKey) }
+            },
+            onMarkDropped = {
+                cwActionEntry = null
+                pendingFocusKeyAfterDialog = nextFocusKeyAfterRemoval
+                scope.launch { repository.markDroppedFromContinueWatching(entry) }
+            },
+            onCancel = {
+                cwActionEntry = null
+                pendingFocusKeyAfterDialog = "cw:${entry.compositeKey}"
+            },
+        )
+    }
+}
+
+@Composable
+private fun ContinueWatchingActionDialog(
+    entry: AnimeWatchStateEntity,
+    onOpen: () -> Unit,
+    onDismissFromRow: () -> Unit,
+    onMarkDropped: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val primaryFocus = remember(entry.compositeKey) { FocusRequester() }
+    LaunchedEffect(entry.compositeKey) {
+        withFrameNanos {}
+        runCatching { primaryFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .width(460.dp)
+                .testTag("cw_action_dialog"),
+            shape = RoundedCornerShape(20.dp),
+            color = AniColors.BgSurface,
+            border = BorderStroke(1.5.dp, AniColors.BorderSubtle),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = entry.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val meta = buildList {
+                    add("Серия ${entry.lastEpisodeNumber}")
+                    if (entry.lastTranslationName.isNotBlank()) add(entry.lastTranslationName)
+                }.joinToString(" • ")
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AniColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                TvActionButton(
+                    text = "Открыть страницу аниме",
+                    icon = Icons.Rounded.PlayArrow,
+                    primary = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(primaryFocus)
+                        .testTag("cw_action_open"),
+                    onClick = onOpen,
+                )
+                TvActionButton(
+                    text = "Убрать из «Продолжить просмотр»",
+                    icon = Icons.Rounded.VisibilityOff,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cw_action_dismiss"),
+                    onClick = onDismissFromRow,
+                )
+                TvActionButton(
+                    text = "Отметить как «Брошено»",
+                    icon = Icons.Rounded.Block,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cw_action_drop"),
+                    onClick = onMarkDropped,
+                )
+                TvActionButton(
+                    text = "Отмена",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("cw_action_cancel"),
+                    onClick = onCancel,
+                )
+            }
+        }
     }
 }
 

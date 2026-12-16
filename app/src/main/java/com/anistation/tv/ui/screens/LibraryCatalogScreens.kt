@@ -74,7 +74,7 @@ fun LibraryScreen(
 ) {
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
-    val history by repository.continueWatchingFlow.collectAsState(initial = emptyList())
+    val history by repository.watchHistoryFlow.collectAsState(initial = emptyList())
     val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
 
     var syncStatus by remember { mutableStateOf<String?>(null) }
@@ -89,6 +89,7 @@ fun LibraryScreen(
             LibraryTabSelection.WATCHING -> allLibrary.filter { it.listType == WatchListType.WATCHING.name }
             LibraryTabSelection.PLANNED -> allLibrary.filter { it.listType == WatchListType.PLANNED.name }
             LibraryTabSelection.COMPLETED -> allLibrary.filter { it.listType == WatchListType.COMPLETED.name }
+            LibraryTabSelection.DROPPED -> allLibrary.filter { it.listType == WatchListType.DROPPED.name }
             LibraryTabSelection.FAVORITE -> allLibrary.filter { it.isFavorite || it.listType == WatchListType.FAVORITE.name }
         }
     }
