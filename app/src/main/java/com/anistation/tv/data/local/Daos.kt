@@ -8,14 +8,57 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface WatchHistoryDao {
-    @Query("SELECT * FROM anime_watch_state WHERE profileId = :profileId ORDER BY updatedAtMs DESC LIMIT :limit")
+    @Query(
+        """
+        SELECT aws.* FROM anime_watch_state aws
+        LEFT JOIN library_anime lib ON aws.compositeKey = lib.compositeKey
+        WHERE aws.profileId = :profileId
+          AND aws.isSeriesCompleted = 0
+          AND aws.isDismissedFromContinueWatching = 0
+          AND (lib.listType IS NULL OR lib.listType != 'DROPPED')
+        ORDER BY aws.updatedAtMs DESC
+        LIMIT :limit
+        """,
+    )
     fun observeContinueWatching(limit: Int = 30, profileId: String = "default"): Flow<List<AnimeWatchStateEntity>>
 
     @Query("SELECT * FROM anime_watch_state WHERE profileId = :profileId ORDER BY updatedAtMs DESC LIMIT :limit")
-    suspend fun getContinueWatchingSnapshot(limit: Int = 15, profileId: String = "default"): List<AnimeWatchStateEntity>
+    fun observeWatchHistory(limit: Int = 60, profileId: String = "default"): Flow<List<AnimeWatchStateEntity>>
+
+    @Query(
+        """
+        SELECT aws.* FROM anime_watch_state aws
+        LEFT JOIN library_anime lib ON aws.compositeKey = lib.compositeKey
+        WHERE aws.profileId = :profileId
+          AND aws.isDismissedFromContinueWatching = 0
+          AND (lib.listType IS NULL OR lib.listType != 'DROPPED')
+        ORDER BY aws.updatedAtMs DESC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getRecentWatchStatesForEpisodeCheck(limit: Int = 15, profileId: String = "default"): List<AnimeWatchStateEntity>
 
     @Query("UPDATE anime_watch_state SET knownEpisodesCount = :knownCount, newEpisodesCount = :newCount WHERE compositeKey = :compositeKey")
     suspend fun updateEpisodeCounts(compositeKey: String, knownCount: Int, newCount: Int)
+
+    @Query(
+        """
+        UPDATE anime_watch_state
+        SET knownEpisodesCount = :knownCount,
+            newEpisodesCount = :newCount,
+            isSeriesCompleted = :isSeriesCompleted
+        WHERE compositeKey = :compositeKey
+        """,
+    )
+    suspend fun updateEpisodeCountsAndCompletion(
+        compositeKey: String,
+        knownCount: Int,
+        newCount: Int,
+        isSeriesCompleted: Boolean,
+    )
+
+    @Query("UPDATE anime_watch_state SET isDismissedFromContinueWatching = :dismissed WHERE compositeKey = :compositeKey")
+    suspend fun setDismissedFromContinueWatching(compositeKey: String, dismissed: Boolean)
 
     @Query("SELECT * FROM anime_watch_state WHERE compositeKey = :compositeKey LIMIT 1")
     suspend fun getAnimeWatchState(compositeKey: String): AnimeWatchStateEntity?
@@ -34,6 +77,9 @@ interface WatchHistoryDao {
 
     @Query("SELECT * FROM episode_progress WHERE compositeKey = :compositeKey")
     fun observeEpisodeProgress(compositeKey: String): Flow<List<EpisodeProgressEntity>>
+
+    @Query("SELECT * FROM episode_progress WHERE compositeKey = :compositeKey")
+    suspend fun getEpisodeProgressList(compositeKey: String): List<EpisodeProgressEntity>
 
     @Query("SELECT * FROM episode_progress WHERE compositeKey = :compositeKey AND episodeNumber = :episodeNumber LIMIT 1")
     suspend fun getEpisodeProgress(compositeKey: String, episodeNumber: String): EpisodeProgressEntity?

@@ -1,17 +1,42 @@
 package com.anistation.tv.ui
 
 import android.app.Application
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyPress
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
@@ -20,22 +45,31 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import com.anistation.tv.AniStationRoot
 import com.anistation.tv.AnimeRoute
+import com.anistation.tv.domain.model.AnimeItem
+import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.player.PlayerLogic
+import com.anistation.tv.player.PlayerTimelineScrubBar
 import com.anistation.tv.testing.TestTvHarness
 import com.anistation.tv.ui.components.TvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.components.calculateGridColumns
 import com.anistation.tv.ui.components.formatTimeMs
 import com.anistation.tv.ui.navigation.DetailsScreenState
 import com.anistation.tv.ui.navigation.HomeTabState
+import com.anistation.tv.ui.navigation.LibraryTabSelection
+import com.anistation.tv.ui.navigation.LibraryTabState
 import com.anistation.tv.ui.navigation.NavigationStateStore
 import com.anistation.tv.ui.navigation.SearchTabState
 import com.anistation.tv.ui.screens.DetailsScreen
 import com.anistation.tv.ui.screens.HomeScreen
+import com.anistation.tv.ui.screens.LibraryScreen
 import com.anistation.tv.ui.screens.SearchScreen
 import com.anistation.tv.ui.theme.AniStationTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -354,5 +388,281 @@ class TvNavigationAndScreensTest {
             composeRule.onAllNodesWithText("Озвучка: Субтитры", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Озвучка: Субтитры", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun timelineUpHidesControlsCancelsScrubPreservesPlayStateAndBlocksHoldOscillation() {
+        var showControlsState by mutableStateOf(true)
+        var isPlayingState by mutableStateOf(false) // Paused — hiding must NOT unpause!
+        var playbackPosMs by mutableLongStateOf(120_000L)
+        var scrubPosMs by mutableStateOf<Long?>(null)
+        var quickSeekCount = 0
+
+        composeRule.setContent {
+            AniStationTheme {
+                var isTimelineFocused by remember { mutableStateOf(false) }
+                val rootFocus = remember { FocusRequester() }
+                val timelineFocus = remember { FocusRequester() }
+                val playPauseFocus = remember { FocusRequester() }
+
+                LaunchedEffect(showControlsState) {
+                    withFrameNanos {}
+                    if (showControlsState) {
+                        runCatching { playPauseFocus.requestFocus() }
+                    } else {
+                        runCatching { rootFocus.requestFocus() }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("test_player_root")
+                        .onPreviewKeyEvent { event ->
+                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            val code = event.nativeKeyEvent.keyCode
+                            if (!showControlsState) {
+                                when (code) {
+                                    AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                        quickSeekCount += 1
+                                        playbackPosMs += 10_000L
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    AndroidKeyEvent.KEYCODE_DPAD_LEFT -> {
+                                        quickSeekCount += 1
+                                        playbackPosMs = (playbackPosMs - 10_000L).coerceAtLeast(0L)
+                                        return@onPreviewKeyEvent true
+                                    }
+                                    AndroidKeyEvent.KEYCODE_DPAD_UP, AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
+                                        if (!PlayerLogic.shouldOpenControlsOnHiddenVerticalDpad(event.nativeKeyEvent.repeatCount)) {
+                                            return@onPreviewKeyEvent true
+                                        }
+                                        showControlsState = true
+                                        return@onPreviewKeyEvent true
+                                    }
+                                }
+                            }
+                            false
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(1.dp)
+                            .testTag("player_root_focus")
+                            .focusRequester(rootFocus)
+                            .focusProperties { canFocus = !showControlsState }
+                            .focusable(),
+                    )
+                    if (showControlsState) {
+                        Column {
+                            PlayerTimelineScrubBar(
+                                positionMs = playbackPosMs,
+                                durationMs = 1_440_000L,
+                                scrubPositionMs = scrubPosMs,
+                                isFocused = isTimelineFocused,
+                                canFocus = showControlsState,
+                                previewFrame = null,
+                                expectedFrameIndex = null,
+                                isLoadingPreview = false,
+                                hasPreviewTiles = false,
+                                focusRequester = timelineFocus,
+                                downFocusRequester = playPauseFocus,
+                                onFocusChanged = { focused ->
+                                    isTimelineFocused = focused
+                                    if (focused && scrubPosMs == null) {
+                                        scrubPosMs = playbackPosMs
+                                    } else if (!focused) {
+                                        scrubPosMs = null
+                                    }
+                                },
+                                onScrubStep = { dir ->
+                                    scrubPosMs = ((scrubPosMs ?: playbackPosMs) + dir * 5_000L).coerceIn(0L, 1_440_000L)
+                                },
+                                onConfirmScrub = {
+                                    scrubPosMs?.let { playbackPosMs = it }
+                                    scrubPosMs = null
+                                },
+                                onCancelScrub = {
+                                    scrubPosMs = null
+                                },
+                                onHideControls = {
+                                    scrubPosMs = null
+                                    isTimelineFocused = false
+                                    showControlsState = false
+                                },
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("player_play_pause_button")
+                                    .focusRequester(playPauseFocus)
+                                    .focusProperties { up = timelineFocus }
+                                    .focusable(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Focus timeline and start scrubbing without confirming
+        composeRule.onNodeWithTag("player_timeline_bar").requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("player_timeline_bar").assertIsFocused()
+
+        val dpadRightDown = KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_RIGHT))
+        composeRule.onNodeWithTag("player_timeline_bar").performKeyPress(dpadRightDown)
+        composeRule.waitForIdle()
+        assertEquals(125_000L, scrubPosMs)
+        assertEquals(120_000L, playbackPosMs) // Scrub not committed yet
+
+        // #35: First DPAD_UP on timeline hides panel immediately, cancels scrub, keeps pause state
+        val dpadUpFirst = KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_UP))
+        composeRule.onNodeWithTag("player_timeline_bar").performKeyPress(dpadUpFirst)
+        composeRule.waitForIdle()
+
+        assertFalse(showControlsState)
+        assertFalse(isPlayingState)
+        assertNull(scrubPosMs)
+        assertEquals(120_000L, playbackPosMs) // Unfinished scrub was NOT committed
+        composeRule.onNodeWithTag("player_root_focus").assertIsFocused()
+
+        // Holding DPAD_UP (repeatCount > 0) must NOT reopen controls in a loop
+        val dpadUpRepeat = KeyEvent(AndroidKeyEvent(0L, 0L, AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_UP, 1))
+        composeRule.onNodeWithTag("player_root_focus").performKeyPress(dpadUpRepeat)
+        composeRule.waitForIdle()
+        assertFalse(showControlsState)
+
+        // While hidden, Left/Right works as quick seek again
+        composeRule.onNodeWithTag("player_root_focus").performKeyPress(dpadRightDown)
+        composeRule.waitForIdle()
+        assertEquals(1, quickSeekCount)
+        assertEquals(130_000L, playbackPosMs)
+        assertFalse(showControlsState)
+
+        // Separate fresh DPAD_DOWN / DPAD_UP press reopens controls per #29
+        val dpadDownFresh = KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_DOWN))
+        composeRule.onNodeWithTag("player_root_focus").performKeyPress(dpadDownFresh)
+        composeRule.waitForIdle()
+        assertTrue(showControlsState)
+        composeRule.onNodeWithTag("player_play_pause_button").assertIsFocused()
+    }
+
+    @Test
+    fun continueWatchingExcludesFinishedAndSupportsManualDismissAndRestoreAcrossScreens() {
+        val jjk = AnimeItem(providerId = "yummy", id = "jjk", title = "Магическая битва", episodesAired = 24, episodesTotal = 24)
+        val frieren = harness.primaryProvider.detailsById["frieren"]!!.item
+
+        runBlocking {
+            // Active unfinished anime (ep 5 of 24) -> should appear in Continue Watching
+            harness.repository.saveWatchProgress(
+                anime = jjk,
+                episode = EpisodeSource("jjk_5", 5.0, "5", translationName = "AniLibria", playerName = "Kodik"),
+                positionMs = 420_000L,
+                durationMs = 1_440_000L,
+                pushCloud = false,
+                totalEpisodesHint = 24,
+                hasNextEpisodeHint = true,
+                remainingEpisodeNumbers = (6..24).map { it.toString() },
+            )
+            // Completed anime (finished last ep 12 of 12 in dubbing) -> must NOT appear in Continue Watching, but stays in History
+            harness.repository.saveWatchProgress(
+                anime = frieren,
+                episode = EpisodeSource("frieren_12", 12.0, "12", translationName = "AniLibria", playerName = "Kodik"),
+                positionMs = 1_400_000L,
+                durationMs = 1_440_000L,
+                pushCloud = false,
+                totalEpisodesHint = maxOf(12, frieren.episodesAired ?: 0),
+                hasNextEpisodeHint = false,
+                remainingEpisodeNumbers = emptyList(),
+            )
+        }
+
+        val homeState = HomeTabState()
+        val libraryState = LibraryTabState()
+        val detailsState = DetailsScreenState()
+        var currentScreen by mutableStateOf("home")
+
+        composeRule.setContent {
+            AniStationTheme {
+                when (currentScreen) {
+                    "home" -> HomeScreen(
+                        repository = harness.repository,
+                        state = homeState,
+                        onOpenAnime = { _, _ -> currentScreen = "details" },
+                    )
+                    "library" -> LibraryScreen(
+                        repository = harness.repository,
+                        state = libraryState,
+                        onOpenAnime = { _, _ -> },
+                    )
+                    "details" -> DetailsScreen(
+                        providerId = "yummy",
+                        animeId = "jjk",
+                        repository = harness.repository,
+                        savedState = detailsState,
+                        onBack = { currentScreen = "home" },
+                        onPlay = {},
+                        onOpenAnime = { _, _ -> },
+                    )
+                }
+            }
+        }
+
+        val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            homeState.sections.isNotEmpty() &&
+                runCatching {
+                    composeRule.onNode(verticalList).performScrollToKey("continue_watching")
+                    composeRule.onAllNodesWithTag("cw_card_yummy:jjk").fetchSemanticsNodes().isNotEmpty()
+                }.getOrDefault(false)
+        }
+        // #36: Only unfinished JJK is in Continue Watching; finished Frieren is excluded
+        composeRule.onNodeWithTag("cw_card_yummy:jjk").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("cw_card_yummy:frieren").fetchSemanticsNodes().isEmpty())
+
+        // #37: Open action dialog via TV Menu key on focused ContinueWatchingCard and dismiss
+        composeRule.onNodeWithTag("cw_card_yummy:jjk").requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("cw_card_yummy:jjk").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_MENU)),
+        )
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("cw_action_dismiss").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("cw_action_dismiss").performClick()
+
+        // Card disappears reactively without manual refresh
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("cw_card_yummy:jjk").fetchSemanticsNodes().isEmpty()
+        }
+
+        // Switch to Library -> History still contains BOTH finished Frieren and dismissed JJK
+        currentScreen = "library"
+        libraryState.selectedTab = LibraryTabSelection.HISTORY
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithText("Магическая битва").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("Провожающая в последний путь Фрирен").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Open JJK DetailsScreen -> "Вернуть в продолжение" is shown and restores it to Continue Watching
+        currentScreen = "details"
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("details_restore_continue_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("details_restore_continue_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("details_dismiss_continue_button").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Back to Home -> JJK is visible in Continue Watching again
+        currentScreen = "home"
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            runCatching {
+                composeRule.onNode(verticalList).performScrollToKey("continue_watching")
+                composeRule.onAllNodesWithTag("cw_card_yummy:jjk").fetchSemanticsNodes().isNotEmpty()
+            }.getOrDefault(false)
+        }
+        composeRule.onNodeWithTag("cw_card_yummy:jjk").assertIsDisplayed()
     }
 }

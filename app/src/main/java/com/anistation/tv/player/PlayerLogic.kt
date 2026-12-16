@@ -219,6 +219,22 @@ object PlayerLogic {
     }
 
     /**
+     * Returns `true` when pressing `DPAD_UP` on the focused timeline should hide the player
+     * control panel (#35). Ignores key repeats (`repeatCount > 0`) so holding Up never triggers
+     * accidental hides or open/close oscillation.
+     */
+    fun shouldHideControlsOnTimelineUp(isTimelineFocused: Boolean, repeatCount: Int): Boolean =
+        isTimelineFocused && repeatCount == 0
+
+    /**
+     * Returns `true` when pressing `DPAD_UP` / `DPAD_DOWN` with controls hidden should open
+     * the player control panel (#29, #35). Ignores key repeats (`repeatCount > 0`) so holding Up
+     * after hiding controls from the timeline never re-opens the panel in a loop.
+     */
+    fun shouldOpenControlsOnHiddenVerticalDpad(repeatCount: Int): Boolean =
+        repeatCount == 0
+
+    /**
      * Maps a playback timestamp [positionMs] to the exact sprite sheet URL and (col, row) tile
      * for Kodik-style tiled timeline previews.
      */

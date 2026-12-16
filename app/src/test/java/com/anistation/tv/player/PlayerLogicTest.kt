@@ -697,5 +697,19 @@ class PlayerLogicTest {
         assertEquals(10, PlayerLogic.computeTimelineScrubStepSec(20, 120_000L))
     }
 
+    @Test
+    fun timelineUpAndHiddenVerticalDpad_ignoreRepeatsToPreventOscillation() {
+        // #35: First DPAD_UP on focused timeline hides controls; repeats or unfocused do not
+        assertTrue(PlayerLogic.shouldHideControlsOnTimelineUp(isTimelineFocused = true, repeatCount = 0))
+        assertFalse(PlayerLogic.shouldHideControlsOnTimelineUp(isTimelineFocused = true, repeatCount = 1))
+        assertFalse(PlayerLogic.shouldHideControlsOnTimelineUp(isTimelineFocused = true, repeatCount = 5))
+        assertFalse(PlayerLogic.shouldHideControlsOnTimelineUp(isTimelineFocused = false, repeatCount = 0))
+
+        // Holding Up after hiding controls must not reopen controls on repeat events
+        assertTrue(PlayerLogic.shouldOpenControlsOnHiddenVerticalDpad(repeatCount = 0))
+        assertFalse(PlayerLogic.shouldOpenControlsOnHiddenVerticalDpad(repeatCount = 1))
+        assertFalse(PlayerLogic.shouldOpenControlsOnHiddenVerticalDpad(repeatCount = 4))
+    }
+
     // endregion
 }

@@ -30,6 +30,8 @@ data class AnimeWatchStateEntity(
     val knownEpisodesCount: Int = 0,
     val newEpisodesCount: Int = 0,
     val profileId: String = "default",
+    val isSeriesCompleted: Boolean = false,
+    val isDismissedFromContinueWatching: Boolean = false,
 ) {
     val progressFraction: Float
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f

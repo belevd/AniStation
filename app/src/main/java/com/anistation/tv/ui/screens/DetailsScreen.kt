@@ -43,8 +43,10 @@ import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.ViewModule
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +71,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -573,6 +576,34 @@ fun DetailsScreen(
                                         scope.launch { repository.toggleFavorite(item) }
                                     },
                                 )
+                                val currentWatch = watchState
+                                if (currentWatch != null && !currentWatch.isSeriesCompleted) {
+                                    val isExcludedFromContinue = currentWatch.isDismissedFromContinueWatching ||
+                                        activeListStatus == WatchListType.DROPPED
+                                    if (!isExcludedFromContinue) {
+                                        TvActionButton(
+                                            text = "Убрать из продолжения",
+                                            icon = Icons.Rounded.VisibilityOff,
+                                            modifier = Modifier.testTag("details_dismiss_continue_button"),
+                                            onClick = {
+                                                scope.launch {
+                                                    repository.setDismissedFromContinueWatching(item.providerId, item.id, true)
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        TvActionButton(
+                                            text = "Вернуть в продолжение",
+                                            icon = Icons.Rounded.Restore,
+                                            modifier = Modifier.testTag("details_restore_continue_button"),
+                                            onClick = {
+                                                scope.launch {
+                                                    repository.restoreToContinueWatching(item)
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
                             }
 
                             // Cross-source switcher ("Также доступно в: ...")
