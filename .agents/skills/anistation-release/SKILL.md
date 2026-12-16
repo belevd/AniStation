@@ -14,6 +14,7 @@ Follow these steps in order whenever cutting a new `vX.Y.Z` release of AniStatio
 1. Ensure work is on a clean feature/fix branch cut from `main`.
 2. In `app/build.gradle.kts`, increment `versionCode` by `+1` and bump `versionName` (`MAJOR.MINOR.PATCH`).
 3. Add a `## [X.Y.Z] - YYYY-MM-DD (versionCode = N)` section at the top of `CHANGELOG.md`.
+4. Keep `README.md` version-agnostic (no hardcoded release numbers — badges link to `releases/latest`); update `README.md` only when adding or removing major user-facing capabilities.
 
 ## 2. Run Tests, Lint & Signed Release Build
 Run from `/Users/belevd/Projects/AniStation`:
