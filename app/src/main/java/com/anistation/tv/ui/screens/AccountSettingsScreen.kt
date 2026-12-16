@@ -1,40 +1,57 @@
 package com.anistation.tv.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.focusable
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -42,6 +59,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -49,11 +67,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -61,49 +88,94 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.anistation.tv.BuildConfig
 import com.anistation.tv.auth.CompanionAuthServer
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
+import com.anistation.tv.data.local.LocalProfile
 import com.anistation.tv.data.remote.DohProvider
 import com.anistation.tv.data.remote.EndpointDiagnostic
 import com.anistation.tv.data.remote.GitHubUpdateChecker
 import com.anistation.tv.data.remote.NetworkDiagnostics
 import com.anistation.tv.data.remote.NetworkHelper
 import com.anistation.tv.data.remote.ReleaseUpdateInfo
+import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.player.SubtitleBgPreset
 import com.anistation.tv.player.SubtitleSizePreset
 import com.anistation.tv.player.VideoAspectMode
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
+import com.anistation.tv.ui.navigation.SettingsTabSelection
+import com.anistation.tv.ui.navigation.SettingsTabState
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
+private data class PickerOption<T>(
+    val value: T,
+    val title: String,
+    val subtitle: String? = null,
+)
+
+private enum class ActiveSettingsDialog {
+    NONE,
+    PROFILE_MANAGER,
+    CREATE_PROFILE,
+    QR_AUTH,
+    REMOTE_LOGIN,
+    QUALITY_PICKER,
+    ASPECT_PICKER,
+    SUBTITLE_SIZE_PICKER,
+    SUBTITLE_BG_PICKER,
+    DOH_PICKER,
+    WIFI_UPDATER_QR,
+}
+
+private val QUALITY_OPTIONS = listOf(
+    PickerOption(0, "Авто", "Подбирать оптимальное доступное качество"),
+    PickerOption(1080, "1080p", "Full HD — максимальная чёткость"),
+    PickerOption(720, "720p", "HD — стабильный поток при средней скорости"),
+    PickerOption(480, "480p", "SD — быстрый старт"),
+    PickerOption(360, "360p", "Экономия трафика"),
+)
+
+private fun qualityLabel(quality: Int): String =
+    QUALITY_OPTIONS.firstOrNull { it.value == quality }?.title ?: "${quality}p"
+
+private fun SettingsTabSelection.icon(): ImageVector = when (this) {
+    SettingsTabSelection.ACCOUNT -> Icons.Rounded.Person
+    SettingsTabSelection.PLAYER -> Icons.Rounded.PlayCircleOutline
+    SettingsTabSelection.PROVIDERS -> Icons.Rounded.Explore
+    SettingsTabSelection.NETWORK -> Icons.Rounded.Dns
+    SettingsTabSelection.UPDATES -> Icons.Rounded.SystemUpdate
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun AccountSettingsScreen(
     repository: AnimeRepository,
+    state: SettingsTabState = remember { SettingsTabState() },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val account = settings.yummyAccount
+    val activeProfile = settings.activeProfile
 
-    var manualLogin by remember { mutableStateOf("") }
-    var manualPassword by remember { mutableStateOf("") }
-    var manualBearer by remember { mutableStateOf("") }
-    var manualAppToken by remember(settings.yummyAppToken) { mutableStateOf(settings.yummyAppToken) }
-    var useTokenMode by remember { mutableStateOf(false) }
+    var activeDialog by remember { mutableStateOf(ActiveSettingsDialog.NONE) }
+
+    // Auth & profile transient feedback
     var authStatus by remember { mutableStateOf<String?>(null) }
     var authError by remember { mutableStateOf<String?>(null) }
-    var isBusy by remember { mutableStateOf(false) }
+    var isSyncBusy by remember { mutableStateOf(false) }
+    var profileStatus by remember { mutableStateOf<String?>(null) }
 
-    // Wi-Fi APK updater & GitHub release OTA state
-    var showWifiUpdaterQr by remember { mutableStateOf(false) }
+    // GitHub OTA & Wi-Fi APK updater state
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var isDownloadingUpdate by remember { mutableStateOf(false) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
@@ -111,10 +183,6 @@ fun AccountSettingsScreen(
     var updateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
-
-    // Local viewer profiles state
-    var newProfileName by remember { mutableStateOf("") }
-    var profileStatus by remember { mutableStateOf<String?>(null) }
 
     // Network diagnostics state
     var isRunningDiagnostics by remember { mutableStateOf(false) }
@@ -128,11 +196,17 @@ fun AccountSettingsScreen(
                 scope.launch {
                     authStatus = "Аккаунт ${acc.nickname} подключён и синхронизирован!"
                     authError = null
+                    if (activeDialog == ActiveSettingsDialog.QR_AUTH) {
+                        activeDialog = ActiveSettingsDialog.NONE
+                    }
                 }
             },
             apkCacheDir = context.cacheDir,
             onApkUploaded = { file ->
                 scope.launch {
+                    if (activeDialog == ActiveSettingsDialog.WIFI_UPDATER_QR) {
+                        activeDialog = ActiveSettingsDialog.NONE
+                    }
                     updateError = null
                     updateStatus = "APK получен по Wi-Fi, запускаем системный установщик..."
                     CompanionAuthServer.launchApkInstaller(context, file)
@@ -146,8 +220,9 @@ fun AccountSettingsScreen(
     }
     val serverState by companionServer.state.collectAsState()
 
-    // Start local Wi-Fi QR companion server when user is logged out OR explicitly opens the Wi-Fi APK updater
-    val shouldRunCompanionServer = !account.isLoggedIn || showWifiUpdaterQr
+    // Start local Wi-Fi companion server ONLY while a QR dialog is open
+    val shouldRunCompanionServer =
+        activeDialog == ActiveSettingsDialog.QR_AUTH || activeDialog == ActiveSettingsDialog.WIFI_UPDATER_QR
     DisposableEffect(companionServer, shouldRunCompanionServer) {
         if (shouldRunCompanionServer) {
             companionServer.start()
@@ -158,13 +233,1709 @@ fun AccountSettingsScreen(
     }
 
     val qrBitmap = remember(serverState.url) {
-        if (serverState.url.isNotBlank()) CompanionAuthServer.generateQrBitmap(serverState.url, 380) else null
+        if (serverState.url.isNotBlank()) CompanionAuthServer.generateQrBitmap(serverState.url, 400) else null
     }
     val updaterUrl = remember(serverState.url) {
         if (serverState.url.isNotBlank()) "${serverState.url}/#update" else ""
     }
     val updaterQrBitmap = remember(updaterUrl) {
-        if (updaterUrl.isNotBlank()) CompanionAuthServer.generateQrBitmap(updaterUrl, 380) else null
+        if (updaterUrl.isNotBlank()) CompanionAuthServer.generateQrBitmap(updaterUrl, 400) else null
+    }
+
+    val tabRequesters = remember {
+        SettingsTabSelection.entries.associateWith { FocusRequester() }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AniColors.BgObsidian)
+            .focusProperties {
+                enter = { direction ->
+                    if (direction == FocusDirection.Right || direction == FocusDirection.Enter) {
+                        tabRequesters[state.selectedTab] ?: FocusRequester.Default
+                    } else {
+                        FocusRequester.Default
+                    }
+                }
+                exit = { direction ->
+                    if (direction == FocusDirection.Down) {
+                        FocusRequester.Cancel
+                    } else {
+                        FocusRequester.Default
+                    }
+                }
+            }
+            .focusGroup(),
+    ) {
+        // Pinned Header + Horizontal Category Tabs
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 32.dp, end = 32.dp, top = 22.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Настройки", style = MaterialTheme.typography.headlineMedium)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    HeaderStatusBadge(
+                        dotColor = if (account.isLoggedIn) AniColors.AccentEmerald else AniColors.TextMuted,
+                        text = if (account.isLoggedIn) {
+                            "${activeProfile.name} • ${account.nickname}"
+                        } else {
+                            activeProfile.name
+                        },
+                    )
+                    Text(
+                        text = "v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextMuted,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusProperties {
+                        enter = { direction ->
+                            if (direction == FocusDirection.Up) {
+                                tabRequesters[state.selectedTab] ?: FocusRequester.Default
+                            } else {
+                                FocusRequester.Default
+                            }
+                        }
+                    }
+                    .focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SettingsTabSelection.entries.forEach { tab ->
+                    SettingsCategoryTab(
+                        title = tab.label,
+                        icon = tab.icon(),
+                        selected = state.selectedTab == tab,
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(tabRequesters.getValue(tab)),
+                        onClick = { state.selectedTab = tab },
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(AniColors.BorderSubtle),
+        )
+
+        // Active Tab Content (compact single-focus rows, minimal or zero scrolling)
+        val tabListState = state.listStateFor(state.selectedTab)
+        LazyColumn(
+            state = tabListState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            when (state.selectedTab) {
+                SettingsTabSelection.ACCOUNT -> {
+                    item(key = "section_profiles") {
+                        SettingsSectionLabel("Профиль зрителя")
+                    }
+                    item(key = "active_profile_row") {
+                        SettingsActionRow(
+                            title = "Активный профиль",
+                            subtitle = "Своя история просмотров, отметки серий и личная библиотека",
+                            icon = Icons.Rounded.Group,
+                            valueText = "${activeProfile.name} (${settings.profiles.size})",
+                            onClick = { activeDialog = ActiveSettingsDialog.PROFILE_MANAGER },
+                        )
+                    }
+                    profileStatus?.let { status ->
+                        item(key = "profile_status") {
+                            SettingsFeedbackBanner(text = status, color = AniColors.AccentEmerald)
+                        }
+                    }
+
+                    item(key = "section_yummy") {
+                        Spacer(Modifier.height(6.dp))
+                        SettingsSectionLabel("Аккаунт YummyAnime (yummyani.me)")
+                    }
+
+                    if (account.isLoggedIn) {
+                        item(key = "yummy_connected_banner") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(AniColors.BgSurface)
+                                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                if (account.avatarUrl.isNotBlank()) {
+                                    AsyncImage(
+                                        model = account.avatarUrl,
+                                        contentDescription = account.nickname,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .clip(CircleShape)
+                                            .border(2.dp, AniColors.AccentCoral, CircleShape),
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(50.dp)
+                                            .clip(CircleShape)
+                                            .background(AniColors.AccentCoralSoft),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Person,
+                                            contentDescription = null,
+                                            tint = AniColors.AccentCoral,
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(account.nickname, style = MaterialTheme.typography.titleMedium)
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = null,
+                                            tint = AniColors.AccentEmerald,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "ID: ${account.userId} • Облачная синхронизация серий и списков активна",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "yummy_sync_row") {
+                            SettingsActionRow(
+                                title = "Синхронизировать с облаком",
+                                subtitle = "Загрузить актуальные списки и прогресс серий из YummyAnime",
+                                icon = Icons.Rounded.Sync,
+                                valueText = if (isSyncBusy) "Синхронизация..." else "Обновить",
+                                valueAccent = true,
+                                onClick = {
+                                    if (!isSyncBusy) {
+                                        scope.launch {
+                                            isSyncBusy = true
+                                            authError = null
+                                            repository.syncYummyCloudData()
+                                                .onSuccess { authStatus = it }
+                                                .onFailure { authError = it.message }
+                                            isSyncBusy = false
+                                        }
+                                    }
+                                },
+                            )
+                        }
+
+                        item(key = "yummy_logout_row") {
+                            SettingsActionRow(
+                                title = "Выйти из аккаунта",
+                                subtitle = "Отключить облачную синхронизацию на этом ТВ",
+                                icon = Icons.AutoMirrored.Rounded.Logout,
+                                valueText = "Выйти",
+                                onClick = {
+                                    scope.launch {
+                                        repository.logoutYummy()
+                                        authError = null
+                                        authStatus = "Вы вышли из аккаунта YummyAnime"
+                                    }
+                                },
+                            )
+                        }
+                    } else {
+                        item(key = "yummy_qr_login_row") {
+                            SettingsActionRow(
+                                title = "Войти по QR-коду с телефона",
+                                subtitle = "Быстрый вход через браузер телефона в той же Wi-Fi сети",
+                                icon = Icons.Rounded.QrCode2,
+                                valueText = "Открыть QR",
+                                valueAccent = true,
+                                onClick = {
+                                    authError = null
+                                    activeDialog = ActiveSettingsDialog.QR_AUTH
+                                },
+                            )
+                        }
+
+                        item(key = "yummy_remote_login_row") {
+                            SettingsActionRow(
+                                title = "Войти с пульта (логин или токен)",
+                                subtitle = "Ручной ввод логина и пароля, Bearer или X-Application токена",
+                                icon = Icons.AutoMirrored.Rounded.Login,
+                                valueText = "Открыть",
+                                onClick = {
+                                    authError = null
+                                    activeDialog = ActiveSettingsDialog.REMOTE_LOGIN
+                                },
+                            )
+                        }
+                    }
+
+                    authStatus?.let { status ->
+                        item(key = "auth_status") {
+                            SettingsFeedbackBanner(text = status, color = AniColors.AccentEmerald)
+                        }
+                    }
+                    authError?.let { err ->
+                        item(key = "auth_error") {
+                            SettingsFeedbackBanner(text = err, color = AniColors.AccentCoral)
+                        }
+                    }
+                }
+
+                SettingsTabSelection.PLAYER -> {
+                    val currentAspect = VideoAspectMode.fromStored(settings.aspectRatioMode)
+                    val currentSubSize = SubtitleSizePreset.fromSp(settings.subtitleSizeSp)
+                    val currentSubBg = SubtitleBgPreset.fromOpacity(settings.subtitleBgOpacity)
+
+                    item(key = "player_quality") {
+                        SettingsActionRow(
+                            title = "Качество видео по умолчанию",
+                            subtitle = "Предпочитаемое разрешение при старте серии",
+                            icon = Icons.Rounded.HighQuality,
+                            valueText = qualityLabel(settings.preferredQuality),
+                            onClick = { activeDialog = ActiveSettingsDialog.QUALITY_PICKER },
+                        )
+                    }
+
+                    item(key = "player_aspect") {
+                        SettingsActionRow(
+                            title = "Формат кадра",
+                            subtitle = "Масштабирование видео (удобно для классических 4:3 серий)",
+                            icon = Icons.Rounded.AspectRatio,
+                            valueText = currentAspect.labelRu,
+                            onClick = { activeDialog = ActiveSettingsDialog.ASPECT_PICKER },
+                        )
+                    }
+
+                    item(key = "player_skip_opening") {
+                        SettingsToggleRow(
+                            title = "Автопропуск опенингов",
+                            subtitle = "Если отключено — в плеере появляется кнопка «Пропустить опенинг»",
+                            icon = Icons.Rounded.FastForward,
+                            enabled = settings.autoSkipOpening,
+                            enabledLabel = "Авто",
+                            disabledLabel = "По кнопке",
+                            onToggle = {
+                                scope.launch {
+                                    repository.settingsStore.setAutoSkipOpening(!settings.autoSkipOpening)
+                                }
+                            },
+                        )
+                    }
+
+                    item(key = "player_auto_next") {
+                        SettingsToggleRow(
+                            title = "Автопереход на следующую серию",
+                            subtitle = "5-секундный таймер в конце серии",
+                            icon = Icons.Rounded.SkipNext,
+                            enabled = settings.autoPlayNextEpisode,
+                            onToggle = {
+                                scope.launch {
+                                    repository.settingsStore.setAutoPlayNext(!settings.autoPlayNextEpisode)
+                                }
+                            },
+                        )
+                    }
+
+                    item(key = "player_skip_fillers") {
+                        SettingsToggleRow(
+                            title = "Пропуск филлеров",
+                            subtitle = "Автоматически перепрыгивать филлерные серии в One Piece, Наруто, Блич",
+                            icon = Icons.Rounded.Tune,
+                            enabled = settings.skipFillers,
+                            onToggle = {
+                                scope.launch {
+                                    repository.settingsStore.setSkipFillers(!settings.skipFillers)
+                                }
+                            },
+                        )
+                    }
+
+                    item(key = "player_sub_size") {
+                        SettingsActionRow(
+                            title = "Размер субтитров",
+                            icon = Icons.Rounded.Subtitles,
+                            valueText = currentSubSize.labelRu,
+                            onClick = { activeDialog = ActiveSettingsDialog.SUBTITLE_SIZE_PICKER },
+                        )
+                    }
+
+                    item(key = "player_sub_bg") {
+                        SettingsActionRow(
+                            title = "Фон субтитров",
+                            icon = Icons.Rounded.Subtitles,
+                            valueText = currentSubBg.labelRu,
+                            onClick = { activeDialog = ActiveSettingsDialog.SUBTITLE_BG_PICKER },
+                        )
+                    }
+                }
+
+                SettingsTabSelection.PROVIDERS -> {
+                    item(key = "providers_hint") {
+                        Text(
+                            text = "Включённые каталоги объединяются в Главной, Поиске и Истории просмотров. Минимум один источник остаётся активным.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+
+                    items(
+                        items = repository.registry.allProviders,
+                        key = { it.id },
+                    ) { provider ->
+                        val enabled = provider.id in settings.enabledProviders
+                        val isLastEnabled = enabled && settings.enabledProviders.size <= 1
+                        SettingsProviderRow(
+                            provider = provider,
+                            enabled = enabled,
+                            isLastEnabled = isLastEnabled,
+                            onToggle = {
+                                scope.launch {
+                                    repository.settingsStore.toggleProvider(provider.id, !enabled)
+                                }
+                            },
+                        )
+                    }
+                }
+
+                SettingsTabSelection.NETWORK -> {
+                    val currentDoh = DohProvider.fromId(settings.dohProviderId)
+
+                    item(key = "network_doh") {
+                        SettingsActionRow(
+                            title = "DNS-over-HTTPS (DoH)",
+                            subtitle = "Шифрованный DNS применяется мгновенно, если провайдер ограничивает запросы",
+                            icon = Icons.Rounded.Dns,
+                            valueText = currentDoh.labelRu,
+                            valueAccent = currentDoh != DohProvider.OFF,
+                            onClick = { activeDialog = ActiveSettingsDialog.DOH_PICKER },
+                        )
+                    }
+
+                    item(key = "network_diagnostics_run") {
+                        SettingsActionRow(
+                            title = "Проверить доступность серверов",
+                            subtitle = "Диагностика API каталогов и видеобалансера Kodik",
+                            icon = Icons.Rounded.NetworkCheck,
+                            valueText = if (isRunningDiagnostics) "Проверка..." else "Запустить",
+                            valueAccent = diagnosticsResults.isEmpty(),
+                            onClick = {
+                                if (!isRunningDiagnostics) {
+                                    scope.launch {
+                                        isRunningDiagnostics = true
+                                        diagnosticsResults = NetworkDiagnostics.runDiagnostics()
+                                        isRunningDiagnostics = false
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    if (diagnosticsResults.isNotEmpty()) {
+                        item(key = "network_diagnostics_label") {
+                            Spacer(Modifier.height(4.dp))
+                            SettingsSectionLabel("Результаты диагностики")
+                        }
+
+                        val rows = diagnosticsResults.chunked(2)
+                        itemsIndexed(
+                            items = rows,
+                            key = { idx, _ -> "diag_row_$idx" },
+                        ) { _, rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                rowItems.forEach { diag ->
+                                    DiagnosticResultCard(
+                                        diag = diag,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (rowItems.size == 1) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SettingsTabSelection.UPDATES -> {
+                    item(key = "updates_version_card") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(AniColors.BgSurface)
+                                .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("AniStation TV", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "Установлена версия v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(AniColors.BgCard)
+                                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = "v${BuildConfig.VERSION_NAME}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = AniColors.AccentCyan,
+                                )
+                            }
+                        }
+                    }
+
+                    item(key = "updates_check_github") {
+                        SettingsActionRow(
+                            title = "Проверить обновления на GitHub",
+                            subtitle = "Скачивание и установка нового релиза прямо на ТВ в один клик",
+                            icon = Icons.Rounded.CloudDownload,
+                            valueText = if (isCheckingUpdate) "Проверка..." else "Проверить",
+                            valueAccent = true,
+                            onClick = {
+                                if (!isCheckingUpdate && !isDownloadingUpdate) {
+                                    scope.launch {
+                                        isCheckingUpdate = true
+                                        updateError = null
+                                        updateStatus = null
+                                        updateInfo = null
+                                        GitHubUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+                                            .onSuccess { info ->
+                                                updateInfo = info
+                                                updateStatus = if (info.hasUpdate) {
+                                                    "Доступно обновление ${info.latestTag} (текущая v${BuildConfig.VERSION_NAME})"
+                                                } else {
+                                                    "Установлена актуальная версия v${BuildConfig.VERSION_NAME} (последний релиз ${info.latestTag})"
+                                                }
+                                            }
+                                            .onFailure { err ->
+                                                updateError = err.message ?: "Не удалось проверить релизы на GitHub"
+                                            }
+                                        isCheckingUpdate = false
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    updateInfo?.takeIf { it.hasUpdate }?.let { info ->
+                        item(key = "updates_available_card") {
+                            val sizeMb = info.apkSizeBytes?.takeIf { it > 0L }?.let { bytes ->
+                                String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0))
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(AniColors.BgCard)
+                                    .border(1.5.dp, AniColors.AccentEmerald.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = buildString {
+                                        append("Новый релиз: ${info.latestTag}")
+                                        if (sizeMb != null) append(" • $sizeMb")
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = AniColors.AccentEmerald,
+                                )
+                                if (info.notes.isNotBlank()) {
+                                    Text(
+                                        text = info.notes.take(280),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+
+                                if (isDownloadingUpdate) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = downloadProgressLabel.ifBlank { "Загрузка APK с GitHub..." },
+                                            color = AniColors.AccentCyan,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(6.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(AniColors.BgObsidian),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(downloadProgress.coerceIn(0.03f, 1f))
+                                                    .height(6.dp)
+                                                    .background(AniColors.AccentCoral),
+                                            )
+                                        }
+                                    }
+                                } else if (!info.apkDownloadUrl.isNullOrBlank()) {
+                                    TvActionButton(
+                                        text = "Скачать и установить ${info.latestTag}",
+                                        icon = Icons.Rounded.SystemUpdate,
+                                        primary = true,
+                                        onClick = {
+                                            if (!isDownloadingUpdate) {
+                                                scope.launch {
+                                                    isDownloadingUpdate = true
+                                                    downloadProgress = 0f
+                                                    downloadProgressLabel = "Подключение к GitHub..."
+                                                    updateError = null
+                                                    updateStatus = null
+
+                                                    val downloadResult = GitHubUpdateChecker.downloadApk(
+                                                        downloadUrl = info.apkDownloadUrl,
+                                                        cacheDir = context.cacheDir,
+                                                        fileName = info.apkFileName ?: "AniStation-${info.latestTag}.apk",
+                                                        expectedSizeBytes = info.apkSizeBytes,
+                                                        onProgress = { downloaded, total ->
+                                                            val dlMb = downloaded / (1024.0 * 1024.0)
+                                                            val label = if (total > 0L) {
+                                                                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                                                val totMb = total / (1024.0 * 1024.0)
+                                                                String.format(Locale.US, "Загрузка %d%% (%.1f / %.1f МБ)", pct, dlMb, totMb)
+                                                            } else {
+                                                                String.format(Locale.US, "Загружено %.1f МБ...", dlMb)
+                                                            }
+                                                            val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.35f
+                                                            scope.launch {
+                                                                downloadProgress = frac
+                                                                downloadProgressLabel = label
+                                                            }
+                                                        },
+                                                    )
+
+                                                    isDownloadingUpdate = false
+                                                    downloadResult
+                                                        .onSuccess { apkFile ->
+                                                            updateStatus = "APK ${info.latestTag} загружен, запускаем системный установщик..."
+                                                            CompanionAuthServer.launchApkInstaller(context, apkFile)
+                                                                .onFailure { err ->
+                                                                    updateStatus = null
+                                                                    updateError = "Не удалось открыть установщик: ${err.message}"
+                                                                }
+                                                        }
+                                                        .onFailure { err ->
+                                                            updateError = "Ошибка загрузки с GitHub: ${err.message}"
+                                                        }
+                                                }
+                                            }
+                                        },
+                                    )
+                                } else {
+                                    Text(
+                                        text = "APK-файл ещё собирается в GitHub Actions — попробуйте проверить через пару минут или установите по Wi-Fi.",
+                                        color = AniColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "updates_wifi_qr") {
+                        SettingsActionRow(
+                            title = "Загрузить APK по Wi-Fi (QR)",
+                            subtitle = "Отправка APK с телефона или компьютера без флешек и ADB",
+                            icon = Icons.Rounded.QrCode2,
+                            valueText = "Открыть QR",
+                            onClick = { activeDialog = ActiveSettingsDialog.WIFI_UPDATER_QR },
+                        )
+                    }
+
+                    updateStatus?.let { status ->
+                        item(key = "update_status") {
+                            SettingsFeedbackBanner(text = status, color = AniColors.AccentEmerald)
+                        }
+                    }
+                    updateError?.let { err ->
+                        item(key = "update_error") {
+                            SettingsFeedbackBanner(text = err, color = AniColors.AccentGold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Isolated Dialogs (Pickers, Profiles, QR Auth, Remote Login, Wi-Fi APK Upload)
+    when (activeDialog) {
+        ActiveSettingsDialog.NONE -> Unit
+
+        ActiveSettingsDialog.QUALITY_PICKER -> {
+            SettingsOptionPickerDialog(
+                title = "Качество видео по умолчанию",
+                icon = Icons.Rounded.HighQuality,
+                options = QUALITY_OPTIONS,
+                selectedValue = settings.preferredQuality,
+                onSelect = { quality ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch { repository.settingsStore.setPreferredQuality(quality) }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.ASPECT_PICKER -> {
+            val currentAspect = VideoAspectMode.fromStored(settings.aspectRatioMode)
+            SettingsOptionPickerDialog(
+                title = "Формат кадра по умолчанию",
+                icon = Icons.Rounded.AspectRatio,
+                options = VideoAspectMode.entries.map { mode ->
+                    PickerOption(
+                        value = mode,
+                        title = mode.labelRu,
+                        subtitle = when (mode) {
+                            VideoAspectMode.FIT -> "Сохранять исходные пропорции без обрезки"
+                            VideoAspectMode.ZOOM -> "Заполнить экран 16:9 с обрезкой краёв"
+                            VideoAspectMode.FILL -> "Растянуть картинку на весь экран"
+                        },
+                    )
+                },
+                selectedValue = currentAspect,
+                onSelect = { mode ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch { repository.settingsStore.setAspectRatioMode(mode.storedValue) }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.SUBTITLE_SIZE_PICKER -> {
+            val currentSubSize = SubtitleSizePreset.fromSp(settings.subtitleSizeSp)
+            SettingsOptionPickerDialog(
+                title = "Размер субтитров",
+                icon = Icons.Rounded.Subtitles,
+                options = SubtitleSizePreset.entries.map { preset ->
+                    PickerOption(value = preset, title = preset.labelRu)
+                },
+                selectedValue = currentSubSize,
+                onSelect = { preset ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch { repository.settingsStore.setSubtitleSizeSp(preset.sp) }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.SUBTITLE_BG_PICKER -> {
+            val currentSubBg = SubtitleBgPreset.fromOpacity(settings.subtitleBgOpacity)
+            SettingsOptionPickerDialog(
+                title = "Фон субтитров",
+                icon = Icons.Rounded.Subtitles,
+                options = SubtitleBgPreset.entries.map { preset ->
+                    PickerOption(
+                        value = preset,
+                        title = preset.labelRu,
+                        subtitle = "Непрозрачность подложки: ${preset.opacityPercent}%",
+                    )
+                },
+                selectedValue = currentSubBg,
+                onSelect = { preset ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch { repository.settingsStore.setSubtitleBgOpacity(preset.opacityPercent) }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.DOH_PICKER -> {
+            val currentDoh = DohProvider.fromId(settings.dohProviderId)
+            SettingsOptionPickerDialog(
+                title = "DNS-over-HTTPS (DoH)",
+                icon = Icons.Rounded.Dns,
+                options = DohProvider.entries.map { provider ->
+                    PickerOption(
+                        value = provider,
+                        title = provider.labelRu,
+                        subtitle = provider.dohUrl ?: "Использовать DNS вашего роутера/провайдера",
+                    )
+                },
+                selectedValue = currentDoh,
+                onSelect = { provider ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch {
+                        withContext(Dispatchers.IO) {
+                            NetworkHelper.configureDoh(provider)
+                        }
+                        repository.settingsStore.setDohProviderId(provider.id)
+                    }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.PROFILE_MANAGER -> {
+            ProfileManagerDialog(
+                profiles = settings.profiles,
+                activeProfileId = activeProfile.id,
+                onSelectProfile = { profile ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch {
+                        repository.settingsStore.setActiveProfileId(profile.id)
+                        profileStatus = "Активный профиль: ${profile.name}"
+                    }
+                },
+                onDeleteProfile = { profile ->
+                    scope.launch {
+                        repository.deleteLocalProfile(profile.id)
+                        profileStatus = "Профиль «${profile.name}» удалён"
+                    }
+                },
+                onOpenCreateProfile = { activeDialog = ActiveSettingsDialog.CREATE_PROFILE },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.CREATE_PROFILE -> {
+            CreateProfileDialog(
+                onCreate = { name ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch {
+                        val created = repository.settingsStore.addProfile(name)
+                        profileStatus = "Создан и активирован профиль «${created.name}»"
+                    }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.PROFILE_MANAGER },
+            )
+        }
+
+        ActiveSettingsDialog.QR_AUTH -> {
+            QrCompanionDialog(
+                title = "Быстрый вход с телефона",
+                description = "Наведите камеру телефона на QR-код (в той же Wi-Fi сети) и введите логин или Bearer токен с телефона.",
+                qrBitmap = qrBitmap,
+                url = serverState.url,
+                statusMessage = serverState.statusMessage,
+                errorMessage = serverState.error,
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.WIFI_UPDATER_QR -> {
+            QrCompanionDialog(
+                title = "Загрузка APK по Wi-Fi",
+                description = "Отсканируйте QR-код или откройте адрес ниже в браузере в той же Wi-Fi сети и выберите .apk файл — установщик откроется автоматически.",
+                qrBitmap = updaterQrBitmap,
+                url = updaterUrl,
+                statusMessage = serverState.statusMessage,
+                errorMessage = serverState.error,
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.REMOTE_LOGIN -> {
+            RemoteLoginDialog(
+                initialAppToken = settings.yummyAppToken,
+                onSubmit = { useTokenMode, login, password, bearer, appToken ->
+                    val res = if (useTokenMode) {
+                        repository.loginYummyWithToken(bearer, appToken.ifBlank { null })
+                    } else {
+                        repository.loginYummy(login, password, appToken.ifBlank { null })
+                    }
+                    res.onSuccess { acc ->
+                        authError = null
+                        authStatus = "Добро пожаловать, ${acc.nickname}!"
+                        activeDialog = ActiveSettingsDialog.NONE
+                    }
+                    res.exceptionOrNull()?.message
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeaderStatusBadge(
+    dotColor: Color,
+    text: String,
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(AniColors.BgSurface)
+            .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(999.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = AniColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun SettingsCategoryTab(
+    title: String,
+    icon: ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.03f else 1f, tween(120), label = "tabScale")
+
+    val bg by animateColorAsState(
+        targetValue = when {
+            focused -> Color.White
+            selected -> AniColors.AccentCoralSoft
+            else -> AniColors.BgSurface
+        },
+        animationSpec = tween(120),
+        label = "tabBg",
+    )
+    val contentColor = when {
+        focused -> AniColors.BgObsidian
+        selected -> AniColors.AccentCoral
+        else -> AniColors.TextSecondary
+    }
+    val borderColor = when {
+        focused -> Color.White
+        selected -> AniColors.AccentCoral
+        else -> AniColors.BorderSubtle
+    }
+
+    Row(
+        modifier = modifier
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = contentColor,
+            modifier = Modifier.size(17.dp),
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text = title,
+            fontSize = 13.sp,
+            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun SettingsSectionLabel(text: String) {
+    Text(
+        text = text.uppercase(Locale.getDefault()),
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.8.sp,
+        color = AniColors.TextMuted,
+        modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun SettingsFeedbackBanner(
+    text: String,
+    color: Color,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(color.copy(alpha = 0.14f))
+            .border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text = text,
+            color = color,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+@Composable
+private fun SettingsActionRow(
+    title: String,
+    onClick: () -> Unit,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    valueText: String? = null,
+    valueAccent: Boolean = false,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.015f else 1f, tween(120), label = "rowScale")
+
+    val bg by animateColorAsState(
+        targetValue = if (focused) Color.White else AniColors.BgSurface,
+        animationSpec = tween(120),
+        label = "rowBg",
+    )
+    val borderColor = if (focused) Color.White else AniColors.BorderSubtle
+    val titleColor = if (focused) AniColors.BgObsidian else AniColors.TextPrimary
+    val subtitleColor = if (focused) AniColors.BgSurface.copy(alpha = 0.78f) else AniColors.TextSecondary
+    val iconTint = if (focused) AniColors.BgObsidian else AniColors.AccentCoral
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .background(bg)
+            .border(1.5.dp, borderColor, RoundedCornerShape(16.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (icon != null) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (focused) AniColors.BgObsidian.copy(alpha = 0.08f) else AniColors.BgCard),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = subtitleColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.width(16.dp))
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (!valueText.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(
+                            when {
+                                focused && valueAccent -> AniColors.AccentCoral
+                                focused -> AniColors.BgObsidian.copy(alpha = 0.1f)
+                                valueAccent -> AniColors.AccentCoralSoft
+                                else -> AniColors.BgCard
+                            },
+                        )
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = valueText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            focused && valueAccent -> Color.White
+                            focused -> AniColors.BgObsidian
+                            valueAccent -> AniColors.AccentCoral
+                            else -> AniColors.TextPrimary
+                        },
+                        maxLines = 1,
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = if (focused) AniColors.BgObsidian else AniColors.TextMuted,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    title: String,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    enabledLabel: String = "Вкл",
+    disabledLabel: String = "Выкл",
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.015f else 1f, tween(120), label = "toggleRowScale")
+
+    val bg by animateColorAsState(
+        targetValue = if (focused) Color.White else AniColors.BgSurface,
+        animationSpec = tween(120),
+        label = "toggleRowBg",
+    )
+    val borderColor = if (focused) Color.White else AniColors.BorderSubtle
+    val titleColor = if (focused) AniColors.BgObsidian else AniColors.TextPrimary
+    val subtitleColor = if (focused) AniColors.BgSurface.copy(alpha = 0.78f) else AniColors.TextSecondary
+    val iconTint = if (focused) AniColors.BgObsidian else AniColors.AccentCoral
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .background(bg)
+            .border(1.5.dp, borderColor, RoundedCornerShape(16.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onToggle)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (icon != null) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (focused) AniColors.BgObsidian.copy(alpha = 0.08f) else AniColors.BgCard),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = subtitleColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.width(16.dp))
+
+        ToggleStatePill(
+            enabled = enabled,
+            focused = focused,
+            enabledLabel = enabledLabel,
+            disabledLabel = disabledLabel,
+        )
+    }
+}
+
+@Composable
+private fun ToggleStatePill(
+    enabled: Boolean,
+    focused: Boolean,
+    enabledLabel: String = "Вкл",
+    disabledLabel: String = "Выкл",
+) {
+    val pillBg = when {
+        enabled && focused -> AniColors.AccentEmerald
+        enabled -> AniColors.AccentEmerald.copy(alpha = 0.18f)
+        focused -> AniColors.BgObsidian.copy(alpha = 0.12f)
+        else -> AniColors.BgCard
+    }
+    val dotColor = when {
+        enabled && focused -> Color.White
+        enabled -> AniColors.AccentEmerald
+        focused -> AniColors.BgSurface
+        else -> AniColors.TextMuted
+    }
+    val textColor = when {
+        enabled && focused -> Color.White
+        enabled -> AniColors.AccentEmerald
+        focused -> AniColors.BgObsidian
+        else -> AniColors.TextSecondary
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(pillBg)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Text(
+            text = if (enabled) enabledLabel else disabledLabel,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = textColor,
+        )
+    }
+}
+
+@Composable
+private fun SettingsProviderRow(
+    provider: AnimeProvider,
+    enabled: Boolean,
+    isLastEnabled: Boolean,
+    onToggle: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.015f else 1f, tween(120), label = "provScale")
+    val accent = Color(provider.accentColorHex)
+
+    val bg by animateColorAsState(
+        targetValue = if (focused) Color.White else AniColors.BgSurface,
+        animationSpec = tween(120),
+        label = "provBg",
+    )
+    val borderColor = when {
+        focused -> Color.White
+        enabled -> accent.copy(alpha = 0.55f)
+        else -> AniColors.BorderSubtle
+    }
+    val titleColor = if (focused) AniColors.BgObsidian else AniColors.TextPrimary
+    val subtitleColor = if (focused) AniColors.BgSurface.copy(alpha = 0.78f) else AniColors.TextSecondary
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .background(bg)
+            .border(1.5.dp, borderColor, RoundedCornerShape(16.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onToggle)
+            .padding(horizontal = 18.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(accent),
+                )
+                Text(
+                    text = provider.displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = titleColor,
+                )
+                if (provider.supportsAccountSync) {
+                    Text(
+                        text = "• Синхронизация аккаунта",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (focused) AniColors.AccentCoral else AniColors.AccentGold,
+                    )
+                }
+            }
+            Text(
+                text = if (isLastEnabled) {
+                    "${provider.description} (единственный активный источник)"
+                } else {
+                    provider.description
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = subtitleColor,
+            )
+        }
+        Spacer(Modifier.width(16.dp))
+        ToggleStatePill(
+            enabled = enabled,
+            focused = focused,
+            enabledLabel = "Включён",
+            disabledLabel = "Выключен",
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticResultCard(
+    diag: EndpointDiagnostic,
+    modifier: Modifier = Modifier,
+) {
+    val statusColor = if (diag.reachable) AniColors.AccentEmerald else AniColors.AccentCoral
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(AniColors.BgSurface)
+            .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(statusColor),
+                )
+                Text(
+                    text = diag.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = "${diag.latencyMs} мс",
+                color = AniColors.TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = if (diag.reachable) diag.host else "${diag.host} • ${diag.error ?: "недоступен"}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (diag.reachable) AniColors.TextSecondary else AniColors.AccentCoral,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(statusColor.copy(alpha = 0.16f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = diag.httpCode?.let { "HTTP $it" } ?: "Ошибка",
+                    color = statusColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> SettingsOptionPickerDialog(
+    title: String,
+    icon: ImageVector,
+    options: List<PickerOption<T>>,
+    selectedValue: T,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val selectedIndex = options.indexOfFirst { it.value == selectedValue }.coerceAtLeast(0)
+        val listState = rememberLazyListState()
+        val itemRequesters = remember(options.size) { List(options.size) { FocusRequester() } }
+
+        LaunchedEffect(options.size, selectedIndex) {
+            if (options.isEmpty()) return@LaunchedEffect
+            listState.scrollToItem((selectedIndex - 1).coerceAtLeast(0))
+            withFrameNanos {}
+            runCatching { itemRequesters[selectedIndex].requestFocus() }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(560.dp)
+                    .heightIn(max = 460.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = AniColors.AccentCoral,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(text = title, style = MaterialTheme.typography.headlineSmall)
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(
+                        items = options,
+                        key = { idx, opt -> "${opt.title}_$idx" },
+                    ) { idx, option ->
+                        PickerOptionRow(
+                            title = option.title,
+                            subtitle = option.subtitle,
+                            selected = option.value == selectedValue,
+                            focusRequester = itemRequesters[idx],
+                            onClick = { onSelect(option.value) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PickerOptionRow(
+    title: String,
+    subtitle: String?,
+    selected: Boolean,
+    focusRequester: FocusRequester,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "pickerScale")
+
+    val bg by animateColorAsState(
+        targetValue = when {
+            focused -> Color.White
+            selected -> AniColors.AccentCoralSoft
+            else -> AniColors.BgCard
+        },
+        animationSpec = tween(120),
+        label = "pickerBg",
+    )
+    val borderColor = when {
+        focused -> Color.White
+        selected -> AniColors.AccentCoral
+        else -> AniColors.BorderSubtle
+    }
+    val titleColor = if (focused) AniColors.BgObsidian else AniColors.TextPrimary
+    val subColor = if (focused) AniColors.BgSurface.copy(alpha = 0.78f) else AniColors.TextSecondary
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .focusRequester(focusRequester)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .border(1.5.dp, borderColor, RoundedCornerShape(14.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = subColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (selected) {
+            Spacer(Modifier.width(12.dp))
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = if (focused) AniColors.AccentCoral else AniColors.AccentCoral,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileManagerDialog(
+    profiles: List<LocalProfile>,
+    activeProfileId: String,
+    onSelectProfile: (LocalProfile) -> Unit,
+    onDeleteProfile: (LocalProfile) -> Unit,
+    onOpenCreateProfile: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val selectedIndex = profiles.indexOfFirst { it.id == activeProfileId }.coerceAtLeast(0)
+        val listState = rememberLazyListState()
+        val itemRequesters = remember(profiles.size) { List(profiles.size) { FocusRequester() } }
+
+        LaunchedEffect(profiles.size, selectedIndex) {
+            if (profiles.isEmpty()) return@LaunchedEffect
+            listState.scrollToItem((selectedIndex - 1).coerceAtLeast(0))
+            withFrameNanos {}
+            runCatching { itemRequesters[selectedIndex].requestFocus() }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(580.dp)
+                    .heightIn(max = 470.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Group,
+                            contentDescription = null,
+                            tint = AniColors.AccentCoral,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text("Профили зрителей", style = MaterialTheme.typography.headlineSmall)
+                    }
+                    Text(
+                        text = "Всего: ${profiles.size}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextMuted,
+                    )
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    itemsIndexed(
+                        items = profiles,
+                        key = { _, p -> p.id },
+                    ) { idx, profile ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PickerOptionRow(
+                                title = profile.name,
+                                subtitle = if (profile.id == AppSettings.DEFAULT_PROFILE_ID) "Базовый профиль" else null,
+                                selected = profile.id == activeProfileId,
+                                focusRequester = itemRequesters[idx],
+                                onClick = { onSelectProfile(profile) },
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (profile.id != AppSettings.DEFAULT_PROFILE_ID) {
+                                TvActionButton(
+                                    text = "Удалить",
+                                    icon = Icons.Rounded.DeleteOutline,
+                                    onClick = { onDeleteProfile(profile) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TvActionButton(
+                        text = "Новый профиль",
+                        icon = Icons.Rounded.PersonAdd,
+                        primary = true,
+                        onClick = onOpenCreateProfile,
+                    )
+                    TvActionButton(
+                        text = "Закрыть",
+                        onClick = onDismiss,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreateProfileDialog(
+    onCreate: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var customName by remember { mutableStateOf("") }
+    val firstPresetRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        runCatching { firstPresetRequester.requestFocus() }
     }
 
     val tvFieldColors = OutlinedTextFieldDefaults.colors(
@@ -176,983 +1947,326 @@ fun AccountSettingsScreen(
         unfocusedTextColor = Color.White,
     )
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(AniColors.BgObsidian),
-        contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        item(key = "title") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Аккаунт и настройки", style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    text = "AniStation v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AniColors.TextMuted,
-                )
-            }
-        }
-
-        // 1. YummyAnime Account Section
-        item(key = "yummy_account") {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C)),
+            contentAlignment = Alignment.Center,
+        ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .width(560.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .background(AniColors.BgSurface)
-                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Icon(Icons.Rounded.Person, null, tint = AniColors.AccentCoral)
-                    Text("Аккаунт YummyAnime (yummyani.me)", style = MaterialTheme.typography.headlineSmall)
-                }
-
-                if (account.isLoggedIn) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                            if (account.avatarUrl.isNotBlank()) {
-                                AsyncImage(
-                                    model = account.avatarUrl,
-                                    contentDescription = account.nickname,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .border(2.dp, AniColors.AccentCoral, CircleShape),
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(AniColors.AccentCoralSoft),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Rounded.Person, null, tint = AniColors.AccentCoral, modifier = Modifier.size(34.dp))
-                                }
-                            }
-                            Column {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(account.nickname, style = MaterialTheme.typography.headlineSmall)
-                                    Icon(Icons.Rounded.CheckCircle, null, tint = AniColors.AccentEmerald, modifier = Modifier.size(20.dp))
-                                }
-                                Text("ID: ${account.userId} • Облачная синхронизация серий и списков активна", style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            TvActionButton(
-                                text = if (isBusy) "Синхронизация..." else "Синхронизировать",
-                                icon = Icons.Rounded.Sync,
-                                primary = true,
-                                onClick = {
-                                    scope.launch {
-                                        isBusy = true
-                                        authError = null
-                                        repository.syncYummyCloudData()
-                                            .onSuccess { authStatus = it }
-                                            .onFailure { authError = it.message }
-                                        isBusy = false
-                                    }
-                                },
-                            )
-                            TvActionButton(
-                                text = "Выйти",
-                                icon = Icons.AutoMirrored.Rounded.Logout,
-                                onClick = {
-                                    scope.launch {
-                                        repository.logoutYummy()
-                                        authStatus = "Вы вышли из аккаунта"
-                                    }
-                                },
-                            )
-                        }
-                    }
-                } else {
-                    // Dual-mode TV login: QR Code Companion (left) + Remote Fallback (right)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(24.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        // Left: QR Companion Card
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(AniColors.BgCard)
-                                .border(1.dp, AniColors.AccentCoral.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Rounded.QrCode2, null, tint = AniColors.AccentCoral)
-                                Text("Быстрый вход с телефона", style = MaterialTheme.typography.titleMedium)
-                            }
-                            Text(
-                                text = "Наведите камеру телефона на QR-код (в той же Wi-Fi сети) и введите логин или токен с телефона.",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            if (qrBitmap != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(Color.White)
-                                        .padding(10.dp),
-                                ) {
-                                    Image(
-                                        bitmap = qrBitmap.asImageBitmap(),
-                                        contentDescription = "QR код входа",
-                                        modifier = Modifier.size(185.dp),
-                                    )
-                                }
-                                Text(
-                                    text = serverState.url,
-                                    color = AniColors.AccentCyan,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                )
-                            } else {
-                                Text(
-                                    text = serverState.error ?: "Запуск локального сервера входа...",
-                                    color = AniColors.TextSecondary,
-                                    fontSize = 13.sp,
-                                )
-                            }
-                            if (serverState.statusMessage.isNotBlank()) {
-                                Text(serverState.statusMessage, fontSize = 12.sp, color = AniColors.AccentGold)
-                            }
-                        }
-
-                        // Right: Direct Remote Input Fallback
-                        Column(
-                            modifier = Modifier
-                                .weight(1.15f)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(AniColors.BgCard)
-                                .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(16.dp))
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text("Вход с пульта ТВ", style = MaterialTheme.typography.titleMedium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TvChip("Логин и пароль", selected = !useTokenMode, onClick = { useTokenMode = false })
-                                TvChip("Bearer токен", selected = useTokenMode, onClick = { useTokenMode = true })
-                            }
-
-                            if (!useTokenMode) {
-                                OutlinedTextField(
-                                    value = manualLogin,
-                                    onValueChange = { manualLogin = it },
-                                    label = { Text("Логин или Email") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = tvFieldColors,
-                                )
-                                OutlinedTextField(
-                                    value = manualPassword,
-                                    onValueChange = { manualPassword = it },
-                                    label = { Text("Пароль") },
-                                    singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = tvFieldColors,
-                                )
-                            } else {
-                                OutlinedTextField(
-                                    value = manualBearer,
-                                    onValueChange = { manualBearer = it },
-                                    label = { Text("Bearer токен пользователя") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    colors = tvFieldColors,
-                                )
-                            }
-
-                            OutlinedTextField(
-                                value = manualAppToken,
-                                onValueChange = { manualAppToken = it },
-                                label = { Text("X-Application токен (опционально)") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth(),
-                                colors = tvFieldColors,
-                            )
-
-                            TvActionButton(
-                                text = if (isBusy) "Подключение..." else "Войти в YummyAnime",
-                                icon = Icons.AutoMirrored.Rounded.Login,
-                                primary = true,
-                                onClick = {
-                                    if (!isBusy) {
-                                        scope.launch {
-                                            isBusy = true
-                                            authError = null
-                                            authStatus = null
-                                            val res = if (useTokenMode) {
-                                                repository.loginYummyWithToken(manualBearer, manualAppToken.ifBlank { null })
-                                            } else {
-                                                repository.loginYummy(manualLogin, manualPassword, manualAppToken.ifBlank { null })
-                                            }
-                                            res.onSuccess { acc ->
-                                                authStatus = "Добро пожаловать, ${acc.nickname}!"
-                                            }.onFailure { err ->
-                                                authError = err.message ?: "Ошибка входа"
-                                            }
-                                            isBusy = false
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-
-                authStatus?.let { Text(it, color = AniColors.AccentEmerald, fontWeight = FontWeight.SemiBold) }
-                authError?.let { Text(it, color = AniColors.AccentCoral, fontWeight = FontWeight.SemiBold) }
-            }
-        }
-
-        // 2. Multi-Source Catalog Providers Section
-        item(key = "providers_settings") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(AniColors.BgSurface)
-                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
+                    .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Text("Источники каталогов (модульная система)", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "Включайте нужные каталоги — они объединяются в Главной, Поиске и Истории просмотров.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-
-                repository.registry.allProviders.forEach { provider ->
-                    val enabled = provider.id in settings.enabledProviders
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(AniColors.BgCard)
-                            .border(1.dp, if (enabled) Color(provider.accentColorHex).copy(alpha = 0.6f) else AniColors.BorderSubtle, RoundedCornerShape(14.dp))
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(10.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(provider.accentColorHex)),
-                                )
-                                Text(provider.displayName, style = MaterialTheme.typography.titleMedium)
-                                if (provider.supportsAccountSync) {
-                                    Text("• Синхронизация аккаунта", fontSize = 12.sp, color = AniColors.AccentGold)
-                                }
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Text(provider.description, style = MaterialTheme.typography.bodyMedium)
-                        }
-                        Spacer(Modifier.width(16.dp))
-                        TvActionButton(
-                            text = if (enabled) "Включён" else "Выключен",
-                            selected = enabled,
-                            primary = enabled,
-                            onClick = {
-                                scope.launch {
-                                    repository.settingsStore.toggleProvider(provider.id, !enabled)
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. Player Preferences Section
-        item(key = "player_settings") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(AniColors.BgSurface)
-                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Text("Настройки видеоплеера", style = MaterialTheme.typography.headlineSmall)
-
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Качество видео по умолчанию", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(0 to "Авто", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p").forEach { (q, label) ->
-                            TvChip(
-                                text = label,
-                                selected = settings.preferredQuality == q,
-                                onClick = { scope.launch { repository.settingsStore.setPreferredQuality(q) } },
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column {
-                        Text("Автопропуск опенингов", style = MaterialTheme.typography.titleMedium)
-                        Text("Если отключено — в плеере появляется кнопка «Пропустить опенинг»", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    TvActionButton(
-                        text = if (settings.autoSkipOpening) "Включён" else "По кнопке",
-                        selected = settings.autoSkipOpening,
-                        onClick = { scope.launch { repository.settingsStore.setAutoSkipOpening(!settings.autoSkipOpening) } },
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Автопереход на следующую серию", style = MaterialTheme.typography.titleMedium)
-                        Text("5-секундный таймер в конце серии", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Spacer(Modifier.width(16.dp))
-                    TvActionButton(
-                        text = if (settings.autoPlayNextEpisode) "Включён" else "Выключен",
-                        selected = settings.autoPlayNextEpisode,
-                        onClick = { scope.launch { repository.settingsStore.setAutoPlayNext(!settings.autoPlayNextEpisode) } },
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Формат кадра по умолчанию", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val currentAspect = VideoAspectMode.fromStored(settings.aspectRatioMode)
-                        VideoAspectMode.entries.forEach { mode ->
-                            TvChip(
-                                text = mode.shortLabel,
-                                selected = currentAspect == mode,
-                                onClick = { scope.launch { repository.settingsStore.setAspectRatioMode(mode.storedValue) } },
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Пропуск филлеров", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Автоматически перепрыгивать филлерные серии в One Piece, Наруто, Блич",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    }
-                    Spacer(Modifier.width(16.dp))
-                    TvActionButton(
-                        text = if (settings.skipFillers) "Включён" else "Выключен",
-                        selected = settings.skipFillers,
-                        onClick = { scope.launch { repository.settingsStore.setSkipFillers(!settings.skipFillers) } },
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Размер субтитров", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val currentSubSize = SubtitleSizePreset.fromSp(settings.subtitleSizeSp)
-                        SubtitleSizePreset.entries.forEach { preset ->
-                            TvChip(
-                                text = preset.labelRu,
-                                selected = currentSubSize == preset,
-                                onClick = { scope.launch { repository.settingsStore.setSubtitleSizeSp(preset.sp) } },
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Фон субтитров", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val currentSubBg = SubtitleBgPreset.fromOpacity(settings.subtitleBgOpacity)
-                        SubtitleBgPreset.entries.forEach { preset ->
-                            TvChip(
-                                text = preset.labelRu,
-                                selected = currentSubBg == preset,
-                                onClick = { scope.launch { repository.settingsStore.setSubtitleBgOpacity(preset.opacityPercent) } },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 4. Local Viewer Profiles Section (#15)
-        item(key = "profiles_settings") {
-            val activeProfile = settings.activeProfile
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(AniColors.BgSurface)
-                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(Icons.Rounded.Group, null, tint = AniColors.AccentCoral)
-                        Text("Профили зрителей", style = MaterialTheme.typography.headlineSmall)
-                    }
-                    Text(
-                        text = "Активен: ${activeProfile.name}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = AniColors.AccentCyan,
-                    )
-                }
-
-                Text(
-                    text = "Для каждого профиля хранится своя история просмотров, отметки серий и личная библиотека.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    settings.profiles.forEach { profile ->
-                        TvChip(
-                            text = profile.name,
-                            selected = profile.id == activeProfile.id,
-                            onClick = {
-                                scope.launch {
-                                    repository.settingsStore.setActiveProfileId(profile.id)
-                                    profileStatus = "Активный профиль: ${profile.name}"
-                                }
-                            },
-                        )
-                    }
-                }
-
-                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Icon(Icons.Rounded.PersonAdd, null, tint = AniColors.AccentCoral)
+                    Text("Новый профиль", style = MaterialTheme.typography.headlineSmall)
+                }
+
+                Text(
+                    text = "Выберите быстрый шаблон или введите своё имя профиля:",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvActionButton(
                         text = "+ Детский",
                         icon = Icons.Rounded.PersonAdd,
-                        onClick = {
-                            scope.launch {
-                                val created = repository.settingsStore.addProfile("Детский")
-                                profileStatus = "Создан и активирован профиль «${created.name}»"
-                            }
-                        },
+                        modifier = Modifier.focusRequester(firstPresetRequester),
+                        onClick = { onCreate("Детский") },
                     )
                     TvActionButton(
                         text = "+ Второй зритель",
                         icon = Icons.Rounded.PersonAdd,
-                        onClick = {
-                            scope.launch {
-                                val created = repository.settingsStore.addProfile("Второй зритель")
-                                profileStatus = "Создан и активирован профиль «${created.name}»"
-                            }
-                        },
+                        onClick = { onCreate("Второй зритель") },
                     )
-                    if (activeProfile.id != AppSettings.DEFAULT_PROFILE_ID) {
-                        TvActionButton(
-                            text = "Удалить текущий",
-                            icon = Icons.Rounded.DeleteOutline,
-                            onClick = {
-                                scope.launch {
-                                    val removedName = activeProfile.name
-                                    repository.deleteLocalProfile(activeProfile.id)
-                                    profileStatus = "Профиль «$removedName» удалён"
-                                }
-                            },
-                        )
-                    }
                 }
 
-                Row(
+                OutlinedTextField(
+                    value = customName,
+                    onValueChange = { customName = it },
+                    label = { Text("Своё имя профиля") },
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    OutlinedTextField(
-                        value = newProfileName,
-                        onValueChange = { newProfileName = it },
-                        label = { Text("Своё имя профиля") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        colors = tvFieldColors,
-                    )
-                    TvActionButton(
-                        text = "+ Создать",
-                        primary = true,
-                        onClick = {
-                            val trimmed = newProfileName.trim()
-                            if (trimmed.isNotBlank()) {
-                                scope.launch {
-                                    val created = repository.settingsStore.addProfile(trimmed)
-                                    newProfileName = ""
-                                    profileStatus = "Создан и активирован профиль «${created.name}»"
-                                }
-                            }
-                        },
-                    )
-                }
-
-                profileStatus?.let { status ->
-                    Text(status, color = AniColors.AccentEmerald, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-
-        // 5. Wi-Fi APK Updater & GitHub Release Check Section (#13)
-        item(key = "updates_settings") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(AniColors.BgSurface)
-                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(Icons.Rounded.SystemUpdate, null, tint = AniColors.AccentCoral)
-                        Text("Обновление приложения", style = MaterialTheme.typography.headlineSmall)
-                    }
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = AniColors.TextSecondary,
-                    )
-                }
-
-                Text(
-                    text = "Отправляйте новый APK прямо с телефона или Mac в локальной Wi-Fi сети без флешек и ADB, либо проверяйте релизы на GitHub.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    colors = tvFieldColors,
                 )
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     TvActionButton(
-                        text = if (showWifiUpdaterQr) "Скрыть QR загрузки APK" else "Загрузить APK по Wi-Fi (QR)",
-                        icon = Icons.Rounded.QrCode2,
-                        primary = !showWifiUpdaterQr,
-                        selected = showWifiUpdaterQr,
-                        onClick = { showWifiUpdaterQr = !showWifiUpdaterQr },
-                    )
-                    TvActionButton(
-                        text = if (isCheckingUpdate) "Проверка GitHub..." else "Проверить обновления на GitHub",
-                        icon = Icons.Rounded.CloudDownload,
+                        text = "Создать",
+                        primary = true,
                         onClick = {
-                            if (!isCheckingUpdate && !isDownloadingUpdate) {
-                                scope.launch {
-                                    isCheckingUpdate = true
-                                    updateError = null
-                                    updateStatus = null
-                                    updateInfo = null
-                                    GitHubUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
-                                        .onSuccess { info ->
-                                            updateInfo = info
-                                            updateStatus = if (info.hasUpdate) {
-                                                "Доступно обновление ${info.latestTag} (текущая v${BuildConfig.VERSION_NAME})"
-                                            } else {
-                                                "Установлена актуальная версия v${BuildConfig.VERSION_NAME} (последний релиз ${info.latestTag})"
-                                            }
-                                        }
-                                        .onFailure { err ->
-                                            updateError = err.message ?: "Не удалось проверить релизы на GitHub"
-                                        }
-                                    isCheckingUpdate = false
-                                }
+                            val trimmed = customName.trim()
+                            if (trimmed.isNotBlank()) {
+                                onCreate(trimmed)
                             }
                         },
                     )
-                }
-
-                if (showWifiUpdaterQr) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(AniColors.BgCard)
-                            .border(1.dp, AniColors.AccentCoral.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                            .padding(20.dp),
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (updaterQrBitmap != null) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color.White)
-                                    .padding(10.dp),
-                            ) {
-                                Image(
-                                    bitmap = updaterQrBitmap.asImageBitmap(),
-                                    contentDescription = "QR код загрузки APK по Wi-Fi",
-                                    modifier = Modifier.size(168.dp),
-                                )
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text("Загрузка APK с телефона или компьютера", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "Отсканируйте QR-код или откройте адрес ниже в браузере в той же Wi-Fi сети и выберите .apk файл — установщик на ТВ откроется автоматически.",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                            if (updaterUrl.isNotBlank()) {
-                                Text(
-                                    text = updaterUrl,
-                                    color = AniColors.AccentCyan,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp,
-                                )
-                            } else {
-                                Text(
-                                    text = serverState.error ?: "Запуск локального Wi-Fi сервера...",
-                                    color = AniColors.TextSecondary,
-                                    fontSize = 13.sp,
-                                )
-                            }
-                            if (serverState.statusMessage.isNotBlank()) {
-                                Text(
-                                    text = serverState.statusMessage,
-                                    color = AniColors.AccentGold,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                            serverState.error?.let { err ->
-                                Text(
-                                    text = err,
-                                    color = AniColors.AccentCoral,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                updateInfo?.takeIf { it.hasUpdate }?.let { info ->
-                    val sizeMb = info.apkSizeBytes?.takeIf { it > 0L }?.let { bytes ->
-                        String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0))
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(AniColors.BgCard)
-                            .border(1.dp, AniColors.AccentEmerald.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = buildString {
-                                append("Новый релиз: ${info.latestTag}")
-                                if (sizeMb != null) append(" • $sizeMb")
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = AniColors.AccentEmerald,
-                        )
-                        if (info.notes.isNotBlank()) {
-                            Text(
-                                text = info.notes.take(280),
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        if (isDownloadingUpdate) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    text = downloadProgressLabel.ifBlank { "Загрузка APK с GitHub..." },
-                                    color = AniColors.AccentCyan,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(AniColors.BgObsidian),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(downloadProgress.coerceIn(0.03f, 1f))
-                                            .height(6.dp)
-                                            .background(AniColors.AccentCoral),
-                                    )
-                                }
-                            }
-                        } else if (!info.apkDownloadUrl.isNullOrBlank()) {
-                            TvActionButton(
-                                text = "Скачать и установить ${info.latestTag}",
-                                icon = Icons.Rounded.SystemUpdate,
-                                primary = true,
-                                onClick = {
-                                    if (!isDownloadingUpdate) {
-                                        scope.launch {
-                                            isDownloadingUpdate = true
-                                            downloadProgress = 0f
-                                            downloadProgressLabel = "Подключение к GitHub..."
-                                            updateError = null
-                                            updateStatus = null
-
-                                            val downloadResult = GitHubUpdateChecker.downloadApk(
-                                                downloadUrl = info.apkDownloadUrl,
-                                                cacheDir = context.cacheDir,
-                                                fileName = info.apkFileName ?: "AniStation-${info.latestTag}.apk",
-                                                expectedSizeBytes = info.apkSizeBytes,
-                                                onProgress = { downloaded, total ->
-                                                    val dlMb = downloaded / (1024.0 * 1024.0)
-                                                    val label = if (total > 0L) {
-                                                        val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                                                        val totMb = total / (1024.0 * 1024.0)
-                                                        String.format(Locale.US, "Загрузка %d%% (%.1f / %.1f МБ)", pct, dlMb, totMb)
-                                                    } else {
-                                                        String.format(Locale.US, "Загружено %.1f МБ...", dlMb)
-                                                    }
-                                                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.35f
-                                                    scope.launch {
-                                                        downloadProgress = frac
-                                                        downloadProgressLabel = label
-                                                    }
-                                                },
-                                            )
-
-                                            isDownloadingUpdate = false
-                                            downloadResult
-                                                .onSuccess { apkFile ->
-                                                    updateStatus = "APK ${info.latestTag} загружен, запускаем системный установщик..."
-                                                    CompanionAuthServer.launchApkInstaller(context, apkFile)
-                                                        .onFailure { err ->
-                                                            updateStatus = null
-                                                            updateError = "Не удалось открыть установщик: ${err.message}"
-                                                        }
-                                                }
-                                                .onFailure { err ->
-                                                    updateError = "Ошибка загрузки с GitHub: ${err.message}"
-                                                }
-                                        }
-                                    }
-                                },
-                            )
-                        } else {
-                            Text(
-                                text = "APK-файл ещё собирается в GitHub Actions — попробуйте проверить через пару минут или установите по Wi-Fi.",
-                                color = AniColors.TextSecondary,
-                                fontSize = 12.sp,
-                            )
-                        }
-                    }
-                }
-
-                updateStatus?.let { status ->
-                    Text(status, color = AniColors.AccentEmerald, fontWeight = FontWeight.SemiBold)
-                }
-                updateError?.let { err ->
-                    Text(err, color = AniColors.AccentGold, fontWeight = FontWeight.SemiBold)
+                    TvActionButton(
+                        text = "Назад",
+                        onClick = onDismiss,
+                    )
                 }
             }
         }
+    }
+}
 
-        // 6. Network, DNS-over-HTTPS & Diagnostics Section (#14)
-        item(key = "network_diagnostics") {
-            val currentDoh = DohProvider.fromId(settings.dohProviderId)
+@Composable
+private fun QrCompanionDialog(
+    title: String,
+    description: String,
+    qrBitmap: android.graphics.Bitmap?,
+    url: String,
+    statusMessage: String,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+) {
+    val closeRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        runCatching { closeRequester.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C)),
+            contentAlignment = Alignment.Center,
+        ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .width(660.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .background(AniColors.BgSurface)
-                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(20.dp))
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .border(1.5.dp, AniColors.AccentCoral.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                    .padding(26.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(Icons.Rounded.Dns, null, tint = AniColors.AccentCoral)
-                    Text("Сеть, DNS-over-HTTPS и диагностика", style = MaterialTheme.typography.headlineSmall)
+                    Icon(Icons.Rounded.QrCode2, null, tint = AniColors.AccentCoral)
+                    Text(title, style = MaterialTheme.typography.headlineSmall)
                 }
 
-                Text(
-                    text = "Если провайдер ограничивает или замедляет DNS-запросы, переключитесь на шифрованный DNS-over-HTTPS — настройка применяется мгновенно.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (qrBitmap != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White)
+                                .padding(12.dp),
+                        ) {
+                            Image(
+                                bitmap = qrBitmap.asImageBitmap(),
+                                contentDescription = title,
+                                modifier = Modifier.size(196.dp),
+                            )
+                        }
+                    }
 
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("DNS-over-HTTPS (DoH)", style = MaterialTheme.typography.titleMedium)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        DohProvider.entries.forEach { provider ->
-                            TvChip(
-                                text = provider.labelRu,
-                                selected = currentDoh == provider,
-                                onClick = {
-                                    scope.launch {
-                                        withContext(Dispatchers.IO) {
-                                            NetworkHelper.configureDoh(provider)
-                                        }
-                                        repository.settingsStore.setDohProviderId(provider.id)
-                                    }
-                                },
+                        Text(description, style = MaterialTheme.typography.bodyMedium)
+                        if (url.isNotBlank()) {
+                            Text(
+                                text = url,
+                                color = AniColors.AccentCyan,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                            )
+                        } else {
+                            Text(
+                                text = errorMessage ?: "Запуск локального Wi-Fi сервера...",
+                                color = AniColors.TextSecondary,
+                                fontSize = 13.sp,
+                            )
+                        }
+                        if (statusMessage.isNotBlank()) {
+                            Text(
+                                text = statusMessage,
+                                color = AniColors.AccentGold,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        if (!errorMessage.isNullOrBlank() && url.isNotBlank()) {
+                            Text(
+                                text = errorMessage,
+                                color = AniColors.AccentCoral,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
                             )
                         }
                     }
                 }
 
-                TvActionButton(
-                    text = if (isRunningDiagnostics) "Проверка серверов..." else "Проверить доступность серверов",
-                    icon = Icons.Rounded.NetworkCheck,
-                    primary = diagnosticsResults.isEmpty(),
-                    onClick = {
-                        if (!isRunningDiagnostics) {
-                            scope.launch {
-                                isRunningDiagnostics = true
-                                diagnosticsResults = NetworkDiagnostics.runDiagnostics()
-                                isRunningDiagnostics = false
-                            }
-                        }
-                    },
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TvActionButton(
+                        text = "Закрыть",
+                        modifier = Modifier.focusRequester(closeRequester),
+                        onClick = onDismiss,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteLoginDialog(
+    initialAppToken: String,
+    onSubmit: suspend (
+        useTokenMode: Boolean,
+        login: String,
+        password: String,
+        bearer: String,
+        appToken: String,
+    ) -> String?,
+    onDismiss: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var useTokenMode by remember { mutableStateOf(false) }
+    var login by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var bearer by remember { mutableStateOf("") }
+    var appToken by remember(initialAppToken) { mutableStateOf(initialAppToken) }
+    var isBusy by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
+
+    val tvFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = AniColors.AccentCoral,
+        unfocusedBorderColor = AniColors.BorderSubtle,
+        focusedContainerColor = AniColors.BgObsidian,
+        unfocusedContainerColor = AniColors.BgObsidian,
+        focusedTextColor = Color.White,
+        unfocusedTextColor = Color.White,
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(560.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Login, null, tint = AniColors.AccentCoral)
+                    Text("Вход в YummyAnime с пульта", style = MaterialTheme.typography.headlineSmall)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TvChip("Логин и пароль", selected = !useTokenMode, onClick = { useTokenMode = false })
+                    TvChip("Bearer токен", selected = useTokenMode, onClick = { useTokenMode = true })
+                }
+
+                if (!useTokenMode) {
+                    OutlinedTextField(
+                        value = login,
+                        onValueChange = { login = it },
+                        label = { Text("Логин или Email") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = tvFieldColors,
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Пароль") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = tvFieldColors,
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = bearer,
+                        onValueChange = { bearer = it },
+                        label = { Text("Bearer токен пользователя") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = tvFieldColors,
+                    )
+                }
+
+                OutlinedTextField(
+                    value = appToken,
+                    onValueChange = { appToken = it },
+                    label = { Text("X-Application токен (опционально)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = tvFieldColors,
                 )
 
-                if (diagnosticsResults.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        diagnosticsResults.forEach { diag ->
-                            val statusColor = if (diag.reachable) AniColors.AccentEmerald else AniColors.AccentCoral
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(AniColors.BgCard)
-                                    .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                                    .focusable()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(10.dp)
-                                            .clip(CircleShape)
-                                            .background(statusColor),
-                                    )
-                                    Column {
-                                        Text(diag.name, style = MaterialTheme.typography.titleMedium)
-                                        Text(
-                                            text = if (diag.reachable) {
-                                                diag.host
-                                            } else {
-                                                "${diag.host} • ${diag.error ?: "недоступен"}"
-                                            },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (diag.reachable) AniColors.TextSecondary else AniColors.AccentCoral,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
+                localError?.let { err ->
+                    Text(err, color = AniColors.AccentCoral, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    TvActionButton(
+                        text = if (isBusy) "Подключение..." else "Войти",
+                        icon = Icons.AutoMirrored.Rounded.Login,
+                        primary = true,
+                        onClick = {
+                            if (!isBusy) {
+                                scope.launch {
+                                    isBusy = true
+                                    localError = null
+                                    val err = onSubmit(useTokenMode, login, password, bearer, appToken)
+                                    if (!err.isNullOrBlank()) {
+                                        localError = err
                                     }
-                                }
-                                Spacer(Modifier.width(12.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(statusColor.copy(alpha = 0.16f))
-                                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(
-                                            text = diag.httpCode?.let { "HTTP $it" } ?: "Ошибка",
-                                            color = statusColor,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
-                                    Text(
-                                        text = "${diag.latencyMs} мс",
-                                        color = AniColors.TextPrimary,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
+                                    isBusy = false
                                 }
                             }
-                        }
-                    }
+                        },
+                    )
+                    TvActionButton(
+                        text = "Отмена",
+                        onClick = onDismiss,
+                    )
                 }
             }
         }

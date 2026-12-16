@@ -61,6 +61,7 @@ import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.player.AnimePlayerScreen
 import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.ui.navigation.NavigationStateStore
+import com.anistation.tv.ui.navigation.SettingsTabSelection
 import com.anistation.tv.ui.screens.AccountSettingsScreen
 import com.anistation.tv.ui.screens.CatalogScreen
 import com.anistation.tv.ui.screens.DetailsScreen
@@ -80,7 +81,7 @@ private enum class NavSection(val label: String, val icon: ImageVector) {
     LIBRARY("Моё", Icons.Rounded.Bookmark),
     CATALOG("Каталог", Icons.Rounded.Explore),
     SCHEDULE("Расписание", Icons.Rounded.CalendarMonth),
-    SETTINGS("Аккаунт", Icons.Rounded.Settings),
+    SETTINGS("Настройки", Icons.Rounded.Settings),
 }
 
 private data class AnimeRoute(val providerId: String, val animeId: String)
@@ -209,7 +210,16 @@ private fun AniStationRoot(
                     isLoggedIn = settings.yummyAccount.isLoggedIn,
                     nickname = settings.yummyAccount.nickname,
                     onSelect = { activeNav = it },
+                    onOpenProfileSettings = {
+                        navState.settings.selectedTab = SettingsTabSelection.ACCOUNT
+                        activeNav = NavSection.SETTINGS
+                    },
                 )
+
+                fun openNetworkSettings() {
+                    navState.settings.selectedTab = SettingsTabSelection.NETWORK
+                    activeNav = NavSection.SETTINGS
+                }
 
                 Box(
                     modifier = Modifier
@@ -223,7 +233,7 @@ private fun AniStationRoot(
                             isTopLayer = true,
                             onOpenAnime = ::openAnime,
                             onOpenSearch = { activeNav = NavSection.SEARCH },
-                            onOpenSettings = { activeNav = NavSection.SETTINGS },
+                            onOpenSettings = ::openNetworkSettings,
                         )
 
                         NavSection.SEARCH -> SearchScreen(
@@ -231,7 +241,7 @@ private fun AniStationRoot(
                             state = navState.search,
                             isTopLayer = true,
                             onOpenAnime = ::openAnime,
-                            onOpenSettings = { activeNav = NavSection.SETTINGS },
+                            onOpenSettings = ::openNetworkSettings,
                         )
 
                         NavSection.LIBRARY -> LibraryScreen(
@@ -246,7 +256,7 @@ private fun AniStationRoot(
                             state = navState.catalog,
                             isTopLayer = true,
                             onOpenAnime = ::openAnime,
-                            onOpenSettings = { activeNav = NavSection.SETTINGS },
+                            onOpenSettings = ::openNetworkSettings,
                         )
 
                         NavSection.SCHEDULE -> ScheduleScreen(
@@ -256,7 +266,10 @@ private fun AniStationRoot(
                             onOpenAnime = ::openAnime,
                         )
 
-                        NavSection.SETTINGS -> AccountSettingsScreen(repository = repository)
+                        NavSection.SETTINGS -> AccountSettingsScreen(
+                            repository = repository,
+                            state = navState.settings,
+                        )
                     }
                 }
             }
@@ -271,6 +284,7 @@ private fun TvNavigationRail(
     isLoggedIn: Boolean,
     nickname: String,
     onSelect: (NavSection) -> Unit,
+    onOpenProfileSettings: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -319,13 +333,13 @@ private fun TvNavigationRail(
             }
         }
 
-        // Bottom active profile & YummyAnime sync status pill (clickable -> Settings)
+        // Bottom active profile & YummyAnime sync status pill (clickable -> Account tab)
         RailProfilePill(
             profileName = profileName,
             isLoggedIn = isLoggedIn,
             nickname = nickname,
-            selected = selected == NavSection.SETTINGS,
-            onClick = { onSelect(NavSection.SETTINGS) },
+            selected = false,
+            onClick = onOpenProfileSettings,
         )
     }
 }
