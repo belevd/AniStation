@@ -45,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -177,24 +178,30 @@ fun HomeScreen(
                 } else {
                     rawLoaded
                 }
-                state.sections = loaded
-                state.hasLoadedOnce = true
-                state.lastLoadedSignature = signature
-                if (state.heroItem == null || loaded.none { s -> s.items.any { it.compositeKey == state.heroItem?.compositeKey } }) {
-                    state.heroItem = loaded.firstOrNull()?.items?.firstOrNull()
+                Snapshot.withMutableSnapshot {
+                    state.sections = loaded
+                    state.hasLoadedOnce = true
+                    state.lastLoadedSignature = signature
+                    if (state.heroItem == null || loaded.none { s -> s.items.any { it.compositeKey == state.heroItem?.compositeKey } }) {
+                        state.heroItem = loaded.firstOrNull()?.items?.firstOrNull()
+                    }
+                    state.isLoading = false
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
                 if (seq != requestSeq) return@launch
-                if (state.lastLoadedSignature != signature) {
-                    state.sections = emptyList()
+                Snapshot.withMutableSnapshot {
+                    if (state.lastLoadedSignature != signature) {
+                        state.sections = emptyList()
+                    }
+                    state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка загрузки источника"
+                    state.hasLoadedOnce = true
+                    state.lastLoadedSignature = signature
+                    state.isLoading = false
                 }
-                state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка загрузки источника"
-                state.hasLoadedOnce = true
-                state.lastLoadedSignature = signature
             } finally {
-                if (seq == requestSeq) {
+                if (seq == requestSeq && state.isLoading) {
                     state.isLoading = false
                 }
             }
