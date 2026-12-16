@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 340" width="1280" height="340" role="img" aria-label="AniStation TV — Нативный кинотеатр аниме для Яндекс ТВ Станции и Android TV">
+  <defs>
+    <!-- Deep obsidian cinema background -->
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B0E18"/>
+      <stop offset="52%" stop-color="#111629"/>
+      <stop offset="100%" stop-color="#221022"/>
+    </linearGradient>
+
+    <!-- Ambient coral glow -->
+    <radialGradient id="coralGlow" cx="18%" cy="48%" r="42%">
+      <stop offset="0%" stop-color="#FF4D6D" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#FF4D6D" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#FF4D6D" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Ambient cyan/violet right glow -->
+    <radialGradient id="cyanGlow" cx="84%" cy="32%" r="40%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.16"/>
+      <stop offset="60%" stop-color="#7C3AED" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Emblem gradient -->
+    <linearGradient id="emblemGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF5E7E"/>
+      <stop offset="100%" stop-color="#E11D48"/>
+    </linearGradient>
+
+    <!-- Accent underline gradient -->
+    <linearGradient id="accentLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FF4D6D"/>
+      <stop offset="55%" stop-color="#FF8FA3"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.2"/>
+    </linearGradient>
+
+    <!-- Mock TV card shimmer -->
+    <linearGradient id="cardGrad1" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1F2942"/>
+      <stop offset="100%" stop-color="#121728"/>
+    </linearGradient>
+    <linearGradient id="cardGrad2" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2A1B33"/>
+      <stop offset="100%" stop-color="#141829"/>
+    </linearGradient>
+
+    <!-- Subtle grid pattern -->
+    <pattern id="subtleGrid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#94A3B8" stroke-opacity="0.045" stroke-width="1"/>
+    </pattern>
+
+    <clipPath id="roundedCanvas">
+      <rect x="0" y="0" width="1280" height="340" rx="22" ry="22"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#roundedCanvas)">
+    <!-- Background layers -->
+    <rect width="1280" height="340" fill="url(#bgGrad)"/>
+    <rect width="1280" height="340" fill="url(#subtleGrid)"/>
+    <rect width="1280" height="340" fill="url(#coralGlow)"/>
+    <rect width="1280" height="340" fill="url(#cyanGlow)"/>
+
+    <!-- Decorative right-side abstract TV interface preview (x: 876..1216) -->
+    <g transform="translate(876, 48)" opacity="0.96">
+      <!-- TV frame shell -->
+      <rect x="0" y="0" width="340" height="214" rx="16" fill="#090B12" stroke="#2B3554" stroke-width="2"/>
+      <!-- Left rail miniature -->
+      <rect x="14" y="14" width="36" height="186" rx="8" fill="#121624"/>
+      <circle cx="32" cy="34" r="7" fill="#FF4D6D"/>
+      <rect x="24" y="56" width="16" height="5" rx="2.5" fill="#F8FAFC" opacity="0.88"/>
+      <rect x="24" y="72" width="16" height="5" rx="2.5" fill="#64748B" opacity="0.65"/>
+      <rect x="24" y="88" width="16" height="5" rx="2.5" fill="#64748B" opacity="0.65"/>
+      <rect x="24" y="104" width="16" height="5" rx="2.5" fill="#64748B" opacity="0.65"/>
+      <rect x="24" y="120" width="16" height="5" rx="2.5" fill="#64748B" opacity="0.65"/>
+
+      <!-- Hero banner miniature -->
+      <rect x="62" y="14" width="264" height="94" rx="10" fill="url(#cardGrad2)" stroke="#334155" stroke-width="1"/>
+      <circle cx="284" cy="46" r="32" fill="#FF4D6D" opacity="0.16"/>
+      <rect x="76" y="27" width="48" height="15" rx="7.5" fill="#FF4D6D" opacity="0.22" stroke="#FF4D6D" stroke-opacity="0.6" stroke-width="1"/>
+      <text x="100" y="38" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9" font-weight="700" fill="#FF8FA3">4K UHD</text>
+      <rect x="76" y="50" width="132" height="10" rx="5" fill="#F8FAFC" opacity="0.9"/>
+      <rect x="76" y="66" width="92" height="6" rx="3" fill="#94A3B8" opacity="0.6"/>
+      <!-- Play pill -->
+      <rect x="76" y="80" width="66" height="18" rx="9" fill="#FF4D6D"/>
+      <polygon points="88,85 88,93 95,89" fill="#FFFFFF"/>
+      <rect x="101" y="87" width="28" height="4" rx="2" fill="#FFFFFF" opacity="0.9"/>
+
+      <!-- Poster cards row -->
+      <rect x="62" y="120" width="59" height="80" rx="8" fill="url(#cardGrad1)" stroke="#FF4D6D" stroke-width="2"/>
+      <rect x="70" y="178" width="43" height="4" rx="2" fill="#252E47"/>
+      <rect x="70" y="178" width="30" height="4" rx="2" fill="#FF4D6D"/>
+      <rect x="70" y="128" width="24" height="11" rx="4" fill="#22C55E" opacity="0.24"/>
+      <text x="82" y="136" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.5" font-weight="700" fill="#4ADE80">+2</text>
+
+      <rect x="130" y="120" width="59" height="80" rx="8" fill="url(#cardGrad1)" stroke="#252E47" stroke-width="1"/>
+      <rect x="138" y="128" width="28" height="11" rx="4" fill="#38BDF8" opacity="0.22"/>
+      <text x="152" y="136" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.5" font-weight="700" fill="#7DD3FC">1080p</text>
+
+      <rect x="198" y="120" width="59" height="80" rx="8" fill="url(#cardGrad1)" stroke="#252E47" stroke-width="1"/>
+      <rect x="206" y="128" width="26" height="11" rx="4" fill="#FFB830" opacity="0.22"/>
+      <text x="219" y="136" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="7.5" font-weight="700" fill="#FCD34D">★ 8.9</text>
+
+      <rect x="266" y="120" width="60" height="80" rx="8" fill="url(#cardGrad1)" stroke="#252E47" stroke-width="1"/>
+
+      <!-- TV stand -->
+      <rect x="138" y="220" width="64" height="5" rx="2.5" fill="#334155"/>
+      <rect x="108" y="228" width="124" height="4" rx="2" fill="#475569"/>
+    </g>
+
+    <!-- Left Logo Emblem (matches tv_banner.xml / ic_launcher) -->
+    <g transform="translate(64, 68)">
+      <rect x="-6" y="-6" width="116" height="88" rx="26" fill="#FF4D6D" opacity="0.16"/>
+      <rect x="0" y="0" width="104" height="76" rx="20" fill="url(#emblemGrad)"/>
+      <polygon points="40,21 71,38 40,55" fill="#FFFFFF"/>
+    </g>
+
+    <!-- Brand Wordmark -->
+    <text x="192" y="116" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="54" font-weight="800" letter-spacing="-1.2" fill="#F8FAFC">AniStation <tspan fill="#FF4D6D">TV</tspan></text>
+
+    <!-- Accent divider line -->
+    <rect x="192" y="132" width="220" height="4" rx="2" fill="url(#accentLine)"/>
+
+    <!-- Subtitle (fits cleanly within x: 64..790) -->
+    <text x="64" y="182" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="600" fill="#E2E8F0">Нативный кинотеатр аниме для Яндекс ТВ Станции и Android TV</text>
+    <text x="64" y="212" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="400" fill="#94A3B8">Без браузера, рекламы и мышки — удобный D-pad, видео до 4K и синхронизация</text>
+
+    <!-- Feature Pills Row (fits cleanly within x: 64..800) -->
+    <g transform="translate(64, 246)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13" font-weight="600">
+      <!-- Pill 1 (0..146) -->
+      <rect x="0" y="0" width="146" height="36" rx="18" fill="#FF4D6D" fill-opacity="0.16" stroke="#FF4D6D" stroke-opacity="0.55" stroke-width="1"/>
+      <text x="73" y="22.5" text-anchor="middle" fill="#FDA4AF">1080p · 2K · 4K</text>
+
+      <!-- Pill 2 (158..416) -->
+      <rect x="158" y="0" width="258" height="36" rx="18" fill="#181E30" stroke="#2E3B59" stroke-width="1"/>
+      <text x="287" y="22.5" text-anchor="middle" fill="#E2E8F0">YummyAnime · AniLibria · Shikimori</text>
+
+      <!-- Pill 3 (428..582) -->
+      <rect x="428" y="0" width="154" height="36" rx="18" fill="#181E30" stroke="#2E3B59" stroke-width="1"/>
+      <text x="505" y="22.5" text-anchor="middle" fill="#E2E8F0">Media3 ExoPlayer</text>
+
+      <!-- Pill 4 (594..732) -->
+      <rect x="594" y="0" width="138" height="36" rx="18" fill="#38BDF8" fill-opacity="0.12" stroke="#38BDF8" stroke-opacity="0.42" stroke-width="1"/>
+      <text x="663" y="22.5" text-anchor="middle" fill="#7DD3FC">DoH · QR · OTA</text>
+    </g>
+
+    <!-- Outer crisp border -->
+    <rect x="1" y="1" width="1278" height="338" rx="21" ry="21" fill="none" stroke="#252E47" stroke-width="2"/>
+  </g>
+</svg>

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📦 Скачать последнюю версию (GitHub Releases)
+    url: https://github.com/belevd/AniStation/releases/latest
+    about: Готовый подписанный APK-файл для Яндекс ТВ Станции и Android TV.
+  - name: 📖 Руководство пользователя и FAQ
+    url: https://github.com/belevd/AniStation/blob/main/docs/USER_GUIDE.md
+    about: Пошаговая установка, управление с пульта, настройка DoH и QR-вход.
