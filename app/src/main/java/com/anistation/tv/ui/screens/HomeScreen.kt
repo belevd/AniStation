@@ -1,10 +1,15 @@
 package com.anistation.tv.ui.screens
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,9 +25,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -39,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +66,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +80,10 @@ import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.domain.model.AnimeItem
+import com.anistation.tv.domain.model.WatchListType
+import com.anistation.tv.player.DubbingPickerLogic
+import com.anistation.tv.player.PlaybackRequest
+import com.anistation.tv.player.PlayerLogic
 import com.anistation.tv.ui.components.AnimeCoverImage
 import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.ContinueWatchingCard
@@ -80,6 +96,7 @@ import com.anistation.tv.ui.navigation.HomeTabState
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -87,8 +104,8 @@ private val HeroCardShape = RoundedCornerShape(22.dp)
 private val HeroHorizontalGradient = Brush.horizontalGradient(
     colorStops = arrayOf(
         0.0f to Color(0xF5090B12),
-        0.52f to Color(0xD8090B12),
-        0.82f to Color(0x55090B12),
+        0.55f to Color(0xD8090B12),
+        0.84f to Color(0x55090B12),
         1.0f to Color(0x22090B12),
     ),
 )
@@ -103,14 +120,21 @@ fun HomeScreen(
     state: HomeTabState,
     isTopLayer: Boolean = true,
     onOpenAnime: (providerId: String, animeId: String) -> Unit,
+    onPlay: (PlaybackRequest) -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val continueWatching by repository.continueWatchingFlow.collectAsState(initial = emptyList())
+    val allWatchStates by repository.allWatchStatesFlow.collectAsState(initial = emptyList())
+    val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
+
     val activeProviders = remember(settings.enabledProviders) {
         repository.registry.activeProviders(settings.enabledProviders)
+    }
+    val libraryByKey = remember(allLibrary) {
+        allLibrary.associateBy { it.compositeKey }
     }
 
     val visibleContinue = remember(continueWatching, state.selectedProviderFilter) {
@@ -118,9 +142,45 @@ fun HomeScreen(
         if (filter == null) continueWatching else continueWatching.filter { it.providerId == filter }
     }
 
+    val computedSlides = remember(
+        state.selectedProviderFilter,
+        continueWatching,
+        allWatchStates,
+        allLibrary,
+        state.sections,
+    ) {
+        HomeHeroLogic.buildHeroSlides(
+            selectedProviderFilter = state.selectedProviderFilter,
+            continueWatching = continueWatching,
+            allWatchStates = allWatchStates,
+            allLibrary = allLibrary,
+            sections = state.sections,
+        )
+    }
+
+    LaunchedEffect(state.selectedProviderFilter, settings.enabledProviders) {
+        state.heroSlideIndex = 0
+    }
+
+    LaunchedEffect(computedSlides, state.heroSlideIndex) {
+        state.heroSlides = computedSlides
+        if (computedSlides.isEmpty()) {
+            state.heroSlideIndex = 0
+            state.heroItem = null
+        } else {
+            val safeIdx = state.heroSlideIndex.coerceIn(0, computedSlides.lastIndex)
+            if (safeIdx != state.heroSlideIndex) {
+                state.heroSlideIndex = safeIdx
+            }
+            state.heroItem = computedSlides[safeIdx].item
+        }
+    }
+
     var reloadJob by remember { mutableStateOf<Job?>(null) }
     var requestSeq by remember { mutableIntStateOf(0) }
+    var sourceFilterHasFocus by remember { mutableStateOf(false) }
     var heroHasFocus by remember { mutableStateOf(false) }
+    var isLaunchingHeroEpisode by remember { mutableStateOf(false) }
     var cwActionEntry by remember { mutableStateOf<AnimeWatchStateEntity?>(null) }
     var pendingFocusKeyAfterDialog by remember { mutableStateOf<String?>(null) }
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
@@ -138,15 +198,41 @@ fun HomeScreen(
         pendingFocusKeyAfterDialog = null
     }
 
-    // #33: Whenever D-pad focus enters the HeroBanner from below, scroll the LazyColumn all the way
-    // back to (0, 0) so the entire banner (artwork, title, metadata, and buttons) is visible at once.
-    LaunchedEffect(heroHasFocus) {
-        if (heroHasFocus) {
+    // #34: Whenever D-pad focus enters the top area (source chips or HeroBanner) from below,
+    // scroll smoothly to (0, 0) so both filter chips and the full banner are visible at once.
+    val topAreaHasFocus = sourceFilterHasFocus || heroHasFocus
+    LaunchedEffect(topAreaHasFocus) {
+        if (topAreaHasFocus) {
             withFrameNanos {}
             if (state.listState.firstVisibleItemIndex > 0 || state.listState.firstVisibleItemScrollOffset > 0) {
                 state.listState.animateScrollToItem(index = 0, scrollOffset = 0)
             }
         }
+    }
+
+    val isBannerVisible by remember {
+        derivedStateOf {
+            val layout = state.listState.layoutInfo
+            if (layout.visibleItemsInfo.isEmpty()) {
+                state.listState.firstVisibleItemIndex <= 1
+            } else {
+                layout.visibleItemsInfo.any { it.key == "hero" }
+            }
+        }
+    }
+
+    val shouldAutoRotate = HomeHeroLogic.shouldAutoRotateHero(
+        slideCount = computedSlides.size,
+        heroHasFocus = heroHasFocus,
+        isTopLayer = isTopLayer,
+        isBannerVisible = isBannerVisible,
+        hasOpenDialog = cwActionEntry != null,
+    )
+
+    LaunchedEffect(shouldAutoRotate, state.heroSlideIndex, computedSlides.size) {
+        if (!shouldAutoRotate) return@LaunchedEffect
+        delay(HomeHeroLogic.AUTO_ROTATE_INTERVAL_MS)
+        state.heroSlideIndex = HomeHeroLogic.nextSlideIndex(state.heroSlideIndex, computedSlides.size)
     }
 
     fun reload(force: Boolean = false) {
@@ -161,9 +247,7 @@ fun HomeScreen(
 
         if (filterSnapshot != null && (state.lastLoadedSignature != signature || state.sections.any { it.providerId != filterSnapshot })) {
             state.sections = emptyList()
-            if (state.heroItem?.providerId != filterSnapshot) {
-                state.heroItem = null
-            }
+            state.heroSlideIndex = 0
         }
 
         state.isLoading = true
@@ -182,9 +266,6 @@ fun HomeScreen(
                     state.sections = loaded
                     state.hasLoadedOnce = true
                     state.lastLoadedSignature = signature
-                    if (state.heroItem == null || loaded.none { s -> s.items.any { it.compositeKey == state.heroItem?.compositeKey } }) {
-                        state.heroItem = loaded.firstOrNull()?.items?.firstOrNull()
-                    }
                     state.isLoading = false
                 }
             } catch (e: CancellationException) {
@@ -204,6 +285,71 @@ fun HomeScreen(
                 if (seq == requestSeq && state.isLoading) {
                     state.isLoading = false
                 }
+            }
+        }
+    }
+
+    fun launchHeroNewEpisode(slide: HeroSlide.NewEpisode) {
+        if (isLaunchingHeroEpisode) return
+        val item = slide.item
+        state.lastFocusedKey = "hero:watch"
+        isLaunchingHeroEpisode = true
+        scope.launch {
+            try {
+                val details = runCatching {
+                    repository.getAnimeDetails(item.providerId, item.id)
+                }.getOrNull()
+                if (details == null || details.episodeGroups.isEmpty()) {
+                    onOpenAnime(item.providerId, item.id)
+                    return@launch
+                }
+
+                val pref = runCatching {
+                    repository.getDubbingPreference(item.providerId, item.id)
+                }.getOrNull()
+
+                val groups = details.episodeGroups
+                val preferredIdx = when {
+                    pref != null -> PlayerLogic.findPreferredEpisodeGroupIndex(
+                        groups = groups,
+                        preferredGroupId = pref.groupId,
+                        preferredTranslation = pref.translationName,
+                        preferredPlayer = pref.playerName,
+                    )
+                    slide.watchState.lastTranslationName.isNotBlank() -> PlayerLogic.findPreferredEpisodeGroupIndex(
+                        groups = groups,
+                        preferredGroupId = null,
+                        preferredTranslation = slide.watchState.lastTranslationName,
+                        preferredPlayer = slide.watchState.lastPlayerName,
+                    )
+                    else -> DubbingPickerLogic.findDefaultGroupIndexForFilter(
+                        groups = groups,
+                        savedFilter = settings.dubbingFilterState,
+                    )
+                }.let { idx -> if (idx >= 0) idx else 0 }
+
+                val targetGroup = groups.getOrNull(preferredIdx)
+                val targetEpIdx = targetGroup?.episodes?.indexOfFirst { ep ->
+                    ep.numberLabel.trim() == slide.nextEpisodeNumber.toString() ||
+                        ep.numberSort == slide.nextEpisodeNumber.toDouble()
+                } ?: -1
+
+                if (targetGroup != null && targetEpIdx >= 0) {
+                    onPlay(
+                        PlaybackRequest(
+                            anime = details.item,
+                            episodes = targetGroup.episodes,
+                            startIndex = targetEpIdx,
+                            episodeGroups = groups,
+                            initialGroupIndex = preferredIdx,
+                            otherTitles = details.otherTitles,
+                        ),
+                    )
+                } else {
+                    onOpenAnime(item.providerId, item.id)
+                }
+            } finally {
+                isLaunchingHeroEpisode = false
             }
         }
     }
@@ -240,304 +386,330 @@ fun HomeScreen(
     val errorMsg = state.errorMsg
     val hasLoadedOnce = state.hasLoadedOnce
     val sections = state.sections
+    val safeHeroIndex = if (computedSlides.isEmpty()) 0 else state.heroSlideIndex.coerceIn(0, computedSlides.lastIndex)
+    val activeSlide = computedSlides.getOrNull(safeHeroIndex)
 
     CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
-    LazyColumn(
-        state = state.listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .background(AniColors.BgObsidian),
-        contentPadding = PaddingValues(bottom = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        // 1. Cinematic Hero Banner (fixed height -> zero vertical jump on D-pad navigation)
-        item(key = "hero", contentType = "hero") {
-            HeroBanner(
-                itemProvider = { state.heroItem },
-                watchFocusRequester = requesterFor("hero:watch"),
-                detailsFocusRequester = requesterFor("hero:details"),
-                onFocusAreaChanged = { hasFocus -> heroHasFocus = hasFocus },
-                onOpen = { item, key ->
-                    state.lastFocusedKey = key
-                    onOpenAnime(item.providerId, item.id)
-                },
-                onOpenSearch = onOpenSearch,
-            )
-        }
-
-        // 2. Source Filter Bar (always mounted as LazyRow so chips never clip or drop focus)
-        item(key = "source_filter", contentType = "source_filter") {
-            CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                item(key = "filter_all") {
-                    TvChip(
-                        text = "Все источники",
-                        selected = state.selectedProviderFilter == null,
-                        modifier = Modifier.focusRequester(requesterFor("filter_all")),
-                        onClick = {
-                            if (state.selectedProviderFilter != null) {
-                                state.selectedProviderFilter = null
-                            }
-                        },
-                    )
-                }
-                items(activeProviders, key = { "filter_${it.id}" }) { provider ->
-                    TvChip(
-                        text = provider.displayName,
-                        selected = state.selectedProviderFilter == provider.id,
-                        accentColor = Color(provider.accentColorHex),
-                        onClick = {
-                            if (state.selectedProviderFilter != provider.id) {
-                                state.selectedProviderFilter = provider.id
-                            }
-                        },
-                    )
-                }
-                item(key = "filter_refresh") {
-                    TvChip(
-                        text = if (isLoading) "Обновление..." else "Обновить",
-                        selected = false,
-                        onClick = { reload(force = true) },
-                    )
-                }
-            }
-            }
-        }
-
-        // Inline refresh indicator when reloading over existing content
-        if (isLoading && sections.isNotEmpty()) {
-            item(key = "refreshing_inline") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 32.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    CircularProgressIndicator(
-                        color = AniColors.AccentCoral,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Обновление каталога...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AniColors.TextSecondary,
-                    )
-                }
-            }
-        }
-
-        // 3. Continue Watching Row (filtered by selected provider when active)
-        if (visibleContinue.isNotEmpty()) {
-            item(key = "continue_watching", contentType = "continue_watching") {
-                Column {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 32.dp),
+        LazyColumn(
+            state = state.listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .background(AniColors.BgObsidian),
+            contentPadding = PaddingValues(top = 18.dp, bottom = 48.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            // 1. Source Filter Bar ABOVE Hero Banner (#34)
+            item(key = "source_filter", contentType = "source_filter") {
+                CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_source_filter_row")
+                            .onFocusChanged { sourceFilterHasFocus = it.hasFocus },
+                        contentPadding = PaddingValues(horizontal = 32.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Продолжить просмотр", style = MaterialTheme.typography.headlineSmall)
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "${visibleContinue.size}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = AniColors.AccentCoral,
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = "• Удерживайте OK для действий",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = AniColors.TextMuted,
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
-                    LazyRow(
-                        state = state.rowStateFor("continue_watching"),
-                        contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        items(visibleContinue, key = { it.compositeKey }, contentType = { "cw_card" }) { entry ->
-                            val cardKey = "cw:${entry.compositeKey}"
-                            ContinueWatchingCard(
-                                entry = entry,
-                                modifier = Modifier.testTag("cw_card_${entry.compositeKey}"),
-                                focusRequester = requesterFor(cardKey),
+                        item(key = "filter_all") {
+                            TvChip(
+                                text = "Все источники",
+                                selected = state.selectedProviderFilter == null,
+                                modifier = Modifier
+                                    .focusRequester(requesterFor("filter_all"))
+                                    .testTag("home_filter_all"),
                                 onClick = {
-                                    state.lastFocusedKey = cardKey
-                                    onOpenAnime(entry.providerId, entry.animeId)
-                                },
-                                onLongClick = {
-                                    cwActionEntry = entry
+                                    if (state.selectedProviderFilter != null) {
+                                        state.selectedProviderFilter = null
+                                        state.heroSlideIndex = 0
+                                    }
                                 },
                             )
                         }
-                    }
+                        items(activeProviders, key = { "filter_${it.id}" }) { provider ->
+                            TvChip(
+                                text = provider.displayName,
+                                selected = state.selectedProviderFilter == provider.id,
+                                accentColor = Color(provider.accentColorHex),
+                                modifier = Modifier.testTag("home_filter_${provider.id}"),
+                                onClick = {
+                                    if (state.selectedProviderFilter != provider.id) {
+                                        state.selectedProviderFilter = provider.id
+                                        state.heroSlideIndex = 0
+                                    }
+                                },
+                            )
+                        }
+                        item(key = "filter_refresh") {
+                            TvChip(
+                                text = if (isLoading) "Обновление..." else "Обновить",
+                                selected = false,
+                                modifier = Modifier.testTag("home_filter_refresh"),
+                                onClick = { reload(force = true) },
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        // 4. Loading / Error / Empty States
-        if (isLoading && sections.isEmpty()) {
-            item(key = "loading") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = AniColors.AccentCoral)
-                        Spacer(Modifier.height(12.dp))
+            // 2. Cinematic Hero Banner Carousel (fixed 220.dp height -> first shelf visible right below)
+            item(key = "hero", contentType = "hero") {
+                HeroBanner(
+                    slide = activeSlide,
+                    slideCount = computedSlides.size,
+                    activeIndex = safeHeroIndex,
+                    isLoading = isLoading && computedSlides.isEmpty(),
+                    isPlanned = activeSlide?.let {
+                        libraryByKey[it.item.compositeKey]?.listType == WatchListType.PLANNED.name
+                    } ?: false,
+                    isLaunchingEpisode = isLaunchingHeroEpisode,
+                    primaryFocusRequester = requesterFor("hero:watch"),
+                    onFocusAreaChanged = { hasFocus -> heroHasFocus = hasFocus },
+                    onWatchNewEpisode = { newSlide -> launchHeroNewEpisode(newSlide) },
+                    onOpenDetails = { item ->
+                        state.lastFocusedKey = "hero:watch"
+                        onOpenAnime(item.providerId, item.id)
+                    },
+                    onTogglePlanned = { item, currentlyPlanned ->
+                        scope.launch {
+                            repository.setAnimeListStatus(
+                                anime = item,
+                                listType = if (currentlyPlanned) null else WatchListType.PLANNED,
+                            )
+                        }
+                    },
+                    onPrevSlide = {
+                        state.heroSlideIndex = HomeHeroLogic.prevSlideIndex(safeHeroIndex, computedSlides.size)
+                    },
+                    onNextSlide = {
+                        state.heroSlideIndex = HomeHeroLogic.nextSlideIndex(safeHeroIndex, computedSlides.size)
+                    },
+                    onOpenSearch = onOpenSearch,
+                )
+            }
+
+            // Inline refresh indicator when reloading over existing content
+            if (isLoading && sections.isNotEmpty()) {
+                item(key = "refreshing_inline") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 32.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = AniColors.AccentCoral,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp),
+                        )
                         Text(
-                            text = "Загрузка каталогов...",
-                            style = MaterialTheme.typography.bodyLarge,
+                            text = "Обновление каталога...",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = AniColors.TextSecondary,
                         )
                     }
                 }
             }
-        } else if (errorMsg != null && sections.isEmpty()) {
-            item(key = "error") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 32.dp, vertical = 20.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(AniColors.BgSurface)
-                        .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = errorMsg,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = AniColors.AccentCoral,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Проверьте подключение к интернету или включите DNS (DoH) в настройках.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AniColors.TextSecondary,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TvActionButton(
-                            text = "Повторить",
-                            icon = Icons.Rounded.Refresh,
-                            primary = true,
-                            onClick = { reload(force = true) },
-                        )
-                        TvActionButton(
-                            text = "Настройки DNS (DoH)",
-                            icon = Icons.Rounded.Settings,
-                            onClick = onOpenSettings,
-                        )
-                    }
-                }
-            }
-        } else if (hasLoadedOnce && sections.isEmpty()) {
-            item(key = "empty") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 32.dp, vertical = 20.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(AniColors.BgSurface)
-                        .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = "Источник не вернул разделы каталога",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = AniColors.TextPrimary,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "Возможно, сервер временно недоступен или требуется настройка DNS (DoH).",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AniColors.TextSecondary,
-                        textAlign = TextAlign.Center,
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        TvActionButton(
-                            text = "Повторить",
-                            icon = Icons.Rounded.Refresh,
-                            primary = true,
-                            onClick = { reload(force = true) },
-                        )
-                        TvActionButton(
-                            text = "Настройки DNS (DoH)",
-                            icon = Icons.Rounded.Settings,
-                            onClick = onOpenSettings,
-                        )
-                    }
-                }
-            }
-        }
 
-        // 5. Provider Catalog Sections
-        items(sections, key = { it.id }, contentType = { "section_row" }) { section ->
-            Column {
-                Row(
-                    modifier = Modifier.padding(horizontal = 32.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            // 3. Continue Watching Row (filtered by selected provider when active)
+            if (visibleContinue.isNotEmpty()) {
+                item(key = "continue_watching", contentType = "continue_watching") {
+                    Column {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 32.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Продолжить просмотр", style = MaterialTheme.typography.headlineSmall)
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "${visibleContinue.size}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AniColors.AccentCoral,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = "• Удерживайте OK для действий",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AniColors.TextMuted,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+                            LazyRow(
+                                state = state.rowStateFor("continue_watching"),
+                                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                items(visibleContinue, key = { it.compositeKey }, contentType = { "cw_card" }) { entry ->
+                                    val cardKey = "cw:${entry.compositeKey}"
+                                    ContinueWatchingCard(
+                                        entry = entry,
+                                        modifier = Modifier.testTag("cw_card_${entry.compositeKey}"),
+                                        focusRequester = requesterFor(cardKey),
+                                        onClick = {
+                                            state.lastFocusedKey = cardKey
+                                            onOpenAnime(entry.providerId, entry.animeId)
+                                        },
+                                        onLongClick = {
+                                            cwActionEntry = entry
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Loading / Error / Empty States
+            if (isLoading && sections.isEmpty()) {
+                item(key = "loading") {
                     Box(
                         modifier = Modifier
-                            .width(4.dp)
-                            .height(22.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(providerBadgeColor(section.providerId)),
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(section.title, style = MaterialTheme.typography.headlineSmall)
-                    section.subtitle?.let { sub ->
-                        Spacer(Modifier.width(12.dp))
-                        Text(sub, style = MaterialTheme.typography.bodyMedium, color = AniColors.TextMuted)
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(color = AniColors.AccentCoral)
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = "Загрузка каталогов...",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = AniColors.TextSecondary,
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
-                LazyRow(
-                    state = state.rowStateFor(section.id),
-                    contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    items(section.items, key = { it.compositeKey }, contentType = { "poster_card" }) { anime ->
-                        val cardKey = "sec:${section.id}:${anime.compositeKey}"
-                        AnimePosterCard(
-                            item = anime,
-                            focusRequester = requesterFor(cardKey),
-                            onClick = {
-                                state.lastFocusedKey = cardKey
-                                onOpenAnime(anime.providerId, anime.id)
-                            },
-                            onFocused = {
-                                val heroVisible = state.listState.firstVisibleItemIndex == 0 &&
-                                    state.listState.firstVisibleItemScrollOffset < 180
-                                if (heroVisible && state.heroItem?.compositeKey != anime.compositeKey) {
-                                    state.heroItem = anime
-                                }
-                            },
+            } else if (errorMsg != null && sections.isEmpty()) {
+                item(key = "error") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 32.dp, vertical = 20.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(AniColors.BgSurface)
+                            .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = errorMsg,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AniColors.AccentCoral,
+                            textAlign = TextAlign.Center,
                         )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Проверьте подключение к интернету или включите DNS (DoH) в настройках.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AniColors.TextSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TvActionButton(
+                                text = "Повторить",
+                                icon = Icons.Rounded.Refresh,
+                                primary = true,
+                                onClick = { reload(force = true) },
+                            )
+                            TvActionButton(
+                                text = "Настройки DNS (DoH)",
+                                icon = Icons.Rounded.Settings,
+                                onClick = onOpenSettings,
+                            )
+                        }
                     }
                 }
+            } else if (hasLoadedOnce && sections.isEmpty()) {
+                item(key = "empty") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 32.dp, vertical = 20.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(AniColors.BgSurface)
+                            .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
+                            .padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = "Источник не вернул разделы каталога",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = AniColors.TextPrimary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Возможно, сервер временно недоступен или требуется настройка DNS (DoH).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AniColors.TextSecondary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            TvActionButton(
+                                text = "Повторить",
+                                icon = Icons.Rounded.Refresh,
+                                primary = true,
+                                onClick = { reload(force = true) },
+                            )
+                            TvActionButton(
+                                text = "Настройки DNS (DoH)",
+                                icon = Icons.Rounded.Settings,
+                                onClick = onOpenSettings,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. Provider Catalog Sections (no longer overwrites HeroBanner on focus!)
+            items(sections, key = { it.id }, contentType = { "section_row" }) { section ->
+                Column {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 32.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(providerBadgeColor(section.providerId)),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(section.title, style = MaterialTheme.typography.headlineSmall)
+                        section.subtitle?.let { sub ->
+                            Spacer(Modifier.width(12.dp))
+                            Text(sub, style = MaterialTheme.typography.bodyMedium, color = AniColors.TextMuted)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+                        LazyRow(
+                            state = state.rowStateFor(section.id),
+                            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            items(section.items, key = { it.compositeKey }, contentType = { "poster_card" }) { anime ->
+                                val cardKey = "sec:${section.id}:${anime.compositeKey}"
+                                AnimePosterCard(
+                                    item = anime,
+                                    focusRequester = requesterFor(cardKey),
+                                    modifier = Modifier.testTag("home_poster_${anime.compositeKey}"),
+                                    onClick = {
+                                        state.lastFocusedKey = cardKey
+                                        onOpenAnime(anime.providerId, anime.id)
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
-    }
     }
 
     cwActionEntry?.let { entry ->
@@ -659,181 +831,407 @@ private fun ContinueWatchingActionDialog(
 
 @Composable
 private fun HeroBanner(
-    itemProvider: () -> AnimeItem?,
-    watchFocusRequester: FocusRequester,
-    detailsFocusRequester: FocusRequester,
+    slide: HeroSlide?,
+    slideCount: Int,
+    activeIndex: Int,
+    isLoading: Boolean,
+    isPlanned: Boolean,
+    isLaunchingEpisode: Boolean,
+    primaryFocusRequester: FocusRequester,
     onFocusAreaChanged: (Boolean) -> Unit,
-    onOpen: (AnimeItem, String) -> Unit,
+    onWatchNewEpisode: (HeroSlide.NewEpisode) -> Unit,
+    onOpenDetails: (AnimeItem) -> Unit,
+    onTogglePlanned: (AnimeItem, Boolean) -> Unit,
+    onPrevSlide: () -> Unit,
+    onNextSlide: () -> Unit,
     onOpenSearch: () -> Unit,
 ) {
-    val item = itemProvider()
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(256.dp)
-            .padding(horizontal = 32.dp, vertical = 10.dp)
+            .padding(horizontal = 32.dp)
+            .height(HomeHeroLogic.HERO_HEIGHT_DP.dp)
             .testTag("home_hero_banner")
             .onFocusChanged { onFocusAreaChanged(it.hasFocus) }
             .clip(HeroCardShape)
             .background(AniColors.BgSurface)
             .border(1.dp, AniColors.BorderSubtle, HeroCardShape),
     ) {
-        if (item != null) {
-            AnimeCoverImage(
-                url = item.backdropUrl ?: item.posterUrl,
-                title = item.title,
-                providerId = item.providerId,
-                contentScale = ContentScale.Crop,
-                targetWidth = 640.dp,
-                targetHeight = 256.dp,
-                modifier = Modifier.fillMaxSize(),
-            )
-            // Cinema gradient overlay (left dark for typography, right artwork visible)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(HeroHorizontalGradient),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(HeroVerticalGradient),
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth(0.68f)
-                    .align(Alignment.CenterStart)
-                    .padding(horizontal = 28.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(providerBadgeColor(item.providerId))
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = providerShortName(item.providerId),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
-                            maxLines = 1,
+        when {
+            slide != null -> {
+                Crossfade(
+                    targetState = slide,
+                    animationSpec = tween(420),
+                    label = "heroSlideCrossfade",
+                    modifier = Modifier.fillMaxSize(),
+                ) { currentSlide ->
+                    val item = currentSlide.item
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AnimeCoverImage(
+                            url = item.backdropUrl ?: item.posterUrl,
+                            title = item.title,
+                            providerId = item.providerId,
+                            contentScale = ContentScale.Crop,
+                            targetWidth = 640.dp,
+                            targetHeight = HomeHeroLogic.HERO_HEIGHT_DP.dp,
+                            modifier = Modifier.fillMaxSize(),
                         )
-                    }
-                    item.rating?.takeIf { it > 0.0 }?.let { r ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.Star,
-                                contentDescription = null,
-                                tint = AniColors.AccentGold,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(Modifier.width(3.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(HeroHorizontalGradient),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(HeroVerticalGradient),
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth(0.70f)
+                                .align(Alignment.TopStart)
+                                .padding(start = 26.dp, end = 20.dp, top = 18.dp, bottom = 68.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (currentSlide is HeroSlide.NewEpisode) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(AniColors.AccentEmerald)
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                            .testTag("home_hero_new_episode_badge"),
+                                    ) {
+                                        Text(
+                                            text = "+${currentSlide.newEpisodesCount} нов. · Вышла серия ${currentSlide.nextEpisodeNumber}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = AniColors.BgObsidian,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(AniColors.AccentCoralSoft)
+                                            .border(1.dp, AniColors.AccentCoral.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = "Рекомендация",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AniColors.AccentCoral,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(providerBadgeColor(item.providerId))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = providerShortName(item.providerId),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                    )
+                                }
+                                item.rating?.takeIf { it > 0.0 }?.let { r ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Star,
+                                            contentDescription = null,
+                                            tint = AniColors.AccentGold,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Spacer(Modifier.width(3.dp))
+                                        Text(
+                                            text = String.format(Locale.US, "%.1f", r),
+                                            fontWeight = FontWeight.Bold,
+                                            color = AniColors.AccentGold,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                                item.year?.let {
+                                    Text("$it", color = AniColors.TextSecondary, fontSize = 12.sp, maxLines = 1)
+                                }
+                                item.status?.takeIf { it.isNotBlank() }?.let {
+                                    Text(
+                                        text = "• $it",
+                                        color = AniColors.TextSecondary,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
                             Text(
-                                text = String.format(Locale.US, "%.1f", r),
-                                fontWeight = FontWeight.Bold,
-                                color = AniColors.AccentGold,
-                                fontSize = 12.sp,
+                                text = item.title,
+                                style = MaterialTheme.typography.headlineMedium,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("home_hero_title"),
+                            )
+
+                            val subtitleLine = when (currentSlide) {
+                                is HeroSlide.NewEpisode -> {
+                                    val prevEp = currentSlide.watchState.lastEpisodeNumber
+                                    val dub = currentSlide.watchState.lastTranslationName.takeIf { it.isNotBlank() }
+                                    listOfNotNull(
+                                        "Продолжение после серии $prevEp",
+                                        dub,
+                                    ).joinToString(" • ")
+                                }
+                                is HeroSlide.Recommendation -> {
+                                    if (item.genres.isNotEmpty()) item.genres.take(4).joinToString(" • ") else ""
+                                }
+                            }
+                            if (subtitleLine.isNotBlank()) {
+                                Text(
+                                    text = subtitleLine,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (currentSlide is HeroSlide.NewEpisode) AniColors.AccentCyan else AniColors.AccentCoral,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            if (item.description.isNotBlank()) {
+                                Text(
+                                    text = item.description.replace("\n", " "),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFFCBD5E1),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Bottom action row kept outside Crossfade so D-pad focus stays completely stable
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 26.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when (slide) {
+                            is HeroSlide.NewEpisode -> {
+                                TvActionButton(
+                                    text = if (isLaunchingEpisode) {
+                                        "Открытие серии..."
+                                    } else {
+                                        "Смотреть серию ${slide.nextEpisodeNumber}"
+                                    },
+                                    icon = Icons.Rounded.PlayArrow,
+                                    primary = true,
+                                    modifier = Modifier
+                                        .focusRequester(primaryFocusRequester)
+                                        .testTag("home_hero_watch_button"),
+                                    onClick = { onWatchNewEpisode(slide) },
+                                )
+                                TvActionButton(
+                                    text = "Подробнее",
+                                    icon = Icons.Rounded.Info,
+                                    modifier = Modifier.testTag("home_hero_secondary_button"),
+                                    onClick = { onOpenDetails(slide.item) },
+                                )
+                            }
+                            is HeroSlide.Recommendation -> {
+                                TvActionButton(
+                                    text = "Подробнее",
+                                    icon = Icons.Rounded.Info,
+                                    primary = true,
+                                    modifier = Modifier
+                                        .focusRequester(primaryFocusRequester)
+                                        .testTag("home_hero_watch_button"),
+                                    onClick = { onOpenDetails(slide.item) },
+                                )
+                                TvActionButton(
+                                    text = if (isPlanned) "✓ В планах" else "В планы",
+                                    icon = if (isPlanned) Icons.Rounded.BookmarkAdded else Icons.Rounded.Bookmark,
+                                    selected = isPlanned,
+                                    modifier = Modifier.testTag("home_hero_secondary_button"),
+                                    onClick = { onTogglePlanned(slide.item, isPlanned) },
+                                )
+                            }
+                        }
+                    }
+
+                    if (slideCount > 1) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            HeroPagerButton(
+                                icon = Icons.Rounded.ChevronLeft,
+                                contentDescription = "Предыдущий слайд",
+                                modifier = Modifier.testTag("home_hero_prev_button"),
+                                onClick = onPrevSlide,
+                            )
+                            Row(
+                                modifier = Modifier.testTag("home_hero_dots"),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                repeat(slideCount) { idx ->
+                                    val isActive = idx == activeIndex
+                                    Box(
+                                        modifier = Modifier
+                                            .height(6.dp)
+                                            .width(if (isActive) 18.dp else 6.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isActive) AniColors.AccentCoral else Color.White.copy(alpha = 0.35f),
+                                            ),
+                                    )
+                                }
+                            }
+                            HeroPagerButton(
+                                icon = Icons.Rounded.ChevronRight,
+                                contentDescription = "Следующий слайд",
+                                modifier = Modifier.testTag("home_hero_next_button"),
+                                onClick = onNextSlide,
                             )
                         }
                     }
-                    item.year?.let {
-                        Text("$it", color = AniColors.TextSecondary, fontSize = 12.sp, maxLines = 1)
+                }
+            }
+
+            isLoading -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 26.dp, vertical = 22.dp)
+                        .testTag("home_hero_loading"),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .width(136.dp)
+                                .height(20.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(AniColors.BgCard),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.55f)
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AniColors.BgCard),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(0.42f)
+                                .height(16.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(AniColors.BgCard.copy(alpha = 0.7f)),
+                        )
                     }
-                    item.status?.takeIf { it.isNotBlank() }?.let {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            color = AniColors.AccentCoral,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(18.dp),
+                        )
                         Text(
-                            text = "• $it",
+                            text = "Подбираем рекомендации и обновления...",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = AniColors.TextSecondary,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
+            }
 
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.headlineMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                if (item.genres.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
+            else -> {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(26.dp)
+                        .testTag("home_hero_empty"),
+                ) {
                     Text(
-                        text = item.genres.take(4).joinToString(" • "),
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "AniStation TV",
+                        style = MaterialTheme.typography.headlineMedium,
                         color = AniColors.AccentCoral,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
-                }
-
-                if (item.description.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = item.description.replace("\n", " "),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFCBD5E1),
+                        text = "Аниме на Яндекс ТВ Станции — YummyAnime, AniLibria и синхронизация прогресса",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = AniColors.TextSecondary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                }
-
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Spacer(Modifier.height(14.dp))
                     TvActionButton(
-                        text = "Смотреть",
-                        icon = Icons.Rounded.PlayArrow,
+                        text = "Открыть поиск",
+                        icon = Icons.Rounded.Search,
                         primary = true,
                         modifier = Modifier
-                            .focusRequester(watchFocusRequester)
+                            .focusRequester(primaryFocusRequester)
                             .testTag("home_hero_watch_button"),
-                        onClick = { onOpen(item, "hero:watch") },
-                    )
-                    TvActionButton(
-                        text = "Подробнее",
-                        icon = Icons.Rounded.Info,
-                        modifier = Modifier.focusRequester(detailsFocusRequester),
-                        onClick = { onOpen(item, "hero:details") },
+                        onClick = onOpenSearch,
                     )
                 }
             }
-        } else {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(28.dp),
-            ) {
-                Text(
-                    text = "AniStation TV",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = AniColors.AccentCoral,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Аниме на Яндекс ТВ Станции — YummyAnime, AniLibria и синхронизация прогресса",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = AniColors.TextSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(14.dp))
-                TvActionButton(
-                    text = "Открыть поиск",
-                    icon = Icons.Rounded.Search,
-                    primary = true,
-                    onClick = onOpenSearch,
-                )
-            }
         }
+    }
+}
+
+@Composable
+private fun HeroPagerButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(if (focused) Color.White else Color(0x88141824))
+            .border(
+                width = 1.5.dp,
+                color = if (focused) Color.White else Color.White.copy(alpha = 0.3f),
+                shape = CircleShape,
+            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (focused) AniColors.BgObsidian else Color.White,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }

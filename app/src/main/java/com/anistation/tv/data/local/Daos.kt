@@ -90,6 +90,12 @@ interface WatchHistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertEpisodeProgress(entity: EpisodeProgressEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEpisodeProgressList(entities: List<EpisodeProgressEntity>)
+
+    @Query("DELETE FROM episode_progress WHERE compositeKey = :compositeKey")
+    suspend fun deleteEpisodeProgress(compositeKey: String)
+
     @Query("DELETE FROM episode_progress WHERE profileId = :profileId")
     suspend fun deleteEpisodeProgressForProfile(profileId: String)
 
@@ -134,4 +140,16 @@ interface LibraryDao {
 
     @Query("DELETE FROM library_anime WHERE profileId = :profileId")
     suspend fun deleteLibraryForProfile(profileId: String)
+}
+
+@Dao
+interface JikanCacheDao {
+    @Query("SELECT * FROM jikan_anime_cache WHERE malId = :malId LIMIT 1")
+    suspend fun getByMalId(malId: Int): JikanAnimeCacheEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: JikanAnimeCacheEntity)
+
+    @Query("DELETE FROM jikan_anime_cache WHERE malId = :malId")
+    suspend fun deleteByMalId(malId: Int)
 }

@@ -97,3 +97,17 @@ data class AnimeDubbingPreferenceEntity(
     val updatedAtMs: Long,
     val profileId: String = "default",
 )
+
+/**
+ * Local persistent cache for Jikan API v4 episode & trailer metadata keyed by MAL/Shikimori ID (#43, #45).
+ */
+@Entity(tableName = "jikan_anime_cache")
+data class JikanAnimeCacheEntity(
+    @PrimaryKey val malId: Int,
+    val trailerYoutubeId: String? = null,
+    val trailerUrl: String? = null,
+    val episodesJson: String = "[]",
+    val hasAnimeInfo: Boolean = false,
+    val hasEpisodesData: Boolean = false,
+    val fetchedAtMs: Long = 0L,
+)

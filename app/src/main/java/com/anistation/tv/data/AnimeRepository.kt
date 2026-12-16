@@ -8,6 +8,8 @@ import com.anistation.tv.data.local.EpisodeProgressEntity
 import com.anistation.tv.data.local.LibraryAnimeEntity
 import com.anistation.tv.data.local.SettingsStore
 import com.anistation.tv.data.remote.GitHubUpdateChecker
+import com.anistation.tv.data.remote.JikanAnimeMetadata
+import com.anistation.tv.data.remote.JikanMetadataService
 import com.anistation.tv.data.remote.ReleaseUpdateInfo
 import com.anistation.tv.data.remote.YummyAnimeProvider
 import com.anistation.tv.domain.model.AnimeDetails
@@ -15,6 +17,7 @@ import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.CatalogFilter
 import com.anistation.tv.domain.model.CatalogSection
 import com.anistation.tv.domain.model.EpisodeGroup
+import com.anistation.tv.domain.model.EpisodeMetadataEnricher
 import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.GenreOption
 import com.anistation.tv.domain.model.ScheduleEntry
@@ -49,6 +52,7 @@ class AnimeRepository(
     private val checkLatestRelease: suspend (String) -> Result<ReleaseUpdateInfo> = { currentVersion ->
         GitHubUpdateChecker.checkLatestRelease(currentVersion)
     },
+    val jikanMetadataService: JikanMetadataService = JikanMetadataService(cacheDao = db.jikanCacheDao()),
 ) {
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -312,10 +316,41 @@ class AnimeRepository(
             }
         }
 
+        val propagatedGroups = EpisodeMetadataEnricher.propagateProviderEpisodeTitles(details.episodeGroups)
+        val cachedJikan = details.item.shikimoriId?.takeIf { it > 0 }?.let { malId ->
+            runCatching { jikanMetadataService.getCachedIfFresh(malId, requireTrailer = false, requireEpisodes = true) }.getOrNull()
+        }
+        val otherTitlesAll = (listOfNotNull(details.item.originalTitle) + details.otherTitles).distinct()
+        val finalGroups = if (cachedJikan != null) {
+            EpisodeMetadataEnricher.applyJikanMetadataToGroups(
+                groups = propagatedGroups,
+                metadata = cachedJikan,
+                animeTitle = details.item.title,
+                otherTitles = otherTitlesAll,
+            )
+        } else {
+            propagatedGroups
+        }
+
         return details.copy(
+            episodeGroups = finalGroups,
+            trailerUrl = details.trailerUrl ?: cachedJikan?.trailerUrl,
             userListStatus = details.userListStatus
                 ?: localEntry?.listType?.let { runCatching { WatchListType.valueOf(it) }.getOrNull() },
             isFavorite = details.isFavorite || (localEntry?.isFavorite == true),
+        )
+    }
+
+    suspend fun loadJikanMetadata(
+        malId: Int?,
+        includeTrailer: Boolean = true,
+        includeEpisodes: Boolean = true,
+    ): JikanAnimeMetadata? {
+        val validId = malId?.takeIf { it > 0 } ?: return null
+        return jikanMetadataService.getAnimeMetadata(
+            malId = validId,
+            includeTrailer = includeTrailer,
+            includeEpisodes = includeEpisodes,
         )
     }
 
@@ -439,6 +474,9 @@ class AnimeRepository(
         val safeDuration = durationMs.takeIf { it > 0L } ?: ((episode.durationSec ?: 0) * 1000L)
         val isCompleted = safeDuration > 0L && positionMs >= (safeDuration * 0.88).toLong()
         val existing = db.watchHistoryDao().getAnimeWatchState(key)
+        val existingEp = db.watchHistoryDao().getEpisodeProgress(key, episode.numberLabel)
+        val wasEpisodeAlreadyWatched = existingEp?.isWatched == true
+        val effectiveEpisodeWatched = isCompleted || wasEpisodeAlreadyWatched
         val safeExistingKnown = existing?.knownEpisodesCount?.takeIf { it in 0..89_999 } ?: 0
         val knownTotalBeforeCurrent = maxOf(safeExistingKnown, totalEpisodesHint)
         val knownEpisodesCount = maxOf(
@@ -453,13 +491,19 @@ class AnimeRepository(
                 episodeSort = episode.numberSort,
                 positionMs = positionMs,
                 durationMs = safeDuration,
-                isWatched = isCompleted,
+                isWatched = effectiveEpisodeWatched,
                 updatedAtMs = now,
                 profileId = profileId,
             ),
         )
 
-        val isSeriesCompleted = if (!isCompleted) {
+        val isRewatchingAlreadyWatchedEpisode = existing != null &&
+            wasEpisodeAlreadyWatched &&
+            (episode.numberSort < existing.lastEpisodeSort || existing.isSeriesCompleted)
+
+        val isSeriesCompleted = if (isRewatchingAlreadyWatchedEpisode) {
+            existing!!.isSeriesCompleted
+        } else if (!isCompleted) {
             false
         } else if (remainingEpisodeNumbers != null) {
             if (remainingEpisodeNumbers.isEmpty()) {
@@ -478,30 +522,38 @@ class AnimeRepository(
             knownTotalBeforeCurrent > 0 && safeEpisodeInt(episode.numberSort) >= knownTotalBeforeCurrent
         }
 
-        db.watchHistoryDao().upsertAnimeWatchState(
-            AnimeWatchStateEntity(
-                compositeKey = key,
-                providerId = anime.providerId,
-                animeId = anime.id,
-                title = anime.title,
-                posterUrl = anime.posterUrl,
-                lastEpisodeId = episode.id,
-                lastEpisodeNumber = episode.numberLabel,
-                lastEpisodeSort = episode.numberSort,
-                lastTranslationName = episode.translationName,
-                lastPlayerName = episode.playerName,
-                lastRemoteVideoId = episode.remoteVideoId,
-                positionMs = positionMs,
-                durationMs = safeDuration,
-                isCompleted = isCompleted,
-                updatedAtMs = now,
-                knownEpisodesCount = knownEpisodesCount,
-                newEpisodesCount = 0,
-                profileId = profileId,
-                isSeriesCompleted = isSeriesCompleted,
-                isDismissedFromContinueWatching = false,
-            ),
-        )
+        if (isRewatchingAlreadyWatchedEpisode) {
+            db.watchHistoryDao().upsertAnimeWatchState(
+                existing!!.copy(
+                    knownEpisodesCount = knownEpisodesCount,
+                ),
+            )
+        } else {
+            db.watchHistoryDao().upsertAnimeWatchState(
+                AnimeWatchStateEntity(
+                    compositeKey = key,
+                    providerId = anime.providerId,
+                    animeId = anime.id,
+                    title = anime.title,
+                    posterUrl = anime.posterUrl,
+                    lastEpisodeId = episode.id,
+                    lastEpisodeNumber = episode.numberLabel,
+                    lastEpisodeSort = episode.numberSort,
+                    lastTranslationName = episode.translationName,
+                    lastPlayerName = episode.playerName,
+                    lastRemoteVideoId = episode.remoteVideoId,
+                    positionMs = positionMs,
+                    durationMs = safeDuration,
+                    isCompleted = isCompleted,
+                    updatedAtMs = now,
+                    knownEpisodesCount = knownEpisodesCount,
+                    newEpisodesCount = 0,
+                    profileId = profileId,
+                    isSeriesCompleted = isSeriesCompleted,
+                    isDismissedFromContinueWatching = false,
+                ),
+            )
+        }
 
         // If the user actively resumed watching a title that was marked DROPPED, restore it to WATCHING
         val existingLib = db.libraryDao().getEntry(key)
@@ -534,7 +586,7 @@ class AnimeRepository(
             )
         }
 
-        if (!isSeriesCompleted) {
+        if (!isSeriesCompleted && !isRewatchingAlreadyWatchedEpisode) {
             runCatching {
                 onWatchNextUpdate?.invoke(anime, episode, positionMs, safeDuration, isCompleted)
             }
@@ -584,6 +636,109 @@ class AnimeRepository(
 
     private fun safeEpisodeInt(sort: Double): Int =
         if (sort > 0.0 && sort < 90_000.0) sort.toInt() else 0
+
+    /**
+     * Marks all available episodes in the current group strictly before [upToNumberSort] (`numberSort < N`)
+     * as watched without altering episodes `>= N` (#46).
+     */
+    suspend fun markEpisodesWatchedUpTo(
+        anime: AnimeItem,
+        episodes: List<EpisodeSource>,
+        upToNumberSort: Double,
+    ): Int {
+        val toMark = episodes.filter { it.numberSort < upToNumberSort }
+        if (toMark.isEmpty()) return 0
+
+        val now = System.currentTimeMillis()
+        val profileId = settingsStore.current().activeProfileId
+        val key = scopedKey(profileId, anime.providerId, anime.id)
+        val existingByNumber = db.watchHistoryDao().getEpisodeProgressList(key)
+            .associateBy { it.episodeNumber }
+
+        val progressEntities = toMark.map { ep ->
+            val existingEp = existingByNumber[ep.numberLabel]
+            val durMs = existingEp?.durationMs?.takeIf { it > 0L }
+                ?: ((ep.durationSec ?: 1440).coerceAtLeast(1) * 1000L)
+            val posMs = if (existingEp != null && existingEp.positionMs >= (durMs * 0.88).toLong()) {
+                existingEp.positionMs
+            } else {
+                durMs
+            }
+            EpisodeProgressEntity(
+                compositeKey = key,
+                episodeNumber = ep.numberLabel,
+                episodeSort = ep.numberSort,
+                positionMs = posMs,
+                durationMs = durMs,
+                isWatched = true,
+                updatedAtMs = now,
+                profileId = profileId,
+            )
+        }
+        db.watchHistoryDao().upsertEpisodeProgressList(progressEntities)
+
+        val lastMarked = toMark.maxByOrNull { it.numberSort }!!
+        val existingState = db.watchHistoryDao().getAnimeWatchState(key)
+        val totalKnown = maxOf(
+            existingState?.knownEpisodesCount?.takeIf { it in 0..89_999 } ?: 0,
+            episodes.size,
+            anime.episodesAired ?: 0,
+        )
+        val watchedAfter = db.watchHistoryDao().getEpisodeProgressList(key)
+            .asSequence()
+            .filter { it.isWatched }
+            .map { it.episodeNumber.trim() }
+            .toSet()
+        val remainingUnwatched = episodes.any { it.numberLabel.trim() !in watchedAfter }
+        val seriesCompleted = episodes.isNotEmpty() && !remainingUnwatched
+
+        if (existingState == null || existingState.lastEpisodeSort < lastMarked.numberSort) {
+            val durMs = ((lastMarked.durationSec ?: 1440).coerceAtLeast(1) * 1000L)
+            db.watchHistoryDao().upsertAnimeWatchState(
+                AnimeWatchStateEntity(
+                    compositeKey = key,
+                    providerId = anime.providerId,
+                    animeId = anime.id,
+                    title = anime.title,
+                    posterUrl = anime.posterUrl,
+                    lastEpisodeId = lastMarked.id,
+                    lastEpisodeNumber = lastMarked.numberLabel,
+                    lastEpisodeSort = lastMarked.numberSort,
+                    lastTranslationName = lastMarked.translationName,
+                    lastPlayerName = lastMarked.playerName,
+                    lastRemoteVideoId = lastMarked.remoteVideoId,
+                    positionMs = durMs,
+                    durationMs = durMs,
+                    isCompleted = true,
+                    updatedAtMs = now,
+                    knownEpisodesCount = totalKnown,
+                    newEpisodesCount = 0,
+                    profileId = profileId,
+                    isSeriesCompleted = seriesCompleted,
+                    isDismissedFromContinueWatching = false,
+                ),
+            )
+        } else if (existingState.isSeriesCompleted != seriesCompleted) {
+            db.watchHistoryDao().upsertAnimeWatchState(
+                existingState.copy(
+                    knownEpisodesCount = totalKnown,
+                    isSeriesCompleted = seriesCompleted,
+                ),
+            )
+        }
+
+        return toMark.size
+    }
+
+    /**
+     * Clears local episode watch marks and the overall watch state for this anime in the active profile (#46).
+     */
+    suspend fun resetAnimeProgress(providerId: String, animeId: String) {
+        val profileId = settingsStore.current().activeProfileId
+        val key = scopedKey(profileId, providerId, animeId)
+        db.watchHistoryDao().deleteEpisodeProgress(key)
+        db.watchHistoryDao().deleteAnimeWatchState(key)
+    }
 
     suspend fun removeFromContinueWatching(compositeKey: String) {
         db.watchHistoryDao().setDismissedFromContinueWatching(compositeKey, true)

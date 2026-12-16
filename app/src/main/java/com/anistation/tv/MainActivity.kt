@@ -248,6 +248,7 @@ internal fun AniStationRoot(
                             state = navState.home,
                             isTopLayer = true,
                             onOpenAnime = ::openAnime,
+                            onPlay = { req -> activePlayback = req },
                             onOpenSearch = { activeNav = NavSection.SEARCH },
                             onOpenSettings = ::openNetworkSettings,
                         )
