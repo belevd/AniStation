@@ -161,9 +161,9 @@ fun HomeScreen(
         val targetKey = state.lastFocusedKey ?: return@LaunchedEffect
         withFrameNanos { }
         withFrameNanos { }
-        val focused = runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess && focusRequesters.containsKey(targetKey)
-        if (!focused) {
-            runCatching { focusRequesters.values.firstOrNull()?.requestFocus() }
+        if (focusRequesters.containsKey(targetKey)) {
+            runCatching { focusRequesters[targetKey]?.requestFocus() }
+            state.lastFocusedKey = null
         }
     }
 
@@ -178,7 +178,7 @@ fun HomeScreen(
         // 1. Cinematic Hero Banner (fixed height -> zero vertical jump on D-pad navigation)
         item(key = "hero") {
             HeroBanner(
-                item = state.heroItem,
+                itemProvider = { state.heroItem },
                 watchFocusRequester = requesterFor("hero:watch"),
                 detailsFocusRequester = requesterFor("hero:details"),
                 onOpen = { item, key ->
@@ -193,7 +193,7 @@ fun HomeScreen(
         item(key = "source_filter") {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 32.dp),
+                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -278,10 +278,10 @@ fun HomeScreen(
                             color = AniColors.AccentCoral,
                         )
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(6.dp))
                     LazyRow(
                         state = state.rowStateFor("continue_watching"),
-                        contentPadding = PaddingValues(horizontal = 32.dp),
+                        contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         items(visibleContinue, key = { it.compositeKey }) { entry ->
@@ -425,10 +425,10 @@ fun HomeScreen(
                         Text(sub, style = MaterialTheme.typography.bodyMedium, color = AniColors.TextMuted)
                     }
                 }
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(6.dp))
                 LazyRow(
                     state = state.rowStateFor(section.id),
-                    contentPadding = PaddingValues(horizontal = 32.dp),
+                    contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     items(section.items, key = { it.compositeKey }) { anime ->
@@ -441,7 +441,9 @@ fun HomeScreen(
                                 onOpenAnime(anime.providerId, anime.id)
                             },
                             onFocused = {
-                                if (state.heroItem?.compositeKey != anime.compositeKey) {
+                                val heroVisible = state.listState.firstVisibleItemIndex == 0 &&
+                                    state.listState.firstVisibleItemScrollOffset < 180
+                                if (heroVisible && state.heroItem?.compositeKey != anime.compositeKey) {
                                     state.heroItem = anime
                                 }
                             },
@@ -455,12 +457,13 @@ fun HomeScreen(
 
 @Composable
 private fun HeroBanner(
-    item: AnimeItem?,
+    itemProvider: () -> AnimeItem?,
     watchFocusRequester: FocusRequester,
     detailsFocusRequester: FocusRequester,
     onOpen: (AnimeItem, String) -> Unit,
     onQuickOnePiece: () -> Unit,
 ) {
+    val item = itemProvider()
     Box(
         modifier = Modifier
             .fillMaxWidth()

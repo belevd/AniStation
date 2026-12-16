@@ -838,10 +838,7 @@ fun AnimePlayerScreen(
                 nextEpisodeCountdown = -1
                 endingDismissedForEpisode = true
             }
-            inEndingWindow && !endingDismissedForEpisode && !showControls && !useWebViewFallback -> {
-                endingDismissedForEpisode = true
-            }
-            showControls && !isResolving && errorMessage == null && !useWebViewFallback -> {
+            isPlaying && showControls && !isResolving && errorMessage == null && !useWebViewFallback -> {
                 lastSeekFromDpad = false
                 showControls = false
             }
@@ -1087,6 +1084,8 @@ fun AnimePlayerScreen(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         useController = false
+                        isFocusable = false
+                        isFocusableInTouchMode = false
                         resizeMode = resizeModeInt
                         keepScreenOn = true
                         layoutParams = ViewGroup.LayoutParams(
@@ -2427,7 +2426,6 @@ private fun PlayerSettingsRow(
             .background(bgColor)
             .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2497,8 +2495,7 @@ private fun PlayerIconButton(
             .clip(CircleShape)
             .background(bg)
             .border(if (focused) 2.dp else 1.dp, if (focused) AniColors.AccentCoral else Color(0x44FFFFFF), CircleShape)
-            .clickable(enabled = enabled, interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(enabled = enabled, interactionSource = interactionSource),
+            .clickable(enabled = enabled, interactionSource = interactionSource, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -2519,6 +2516,8 @@ private fun EmbeddedWebViewPlayer(
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
+                isFocusable = false
+                isFocusableInTouchMode = false
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,

@@ -3,13 +3,13 @@ package com.anistation.tv
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -166,6 +166,10 @@ private fun AniStationRoot(
 
     val playback = activePlayback
     val animeRoute = animeBackStack.lastOrNull()
+
+    BackHandler(enabled = playback == null && animeRoute == null && activeNav != NavSection.HOME) {
+        activeNav = NavSection.HOME
+    }
 
     // Render only the active top layer so TV D-pad focus can NEVER leak into obscured layers
     // and ExoPlayer gets full GPU resources, while NavigationStateStore preserves 100% of
@@ -376,9 +380,8 @@ private fun RailProfilePill(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
-            .border(if (focused || selected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
+            .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource)
             .padding(horizontal = 11.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -453,7 +456,7 @@ private fun NavRailItem(
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .border(
-                width = if (focused || selected) 1.5.dp else 0.dp,
+                width = 1.5.dp,
                 color = when {
                     focused -> Color.White
                     selected -> AniColors.AccentCoral
@@ -462,7 +465,6 @@ private fun NavRailItem(
                 shape = RoundedCornerShape(12.dp),
             )
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .focusable(interactionSource = interactionSource)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

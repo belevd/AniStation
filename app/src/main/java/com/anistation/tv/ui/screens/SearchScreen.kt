@@ -140,9 +140,9 @@ fun SearchScreen(
         val targetKey = state.lastFocusedKey ?: return@LaunchedEffect
         withFrameNanos { }
         withFrameNanos { }
-        val focused = focusRequesters.containsKey(targetKey) && runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
-        if (!focused) {
-            runCatching { focusRequesters.values.firstOrNull()?.requestFocus() }
+        if (focusRequesters.containsKey(targetKey)) {
+            runCatching { focusRequesters[targetKey]?.requestFocus() }
+            state.lastFocusedKey = null
         }
     }
 
@@ -204,7 +204,10 @@ fun SearchScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     items(QuickQueries, key = { it }) { preset ->
                         TvChip(
                             text = preset,
@@ -291,9 +294,10 @@ fun SearchScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                             )
                         }
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(4.dp))
                         LazyRow(
                             state = state.rowStateFor(provider.id),
+                            contentPadding = PaddingValues(vertical = 8.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp),
                         ) {
                             items(list, key = { it.compositeKey }) { anime ->
