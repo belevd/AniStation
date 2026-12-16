@@ -550,8 +550,14 @@ fun DetailsScreen(
                                         if (showListPicker) showQualityPicker = false
                                     },
                                 )
+                                val qualityButtonText = when {
+                                    settings.preferredQuality <= 0 -> "Качество: Авто"
+                                    settings.preferredQuality >= 2160 -> "Качество: Макс (4K)"
+                                    settings.preferredQuality >= 1440 -> "Качество: 2K"
+                                    else -> "Качество: ${settings.preferredQuality}p"
+                                }
                                 TvActionButton(
-                                    text = if (settings.preferredQuality <= 0) "Качество: Авто" else "Качество: ${settings.preferredQuality}p",
+                                    text = qualityButtonText,
                                     icon = Icons.Rounded.HighQuality,
                                     selected = showQualityPicker,
                                     onClick = {
@@ -601,7 +607,14 @@ fun DetailsScreen(
                             if (showQualityPicker) {
                                 Spacer(Modifier.height(12.dp))
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    val presets = listOf(0 to "Авто", 1080 to "1080p", 720 to "720p", 480 to "480p", 360 to "360p")
+                                    val presets = listOf(
+                                        2160 to "Макс (4K)",
+                                        1440 to "1440p (2K)",
+                                        1080 to "1080p",
+                                        720 to "720p",
+                                        480 to "480p",
+                                        0 to "Авто",
+                                    )
                                     items(presets) { (rank, label) ->
                                         TvChip(
                                             text = label,
@@ -740,11 +753,11 @@ fun DetailsScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 TvActionButton(
-                                    text = "Озвучка: ${activeGroup.displayLabel} (${groups.size})",
+                                    text = "Озвучка: ${activeGroup.displayLabelWithQuality} (${groups.size})",
                                     icon = Icons.Rounded.RecordVoiceOver,
                                     selected = showDubbingDialog,
                                     modifier = Modifier
-                                        .widthIn(max = 420.dp)
+                                        .widthIn(max = 480.dp)
                                         .focusRequester(dubButtonFocusRequester),
                                     onClick = { showDubbingDialog = true },
                                 )
@@ -1158,6 +1171,35 @@ private fun DubbingPickerRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            group.maxQualityHint?.takeIf { it.isNotBlank() }?.let { hint ->
+                val isFullHd = hint.contains("1080") || hint.contains("2K", ignoreCase = true) || hint.contains("4K", ignoreCase = true)
+                val badgeBg = when {
+                    focused && isFullHd -> AniColors.AccentEmerald.copy(alpha = 0.22f)
+                    focused -> Color(0x1A090B12)
+                    isFullHd -> AniColors.AccentEmerald.copy(alpha = 0.20f)
+                    else -> AniColors.BgObsidian.copy(alpha = 0.65f)
+                }
+                val badgeTextColor = when {
+                    focused && isFullHd -> Color(0xFF047857)
+                    focused -> Color(0xFF475569)
+                    isFullHd -> AniColors.AccentEmerald
+                    else -> AniColors.TextSecondary
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(badgeBg)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = hint,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = badgeTextColor,
+                        maxLines = 1,
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))

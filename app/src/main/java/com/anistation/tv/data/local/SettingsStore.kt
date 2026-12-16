@@ -26,7 +26,7 @@ data class LocalProfile(
 
 data class AppSettings(
     val enabledProviders: Set<String> = setOf("yummy", "anilibria", "shikimori"),
-    val preferredQuality: Int = 1080,
+    val preferredQuality: Int = 2160,
     val autoSkipOpening: Boolean = false,
     val autoPlayNextEpisode: Boolean = true,
     val aspectRatioMode: Int = 0,
@@ -115,7 +115,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
     val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
         AppSettings(
             enabledProviders = prefs[Keys.ENABLED_PROVIDERS] ?: setOf("yummy", "anilibria", "shikimori"),
-            preferredQuality = prefs[Keys.PREFERRED_QUALITY] ?: 1080,
+            preferredQuality = prefs[Keys.PREFERRED_QUALITY] ?: 2160,
             autoSkipOpening = prefs[Keys.AUTO_SKIP_OPENING] ?: false,
             autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
             aspectRatioMode = prefs[Keys.ASPECT_RATIO_MODE] ?: 0,

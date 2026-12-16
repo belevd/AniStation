@@ -20,6 +20,7 @@ import com.anistation.tv.domain.provider.AccountSyncProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -45,13 +46,90 @@ import java.util.Calendar
 class YummyAnimeProvider(
     private val settingsStore: SettingsStore,
     private val kodikExtractor: KodikStreamExtractor = KodikStreamExtractor(),
+    private val cvhExtractor: CvhStreamExtractor = CvhStreamExtractor(),
+    private val aksorExtractor: AksorStreamExtractor = AksorStreamExtractor(),
+    private val aniLibriaProvider: AniLibriaProvider? = null,
 ) : AccountSyncProvider {
 
     companion object {
         const val ID = "yummy"
         private const val BASE_URL = "https://api.yani.tv"
         internal const val STATIC_HOST_URL = "https://static.yani.tv"
+        private const val ENRICHMENT_TIMEOUT_MS = 3_500L
         private val POSTER_SIZE_KEYS = listOf("fullsize", "big", "medium", "small", "huge")
+
+        internal fun mergeDirectCvhGroups(
+            existingGroups: List<EpisodeGroup>,
+            directCvhGroups: List<EpisodeGroup>,
+        ): List<EpisodeGroup> {
+            if (directCvhGroups.isEmpty()) return existingGroups
+            val result = existingGroups.toMutableList()
+            for (direct in directCvhGroups) {
+                if (direct.episodes.isEmpty()) continue
+                val directKey = normalizeTitle(direct.translationName)
+                val existingCvhIdx = result.indexOfFirst { group ->
+                    group.playerName.equals("CVH", ignoreCase = true) &&
+                        normalizeTitle(group.translationName) == directKey
+                }
+                when {
+                    existingCvhIdx < 0 -> result.add(direct)
+                    direct.episodes.size > result[existingCvhIdx].episodes.size -> {
+                        // Prefer direct CVH playlist when it has fuller episode coverage than Yummy's subset
+                        result[existingCvhIdx] = direct
+                    }
+                }
+            }
+            return result
+        }
+
+        internal fun qualityHintForPlayer(playerName: String): String? {
+            val lower = playerName.lowercase()
+            return when {
+                lower.contains("anilibria") || lower.contains("прямой hls") -> "1080p"
+                lower.contains("cvh") || lower.contains("aksor") -> "1080p+"
+                lower.contains("alloha") -> "1080p"
+                lower.contains("kodik") -> "720p"
+                lower.contains("vk") -> "1080p"
+                else -> null
+            }
+        }
+
+        internal fun sortEpisodeGroupsForQuality(
+            groups: List<EpisodeGroup>,
+            preferredQuality: Int,
+        ): List<EpisodeGroup> {
+            if (groups.size <= 1) return groups
+            val preferHd = preferredQuality == 0 || preferredQuality >= 1080
+            val maxEpisodes = groups.maxOfOrNull { it.episodes.size } ?: 0
+            val fullCoverageThreshold = (maxEpisodes * 0.75).toInt().coerceAtLeast(1)
+
+            return groups.sortedWith(
+                compareByDescending<EpisodeGroup> { group ->
+                    val coverageBoost = if (group.episodes.size >= fullCoverageThreshold) 100_000 else 0
+                    val lower = group.playerName.lowercase()
+                    val playerBoost = if (preferHd) {
+                        when {
+                            lower.contains("anilibria") || lower.contains("прямой hls") -> 50_000
+                            lower.contains("cvh") -> 45_000
+                            lower.contains("aksor") -> 40_000
+                            lower.contains("alloha") -> 22_000
+                            lower.contains("kodik") -> 10_000
+                            else -> 5_000
+                        }
+                    } else {
+                        when {
+                            lower.contains("anilibria") || lower.contains("прямой hls") -> 30_000
+                            lower.contains("kodik") -> 28_000
+                            lower.contains("cvh") -> 25_000
+                            lower.contains("aksor") -> 20_000
+                            lower.contains("alloha") -> 15_000
+                            else -> 5_000
+                        }
+                    }
+                    coverageBoost + playerBoost + group.episodes.size
+                },
+            )
+        }
 
         internal fun isPlaceholderPoster(raw: String): Boolean {
             val lower = raw.lowercase()
@@ -272,7 +350,45 @@ class YummyAnimeProvider(
             ?.distinctBy { it.id }
             ?: emptyList()
 
-        val groups = parseVideoGroups(videosArray)
+        val yummyGroups = parseVideoGroups(videosArray)
+
+        val aniLibriaDeferred = async {
+            val libria = aniLibriaProvider ?: return@async emptyList<EpisodeGroup>()
+            if (baseItem.anilibriaAlias.isNullOrBlank() && baseItem.shikimoriId == null) {
+                return@async emptyList<EpisodeGroup>()
+            }
+            withTimeoutOrNull(ENRICHMENT_TIMEOUT_MS) {
+                runCatching {
+                    val matched = libria.findByExternalIds(
+                        shikimoriId = baseItem.shikimoriId,
+                        anilibriaAlias = baseItem.anilibriaAlias,
+                        title = baseItem.title,
+                    ) ?: return@runCatching emptyList()
+                    libria.getAnimeDetails(matched.id).episodeGroups.map { group ->
+                        val maxRank = group.episodes.flatMap { it.directStreams }.maxOfOrNull { it.qualityRank } ?: 1080
+                        group.copy(
+                            id = "anilibria_direct::hls",
+                            translationName = "Озвучка AniLibria",
+                            playerName = "AniLibria HLS",
+                            maxQualityHint = "${maxRank}p",
+                        )
+                    }
+                }.getOrDefault(emptyList())
+            }.orEmpty()
+        }
+
+        val directCvhDeferred = async {
+            val shikiId = baseItem.shikimoriId ?: return@async emptyList<EpisodeGroup>()
+            withTimeoutOrNull(ENRICHMENT_TIMEOUT_MS) {
+                runCatching { cvhExtractor.fetchGroupsByMalId(shikiId) }.getOrDefault(emptyList())
+            }.orEmpty()
+        }
+
+        val preferredQuality = runCatching { settingsStore.current().preferredQuality }.getOrDefault(2160)
+        val withDirectCvh = mergeDirectCvhGroups(yummyGroups, directCvhDeferred.await())
+        val mergedGroups = (withDirectCvh + aniLibriaDeferred.await())
+            .distinctBy { it.id }
+        val groups = sortEpisodeGroupsForQuality(mergedGroups, preferredQuality)
         val recommendations = recommendationsDeferred.await()
 
         AnimeDetails(
@@ -388,9 +504,38 @@ class YummyAnimeProvider(
         if (episode.directStreams.isNotEmpty()) {
             return StreamResolution.Direct(episode.directStreams, episode.iframeUrl)
         }
-        val iframeUrl = NetworkHelper.normalizeUrl(episode.iframeUrl)
+        val rawUrl = episode.iframeUrl?.trim().orEmpty()
+        if (rawUrl.isBlank()) {
+            return StreamResolution.Error("Нет ссылки на видеоплеер для серии ${episode.numberLabel}")
+        }
+
+        val isSyntheticCvh = rawUrl.startsWith(CvhStreamExtractor.DIRECT_SCHEME_PREFIX, ignoreCase = true)
+        val iframeUrl = if (isSyntheticCvh) rawUrl else NetworkHelper.normalizeUrl(rawUrl)
         if (iframeUrl.isBlank()) {
             return StreamResolution.Error("Нет ссылки на видеоплеер для серии ${episode.numberLabel}")
+        }
+
+        if (cvhExtractor.canHandle(iframeUrl)) {
+            val extracted = runCatching { cvhExtractor.extract(iframeUrl) }.getOrDefault(emptyList())
+            if (extracted.isNotEmpty()) {
+                return StreamResolution.Direct(
+                    streams = extracted,
+                    fallbackIframeUrl = if (isSyntheticCvh) null else iframeUrl,
+                )
+            }
+            if (isSyntheticCvh) {
+                return StreamResolution.Error("Поток CVH временно недоступен для серии ${episode.numberLabel}")
+            }
+        }
+
+        if (aksorExtractor.canHandle(iframeUrl)) {
+            val extracted = runCatching { aksorExtractor.extract(iframeUrl) }.getOrDefault(emptyList())
+            if (extracted.isNotEmpty()) {
+                return StreamResolution.Direct(
+                    streams = extracted,
+                    fallbackIframeUrl = iframeUrl,
+                )
+            }
         }
 
         if (kodikExtractor.canHandle(iframeUrl)) {
@@ -730,14 +875,9 @@ class YummyAnimeProvider(
                 translationName = dubbing,
                 playerName = player,
                 episodes = sortedDistinct,
+                maxQualityHint = qualityHintForPlayer(player),
             )
-        }.sortedWith(
-            compareByDescending<EpisodeGroup> {
-                // Prioritize Kodik (fastest direct native HLS) and largest episode counts
-                val playerBoost = if (it.playerName.contains("Kodik", ignoreCase = true)) 10_000 else 0
-                playerBoost + it.episodes.size
-            },
-        )
+        }
     }
 
     private fun extractToken(elem: JsonElement): String? {

@@ -11,20 +11,27 @@ import com.anistation.tv.data.remote.NetworkHelper
 import com.anistation.tv.domain.model.VideoStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Collections
 
 /**
- * Universal fallback stream extractor for iframe players (Alloha, CVH, Aksor, Sibnet, or Kodik fallback).
- * Loads the iframe URL inside a detached Android WebView, triggers playback via JS,
- * and sniffs outgoing .m3u8 / .mp4 media requests along with exact Referer headers for ExoPlayer.
+ * Universal fallback stream extractor for iframe players (Alloha, VK, Sibnet, or Kodik/CVH/Aksor fallback).
+ * Loads the iframe URL inside a detached Android WebView (wrapped in an `<iframe>` when needed so
+ * `window.top !== window` checks pass), triggers playback via JS, collects `.m3u8` / `.mpd` / `.mp4`
+ * candidates briefly to prefer master / 1080p+ manifests over lower-resolution variants, and returns
+ * direct streams with exact Referer/Origin headers for Media3 ExoPlayer.
  */
 object WebViewStreamSniffer {
 
     private val adKeywords = listOf(
         "doubleclick", "googlesyndication", "adservice", "adfox", "yandex.ru/ads",
         "mc.yandex", "vast", "preroll", "banner", "tracker", "metrics",
+        "bumper", "ad_", "/ads/", "googlesyndication",
     )
+
+    private const val SETTLE_WINDOW_MS = 1_600L
 
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun sniffStreams(
@@ -33,7 +40,9 @@ object WebViewStreamSniffer {
         headers: Map<String, String> = mapOf("Referer" to "https://yummyani.me/"),
         timeoutMs: Long = 13_000L,
     ): List<VideoStream> {
-        val found = CompletableDeferred<VideoStream>()
+        val firstHit = CompletableDeferred<Unit>()
+        val highQualityHit = CompletableDeferred<Unit>()
+        val candidates = Collections.synchronizedList(mutableListOf<VideoStream>())
         var webView: WebView? = null
 
         return try {
@@ -54,7 +63,7 @@ object WebViewStreamSniffer {
                         request: WebResourceRequest?,
                     ): WebResourceResponse? {
                         val url = request?.url?.toString().orEmpty()
-                        if (!found.isCompleted && isCandidateMediaUrl(url)) {
+                        if (isCandidateMediaUrl(url)) {
                             val reqHeaders = buildMap {
                                 put("User-Agent", NetworkHelper.DEFAULT_USER_AGENT)
                                 val ref = request?.requestHeaders?.get("Referer")
@@ -63,15 +72,25 @@ object WebViewStreamSniffer {
                                 put("Referer", ref)
                                 request?.requestHeaders?.get("Origin")?.let { put("Origin", it) }
                             }
-                            found.complete(
-                                VideoStream(
-                                    qualityLabel = detectQualityLabel(url),
-                                    qualityRank = detectQualityRank(url),
-                                    url = url,
-                                    headers = reqHeaders,
-                                    isHls = url.contains(".m3u8", ignoreCase = true) || url.contains("hls", ignoreCase = true),
-                                ),
+                            val lower = url.lowercase()
+                            val isDash = lower.contains(".mpd")
+                            val isHls = !isDash && (lower.contains(".m3u8") || lower.contains("hls"))
+                            val rank = detectQualityRank(url)
+                            val stream = VideoStream(
+                                qualityLabel = detectQualityLabel(url),
+                                qualityRank = rank,
+                                url = url,
+                                headers = reqHeaders,
+                                isHls = isHls,
+                                isDash = isDash,
                             )
+                            candidates.add(stream)
+                            if (!firstHit.isCompleted) {
+                                firstHit.complete(Unit)
+                            }
+                            if (!highQualityHit.isCompleted && isMasterOrHighRes(url, rank)) {
+                                highQualityHit.complete(Unit)
+                            }
                         }
                         return super.shouldInterceptRequest(view, request)
                     }
@@ -96,11 +115,32 @@ object WebViewStreamSniffer {
                     }
                 }
 
-                wv.loadUrl(iframeUrl, headers)
+                if (needsIframeHostWrapper(iframeUrl)) {
+                    val escaped = iframeUrl.replace("\"", "&quot;")
+                    val html = """
+                        <!doctype html>
+                        <html><body style="margin:0;padding:0;background:#000;">
+                        <iframe src="$escaped" allow="autoplay; fullscreen" style="width:100vw;height:100vh;border:0;"></iframe>
+                        </body></html>
+                    """.trimIndent()
+                    val baseHost = headers["Referer"]?.takeIf { it.startsWith("http") } ?: "https://yummyani.me/"
+                    wv.loadDataWithBaseURL(baseHost, html, "text/html", "UTF-8", null)
+                } else {
+                    wv.loadUrl(iframeUrl, headers)
+                }
             }
 
-            val stream = withTimeoutOrNull(timeoutMs) { found.await() }
-            if (stream != null) listOf(stream) else emptyList()
+            val gotFirst = withTimeoutOrNull(timeoutMs) { firstHit.await() } != null
+            if (gotFirst && !highQualityHit.isCompleted) {
+                // Brief settle window so adaptive master.m3u8 / 1080p+ manifests requested right
+                // after an initial playlist probe can win over lower-res variants.
+                withTimeoutOrNull(SETTLE_WINDOW_MS) { highQualityHit.await() }
+                if (!highQualityHit.isCompleted) {
+                    delay(150L)
+                }
+            }
+
+            rankSniffedStreams(synchronized(candidates) { candidates.toList() })
         } finally {
             withContext(Dispatchers.Main) {
                 webView?.apply {
@@ -111,27 +151,78 @@ object WebViewStreamSniffer {
         }
     }
 
+    private fun needsIframeHostWrapper(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("iframecvh") || lower.contains("iframevk")
+    }
+
+    internal fun rankSniffedStreams(raw: List<VideoStream>): List<VideoStream> {
+        if (raw.isEmpty()) return emptyList()
+        return raw
+            .distinctBy { it.url }
+            .sortedWith(
+                compareByDescending<VideoStream> { streamScore(it) }
+                    .thenByDescending { it.qualityRank },
+            )
+    }
+
+    private fun streamScore(stream: VideoStream): Int {
+        val lower = stream.url.lowercase()
+        val masterBoost = when {
+            lower.contains("master.m3u8") || lower.contains("manifest.m3u8") || lower.contains("index.m3u8") -> 5_000
+            stream.isDash -> 4_500
+            stream.isHls && !hasExplicitLowRes(lower) -> 3_500
+            else -> 1_000
+        }
+        return masterBoost + stream.qualityRank
+    }
+
+    private fun isMasterOrHighRes(url: String, rank: Int): Boolean {
+        val lower = url.lowercase()
+        return rank >= 1080 ||
+            lower.contains("master.m3u8") ||
+            lower.contains("manifest.m3u8") ||
+            lower.contains(".mpd")
+    }
+
+    private fun hasExplicitLowRes(lowerUrl: String): Boolean =
+        lowerUrl.contains("360") || lowerUrl.contains("480") || lowerUrl.contains("240") || lowerUrl.contains("144")
+
     private fun isCandidateMediaUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (adKeywords.any { lower.contains(it) }) return false
         if (lower.contains(".ts") && !lower.contains(".m3u8")) return false
+        if (lower.contains(".m4s") && !lower.contains(".mpd")) return false
         return lower.contains(".m3u8") ||
+            lower.contains(".mpd") ||
             (lower.contains(".mp4") && !lower.contains("preview") && !lower.contains("thumb"))
     }
 
-    private fun detectQualityLabel(url: String): String = when {
-        url.contains("1080") -> "1080p"
-        url.contains("720") -> "720p"
-        url.contains("480") -> "480p"
-        url.contains("360") -> "360p"
-        else -> "Auto"
+    internal fun detectQualityLabel(url: String): String {
+        val lower = url.lowercase()
+        return when {
+            lower.contains("2160") || lower.contains("4k") || lower.contains("uhd") -> "2160p (4K)"
+            lower.contains("1440") || lower.contains("2k") || lower.contains("qhd") -> "1440p (2K)"
+            lower.contains("1080") -> "1080p"
+            lower.contains("720") -> "720p"
+            lower.contains("480") -> "480p"
+            lower.contains("360") -> "360p"
+            lower.contains("master.m3u8") || lower.contains(".mpd") -> "Auto (HD)"
+            else -> "Auto"
+        }
     }
 
-    private fun detectQualityRank(url: String): Int = when {
-        url.contains("1080") -> 1080
-        url.contains("720") -> 720
-        url.contains("480") -> 480
-        url.contains("360") -> 360
-        else -> 720
+    internal fun detectQualityRank(url: String): Int {
+        val lower = url.lowercase()
+        return when {
+            lower.contains("2160") || lower.contains("4k") || lower.contains("uhd") -> 2160
+            lower.contains("1440") || lower.contains("2k") || lower.contains("qhd") -> 1440
+            lower.contains("1080") -> 1080
+            lower.contains("720") -> 720
+            lower.contains("480") -> 480
+            lower.contains("360") -> 360
+            lower.contains("master.m3u8") || lower.contains(".mpd") -> 1080
+            else -> 720
+        }
     }
 }
