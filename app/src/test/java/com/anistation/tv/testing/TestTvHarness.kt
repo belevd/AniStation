@@ -279,6 +279,12 @@ class TestTvHarness(
     @Volatile
     var jikanJsonHandler: suspend (url: String) -> Pair<Int, JsonElement?> = { 503 to null }
 
+    @Volatile
+    var onWatchNextUpdate: ((AnimeItem, EpisodeSource, Long, Long, Boolean) -> Unit)? = null
+
+    @Volatile
+    var onWatchNextRemove: ((String) -> Unit)? = null
+
     val jikanMetadataService: JikanMetadataService = JikanMetadataService(
         cacheDao = database.jikanCacheDao(),
         fetchJson = { url -> jikanJsonHandler(url) },
@@ -289,6 +295,12 @@ class TestTvHarness(
         registry = registry,
         db = database,
         settingsStore = settingsStore,
+        onWatchNextUpdate = { anime, ep, pos, dur, completed ->
+            onWatchNextUpdate?.invoke(anime, ep, pos, dur, completed)
+        },
+        onWatchNextRemove = { compositeKey ->
+            onWatchNextRemove?.invoke(compositeKey)
+        },
         checkLatestRelease = { latestReleaseResult },
         jikanMetadataService = jikanMetadataService,
     )

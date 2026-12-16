@@ -28,6 +28,12 @@ interface WatchHistoryDao {
     @Query("SELECT * FROM anime_watch_state WHERE profileId = :profileId ORDER BY updatedAtMs DESC")
     fun observeAllWatchStates(profileId: String = "default"): Flow<List<AnimeWatchStateEntity>>
 
+    @Query("SELECT * FROM anime_watch_state WHERE profileId = :profileId ORDER BY updatedAtMs DESC")
+    suspend fun getAllWatchStatesForProfile(profileId: String = "default"): List<AnimeWatchStateEntity>
+
+    @Query("SELECT * FROM anime_watch_state ORDER BY updatedAtMs DESC")
+    suspend fun getAllWatchStates(): List<AnimeWatchStateEntity>
+
     @Query(
         """
         SELECT aws.* FROM anime_watch_state aws
@@ -35,11 +41,11 @@ interface WatchHistoryDao {
         WHERE aws.profileId = :profileId
           AND aws.isDismissedFromContinueWatching = 0
           AND (lib.listType IS NULL OR lib.listType != 'DROPPED')
-        ORDER BY aws.updatedAtMs DESC
+        ORDER BY CASE WHEN lib.listType = 'WATCHING' THEN 0 ELSE 1 END ASC, aws.updatedAtMs DESC
         LIMIT :limit
         """,
     )
-    suspend fun getRecentWatchStatesForEpisodeCheck(limit: Int = 15, profileId: String = "default"): List<AnimeWatchStateEntity>
+    suspend fun getRecentWatchStatesForEpisodeCheck(limit: Int = 25, profileId: String = "default"): List<AnimeWatchStateEntity>
 
     @Query("UPDATE anime_watch_state SET knownEpisodesCount = :knownCount, newEpisodesCount = :newCount WHERE compositeKey = :compositeKey")
     suspend fun updateEpisodeCounts(compositeKey: String, knownCount: Int, newCount: Int)
@@ -72,17 +78,26 @@ interface WatchHistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAnimeWatchState(entity: AnimeWatchStateEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWatchStates(entities: List<AnimeWatchStateEntity>)
+
     @Query("DELETE FROM anime_watch_state WHERE compositeKey = :compositeKey")
     suspend fun deleteAnimeWatchState(compositeKey: String)
 
     @Query("DELETE FROM anime_watch_state WHERE profileId = :profileId")
     suspend fun deleteWatchStatesForProfile(profileId: String)
 
+    @Query("DELETE FROM anime_watch_state")
+    suspend fun deleteAllWatchStates()
+
     @Query("SELECT * FROM episode_progress WHERE compositeKey = :compositeKey")
     fun observeEpisodeProgress(compositeKey: String): Flow<List<EpisodeProgressEntity>>
 
     @Query("SELECT * FROM episode_progress WHERE compositeKey = :compositeKey")
     suspend fun getEpisodeProgressList(compositeKey: String): List<EpisodeProgressEntity>
+
+    @Query("SELECT * FROM episode_progress ORDER BY updatedAtMs DESC")
+    suspend fun getAllEpisodeProgress(): List<EpisodeProgressEntity>
 
     @Query("SELECT * FROM episode_progress WHERE compositeKey = :compositeKey AND episodeNumber = :episodeNumber LIMIT 1")
     suspend fun getEpisodeProgress(compositeKey: String, episodeNumber: String): EpisodeProgressEntity?
@@ -99,23 +114,41 @@ interface WatchHistoryDao {
     @Query("DELETE FROM episode_progress WHERE profileId = :profileId")
     suspend fun deleteEpisodeProgressForProfile(profileId: String)
 
+    @Query("DELETE FROM episode_progress")
+    suspend fun deleteAllEpisodeProgress()
+
     @Query("SELECT * FROM anime_dubbing_preference WHERE compositeKey = :compositeKey LIMIT 1")
     fun observeDubbingPreference(compositeKey: String): Flow<AnimeDubbingPreferenceEntity?>
 
     @Query("SELECT * FROM anime_dubbing_preference WHERE compositeKey = :compositeKey LIMIT 1")
     suspend fun getDubbingPreference(compositeKey: String): AnimeDubbingPreferenceEntity?
 
+    @Query("SELECT * FROM anime_dubbing_preference ORDER BY updatedAtMs DESC")
+    suspend fun getAllDubbingPreferences(): List<AnimeDubbingPreferenceEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDubbingPreference(entity: AnimeDubbingPreferenceEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDubbingPreferences(entities: List<AnimeDubbingPreferenceEntity>)
+
     @Query("DELETE FROM anime_dubbing_preference WHERE profileId = :profileId")
     suspend fun deleteDubbingPreferencesForProfile(profileId: String)
+
+    @Query("DELETE FROM anime_dubbing_preference")
+    suspend fun deleteAllDubbingPreferences()
 }
 
 @Dao
 interface LibraryDao {
     @Query("SELECT * FROM library_anime WHERE profileId = :profileId ORDER BY updatedAtMs DESC")
     fun observeAll(profileId: String = "default"): Flow<List<LibraryAnimeEntity>>
+
+    @Query("SELECT * FROM library_anime WHERE profileId = :profileId ORDER BY updatedAtMs DESC")
+    suspend fun getAllForProfile(profileId: String = "default"): List<LibraryAnimeEntity>
+
+    @Query("SELECT * FROM library_anime ORDER BY updatedAtMs DESC")
+    suspend fun getAllEntries(): List<LibraryAnimeEntity>
 
     @Query("SELECT * FROM library_anime WHERE profileId = :profileId AND listType = :listType ORDER BY updatedAtMs DESC")
     fun observeByList(listType: String, profileId: String = "default"): Flow<List<LibraryAnimeEntity>>
@@ -140,6 +173,9 @@ interface LibraryDao {
 
     @Query("DELETE FROM library_anime WHERE profileId = :profileId")
     suspend fun deleteLibraryForProfile(profileId: String)
+
+    @Query("DELETE FROM library_anime")
+    suspend fun deleteAllEntries()
 }
 
 @Dao

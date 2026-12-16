@@ -1,0 +1,293 @@
+package com.anistation.tv.ui
+
+import android.app.Application
+import android.view.KeyEvent as AndroidKeyEvent
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyPress
+import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ApplicationProvider
+import com.anistation.tv.AniStationRoot
+import com.anistation.tv.AnimeRoute
+import com.anistation.tv.data.local.AnimeWatchStateEntity
+import com.anistation.tv.testing.TestTvHarness
+import com.anistation.tv.ui.navigation.SettingsTabSelection
+import com.anistation.tv.ui.navigation.SettingsTabState
+import com.anistation.tv.ui.screens.AccountSettingsScreen
+import com.anistation.tv.ui.screens.ContinueWatchingActionDialog
+import com.anistation.tv.ui.screens.HomeScreen
+import com.anistation.tv.ui.navigation.HomeTabState
+import com.anistation.tv.ui.theme.AniStationTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(
+    application = Application::class,
+    sdk = [34],
+    qualifiers = "w960dp-h540dp-television-xhdpi",
+)
+class TvMilestone190Test {
+
+    @get:Rule
+    val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    private lateinit var harness: TestTvHarness
+
+    @Before
+    fun setUp() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        harness = TestTvHarness(app)
+    }
+
+    @After
+    fun tearDown() {
+        runCatching { composeRule.activityRule.scenario.moveToState(Lifecycle.State.DESTROYED) }
+        harness.close()
+    }
+
+    @Test
+    fun continueWatchingDialog_ignoresStaleRepeatAndOrphanKeyUp_andHandlesFreshPress_issue51() {
+        val entry = AnimeWatchStateEntity(
+            compositeKey = "yummy:frieren",
+            providerId = "yummy",
+            animeId = "frieren",
+            title = "Провожающая в последний путь Фрирен",
+            posterUrl = "",
+            lastEpisodeId = "ep5",
+            lastEpisodeNumber = "5",
+            lastEpisodeSort = 5.0,
+            lastTranslationName = "AniLibria",
+            lastPlayerName = "Kodik",
+            lastRemoteVideoId = null,
+            positionMs = 300_000L,
+            durationMs = 1_440_000L,
+            isCompleted = false,
+            updatedAtMs = 5_000L,
+        )
+        var openCount = 0
+
+        composeRule.setContent {
+            AniStationTheme {
+                ContinueWatchingActionDialog(
+                    entry = entry,
+                    onOpen = { openCount++ },
+                    onDismissFromRow = {},
+                    onMarkDropped = {},
+                    onCancel = {},
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("cw_action_open").fetchSemanticsNodes().isNotEmpty() &&
+                runCatching {
+                    composeRule.onNodeWithTag("cw_action_open").assertIsFocused()
+                    true
+                }.getOrDefault(false)
+        }
+
+        // Stale KeyDown(repeatCount = 1) and orphan KeyUp from releasing held OK MUST NOT trigger onOpen
+        composeRule.onNodeWithTag("cw_action_open").performKeyPress(
+            KeyEvent(AndroidKeyEvent(0L, 0L, AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_CENTER, 1)),
+        )
+        composeRule.onNodeWithTag("cw_action_open").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.waitForIdle()
+        assertEquals("Releasing held OK must not auto-activate first menu item", 0, openCount)
+
+        // Subsequent fresh KeyDown(repeatCount = 0) + KeyUp activates onOpen immediately
+        composeRule.onNodeWithTag("cw_action_open").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.onNodeWithTag("cw_action_open").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.waitForIdle()
+        assertEquals(1, openCount)
+    }
+
+    @Test
+    fun homeScreen_longPressOkOpensDialogWithoutAutoOpeningAnimeOnRelease_issue51() {
+        runBlocking {
+            harness.database.watchHistoryDao().upsertAnimeWatchState(
+                AnimeWatchStateEntity(
+                    compositeKey = "yummy:frieren",
+                    providerId = "yummy",
+                    animeId = "frieren",
+                    title = "Провожающая в последний путь Фрирен",
+                    posterUrl = "",
+                    lastEpisodeId = "ep5",
+                    lastEpisodeNumber = "5",
+                    lastEpisodeSort = 5.0,
+                    lastTranslationName = "AniLibria",
+                    lastPlayerName = "Kodik",
+                    lastRemoteVideoId = null,
+                    positionMs = 300_000L,
+                    durationMs = 1_440_000L,
+                    isCompleted = false,
+                    updatedAtMs = 5_000L,
+                ),
+            )
+        }
+
+        var openedAnime: String? = null
+        val homeState = HomeTabState()
+
+        composeRule.setContent {
+            AniStationTheme {
+                HomeScreen(
+                    repository = harness.repository,
+                    state = homeState,
+                    onOpenAnime = { p, id -> openedAnime = "$p:$id" },
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("cw_card_yummy:frieren").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Long-press via hardware repeat opens ContinueWatchingActionDialog
+        composeRule.onNodeWithTag("cw_card_yummy:frieren").requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("cw_card_yummy:frieren").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.onNodeWithTag("cw_card_yummy:frieren").performKeyPress(
+            KeyEvent(AndroidKeyEvent(0L, 0L, AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_CENTER, 1)),
+        )
+
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("cw_action_open").fetchSemanticsNodes().isNotEmpty() &&
+                runCatching {
+                    composeRule.onNodeWithTag("cw_action_open").assertIsFocused()
+                    true
+                }.getOrDefault(false)
+        }
+
+        // Releasing held OK in dialog window must NOT open anime
+        composeRule.onNodeWithTag("cw_action_open").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.waitForIdle()
+        assertEquals(null, openedAnime)
+        composeRule.onNodeWithTag("cw_action_dialog").assertIsDisplayed()
+
+        // Normal tap in dialog opens anime
+        composeRule.onNodeWithTag("cw_action_open").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.onNodeWithTag("cw_action_open").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
+        )
+        composeRule.waitForIdle()
+        assertEquals("yummy:frieren", openedAnime)
+    }
+
+    @Test
+    fun settings_ongoingTrackerToggleAndIntervalPicker_andBackupQrDialogWork() {
+        val state = SettingsTabState().apply {
+            selectedTab = SettingsTabSelection.UPDATES
+        }
+
+        composeRule.setContent {
+            AniStationTheme {
+                AccountSettingsScreen(
+                    repository = harness.repository,
+                    state = state,
+                )
+            }
+        }
+
+        // 1. Updates tab -> toggle ongoing tracker off & on, pick 4h interval
+        val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+        composeRule.onNode(verticalList).performScrollToKey("updates_ongoing_tracker_toggle")
+        composeRule.onNodeWithTag("settings_ongoing_tracker_toggle").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { !harness.settingsStore.current().ongoingTrackerEnabled }
+        }
+
+        composeRule.onNodeWithTag("settings_ongoing_tracker_toggle").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { harness.settingsStore.current().ongoingTrackerEnabled }
+        }
+
+        composeRule.onNode(verticalList).performScrollToKey("updates_ongoing_tracker_interval")
+        composeRule.onNodeWithTag("settings_ongoing_tracker_interval").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithText("Раз в 4 ч").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Раз в 4 ч").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { harness.settingsStore.current().ongoingTrackerIntervalHours == 4 }
+        }
+        composeRule.onNodeWithText("Раз в 4 ч").assertIsDisplayed()
+
+        // 2. Account tab -> open Backup QR dialog, verify URL & server start, then close
+        composeRule.onNodeWithText("Аккаунт").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("settings_backup_qr_row").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("settings_backup_qr_row").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Резервная копия по Wi-Fi").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText("/#backup", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Закрыть").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithText("Резервная копия по Wi-Fi").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun aniStationRoot_routesActionSearchQueryToSearchScreen() {
+        val deepLinkFlow = MutableStateFlow<AnimeRoute?>(null)
+        val searchQueryFlow = MutableStateFlow<String?>("Фрирен")
+
+        composeRule.setContent {
+            AniStationTheme {
+                AniStationRoot(
+                    repository = harness.repository,
+                    deepLinkFlow = deepLinkFlow,
+                    onConsumeDeepLink = { deepLinkFlow.value = null },
+                    searchQueryFlow = searchQueryFlow,
+                    onConsumeSearchQuery = { searchQueryFlow.value = null },
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("YummyAnime (1)").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Поиск по всем каталогам").assertIsDisplayed()
+        composeRule.onNodeWithText("YummyAnime (1)").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Провожающая в последний путь Фрирен").onFirst().assertIsDisplayed()
+        composeRule.onNodeWithTag("search_history_chip_Фрирен").assertIsDisplayed()
+        assertFalse(searchQueryFlow.value != null)
+    }
+}

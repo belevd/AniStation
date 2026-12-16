@@ -16,10 +16,11 @@ android {
         applicationId = "com.anistation.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.8.0"
+        versionCode = 20
+        versionName = "1.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        resValue("string", "search_suggest_authority", "com.anistation.tv.search")
     }
 
     val keystorePropsFile = rootProject.file("keystore.properties")
@@ -59,6 +60,7 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            resValue("string", "search_suggest_authority", "com.anistation.tv.debug.search")
         }
     }
 
@@ -129,6 +131,9 @@ dependencies {
     // Android TV Home Screen Channels (Watch Next)
     implementation("androidx.tvprovider:tvprovider:1.0.0")
 
+    // Background periodic ongoing episode tracker
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
+
     // Image loading (Coil 3)
     implementation("io.coil-kt.coil3:coil-compose:3.0.4")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
@@ -152,6 +157,7 @@ dependencies {
     testImplementation("androidx.test:core:1.6.1")
     testImplementation("androidx.test:core-ktx:1.6.1")
     testImplementation("androidx.test.ext:junit:1.2.1")
+    testImplementation("androidx.work:work-testing:2.10.0")
     debugImplementation(composeBom)
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

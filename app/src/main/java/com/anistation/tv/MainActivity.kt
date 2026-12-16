@@ -1,5 +1,6 @@
 package com.anistation.tv
 
+import android.app.SearchManager
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -89,11 +90,12 @@ internal data class AnimeRoute(val providerId: String, val animeId: String)
 
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<AnimeRoute?>(null)
+    private val pendingSearchQuery = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            handleDeepLinkIntent(intent)
+            handleIncomingIntent(intent)
         }
         val repository = (application as AniStationApp).repository
         setContent {
@@ -102,6 +104,8 @@ class MainActivity : ComponentActivity() {
                     repository = repository,
                     deepLinkFlow = pendingDeepLink.asStateFlow(),
                     onConsumeDeepLink = { pendingDeepLink.value = null },
+                    searchQueryFlow = pendingSearchQuery.asStateFlow(),
+                    onConsumeSearchQuery = { pendingSearchQuery.value = null },
                 )
             }
         }
@@ -110,19 +114,28 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleDeepLinkIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleDeepLinkIntent(intent: Intent?) {
-        val segments = intent?.data
+    private fun handleIncomingIntent(intent: Intent?) {
+        val deepLinkUri = intent?.data
             ?.takeIf { it.scheme == "anistation" && it.host == "anime" }
-            ?.pathSegments
-            ?: return
-        if (segments.size >= 2) {
-            val providerId = segments[0].trim()
-            val animeId = segments[1].trim()
-            if (providerId.isNotEmpty() && animeId.isNotEmpty()) {
-                pendingDeepLink.value = AnimeRoute(providerId = providerId, animeId = animeId)
+        if (deepLinkUri != null) {
+            val segments = deepLinkUri.pathSegments
+            if (segments.size >= 2) {
+                val providerId = segments[0].trim()
+                val animeId = segments[1].trim()
+                if (providerId.isNotEmpty() && animeId.isNotEmpty()) {
+                    pendingDeepLink.value = AnimeRoute(providerId = providerId, animeId = animeId)
+                    return
+                }
+            }
+        }
+
+        if (intent?.action == Intent.ACTION_SEARCH) {
+            val query = intent.getStringExtra(SearchManager.QUERY)?.trim()?.takeIf { it.isNotEmpty() }
+            if (query != null) {
+                pendingSearchQuery.value = query
             }
         }
     }
@@ -133,9 +146,13 @@ internal fun AniStationRoot(
     repository: AnimeRepository,
     deepLinkFlow: StateFlow<AnimeRoute?>,
     onConsumeDeepLink: () -> Unit,
+    searchQueryFlow: StateFlow<String?> = remember { MutableStateFlow(null) },
+    onConsumeSearchQuery: () -> Unit = {},
 ) {
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val pendingDeepLink by deepLinkFlow.collectAsState()
+    val pendingSearchQuery by searchQueryFlow.collectAsState()
+    var externalSearchQuery by remember { mutableStateOf("") }
     val availableUpdate = remember(settings.cachedUpdateJson) {
         settings.cachedAvailableUpdate(BuildConfig.VERSION_NAME)
     }
@@ -171,6 +188,15 @@ internal fun AniStationRoot(
         activePlayback = null
         openAnime(route.providerId, route.animeId)
         onConsumeDeepLink()
+    }
+
+    LaunchedEffect(pendingSearchQuery) {
+        val query = pendingSearchQuery?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        activePlayback = null
+        animeBackStack.clear()
+        externalSearchQuery = query
+        activeNav = NavSection.SEARCH
+        onConsumeSearchQuery()
     }
 
     val playback = activePlayback
@@ -257,6 +283,7 @@ internal fun AniStationRoot(
                             repository = repository,
                             state = navState.search,
                             isTopLayer = true,
+                            initialQuery = externalSearchQuery,
                             onOpenAnime = ::openAnime,
                             onOpenSettings = ::openNetworkSettings,
                         )

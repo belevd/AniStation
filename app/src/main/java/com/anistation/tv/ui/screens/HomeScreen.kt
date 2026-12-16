@@ -89,6 +89,7 @@ import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.ContinueWatchingCard
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
+import com.anistation.tv.ui.components.consumeStaleSelectKeyEvents
 import com.anistation.tv.ui.components.providerBadgeColor
 import com.anistation.tv.ui.components.providerShortName
 import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
@@ -744,7 +745,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun ContinueWatchingActionDialog(
+internal fun ContinueWatchingActionDialog(
     entry: AnimeWatchStateEntity,
     onOpen: () -> Unit,
     onDismissFromRow: () -> Unit,
@@ -764,6 +765,7 @@ private fun ContinueWatchingActionDialog(
         Surface(
             modifier = Modifier
                 .width(460.dp)
+                .consumeStaleSelectKeyEvents()
                 .testTag("cw_action_dialog"),
             shape = RoundedCornerShape(20.dp),
             color = AniColors.BgSurface,

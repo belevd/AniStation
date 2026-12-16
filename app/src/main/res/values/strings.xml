@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">AniStation</string>
+    <string name="search_hint">Название аниме…</string>
+    <string name="search_settings_description">Поиск аниме в библиотеке, истории и каталогах</string>
 </resources>
