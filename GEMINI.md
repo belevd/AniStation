@@ -1,8 +1,26 @@
 ---
-description: AniStation TV build, signing, and Jetpack Compose for TV UX guardrails
+description: AniStation TV project map, engineering workflow, signing, and Jetpack Compose for TV UX guardrails
 ---
 
 # AniStation TV — Project Rules
+
+## Project Overview & Architecture Map
+- **Product**: **AniStation TV** (`com.anistation.tv`) — native Android TV / Yandex TV Station (YaOS) anime streaming app built with Kotlin, Jetpack Compose for TV (`compose-bom:2025.02.00`), Media3 ExoPlayer, Coil 3, OkHttp (with built-in DNS-over-HTTPS), Room (`v3` with local profiles & migrations), and DataStore.
+- **Repository & Backlog**: Public GitHub repo `belevd/AniStation` (`gh` CLI authenticated as `belevd`). Track bugs/features in GitHub Issues, document major decisions in `docs/adr/` (`ADR-0001`–`0007`), and update `CHANGELOG.md` on every release.
+- **Key Packages** (`app/src/main/java/com/anistation/tv/`):
+  - `MainActivity.kt` & `ui/navigation/NavigationState.kt` — top-layer navigation shell, left rail, and preserved tab/scroll/focus state.
+  - `ui/screens/` & `ui/components/TvComponents.kt` — Home, Search, Library, Catalog, Schedule, Details, Account/Settings, and reusable TV UI widgets.
+  - `player/` — Media3 ExoPlayer (`AnimePlayerScreen.kt`), Kodik/HLS extraction (`StreamResolver.kt`), WebView fallback, and pure unit-tested playback/filler logic (`PlayerLogic.kt`).
+  - `data/remote/` — pluggable catalog providers (`YummyAnimeProvider`, `AniLibriaProvider`, `ShikimoriProvider`), `NetworkHelper` (DoH), `NetworkDiagnostics`, `GitHubUpdateChecker` (1-click OTA download + install).
+  - `data/local/` & `data/AnimeRepository.kt` — Room entities/DAOs/migrations, DataStore settings, cloud sync, Watch Next channel.
+  - `auth/CompanionAuthServer.kt` — local Wi-Fi QR companion server for phone login and Wi-Fi APK upload + `FileProvider` installer.
+
+## Engineering Workflow & Multi-Chat Conventions
+- **Language**: Communicate concisely with the user in **Russian**; keep code, identifiers, commit messages, and ADRs clean and consistent.
+- **Context First**: Before making architectural changes, check `docs/adr/README.md` and `CONTRIBUTING.md`; record new significant architectural decisions as the next `docs/adr/00XX-*.md`.
+- **Git Discipline**: Work on feature/fix branches (`feat/...`, `fix/...`), merge with `--no-ff` into `main`, and cut annotated tags `vX.Y.Z` (use the `anistation-release` skill for releases).
+- **Parallel Chats Safety**: Never revert, discard, or overwrite unrelated uncommitted changes in the working tree (another chat or IDE session may be working concurrently); stage only the files you intentionally changed.
+- **Database Safety**: Preserve user watch history & profiles across upgrades — never use `fallbackToDestructiveMigration()`; always write an explicit Room `Migration` when changing schema.
 
 ## Versioning, Signing & APK Delivery
 - Before every new APK build after changes, increment `versionCode` (+1) and `versionName` (SemVer) in `app/build.gradle.kts` and document changes in `CHANGELOG.md`.
