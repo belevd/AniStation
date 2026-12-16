@@ -34,6 +34,14 @@ enum class LibraryTabSelection(val label: String) {
     FAVORITE("Избранное"),
 }
 
+enum class SettingsTabSelection(val label: String) {
+    ACCOUNT("Аккаунт"),
+    PLAYER("Плеер"),
+    PROVIDERS("Источники"),
+    NETWORK("Сеть"),
+    UPDATES("Обновления"),
+}
+
 @Stable
 class HomeTabState {
     var selectedProviderFilter by mutableStateOf<String?>(null)
@@ -127,12 +135,22 @@ class DetailsScreenState {
 }
 
 @Stable
+class SettingsTabState {
+    var selectedTab by mutableStateOf(SettingsTabSelection.ACCOUNT)
+    val listStates = mutableMapOf<SettingsTabSelection, LazyListState>()
+
+    fun listStateFor(tab: SettingsTabSelection): LazyListState =
+        listStates.getOrPut(tab) { LazyListState() }
+}
+
+@Stable
 class NavigationStateStore {
     val home = HomeTabState()
     val catalog = CatalogTabState()
     val search = SearchTabState()
     val library = LibraryTabState()
     val schedule = ScheduleTabState()
+    val settings = SettingsTabState()
     private val detailsCache = LinkedHashMap<String, DetailsScreenState>()
 
     fun detailsStateFor(providerId: String, animeId: String): DetailsScreenState {
