@@ -16,6 +16,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.anistation.tv.AniStationRoot
 import com.anistation.tv.AnimeRoute
 import com.anistation.tv.testing.TestTvHarness
+import com.anistation.tv.ui.components.TvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.components.calculateGridColumns
 import com.anistation.tv.ui.components.formatTimeMs
 import com.anistation.tv.ui.navigation.HomeTabState
@@ -186,10 +187,12 @@ class TvNavigationAndScreensTest {
 
         val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            state.errorMsg != null && !state.isLoading
+            state.errorMsg != null && !state.isLoading &&
+                runCatching {
+                    composeRule.onNode(verticalList).performScrollToKey("error")
+                    composeRule.onAllNodesWithText("Повторить").fetchSemanticsNodes().isNotEmpty()
+                }.getOrDefault(false)
         }
-        composeRule.waitForIdle()
-        composeRule.onNode(verticalList).performScrollToKey("error")
         composeRule.onNodeWithText("Повторить").assertIsDisplayed()
 
         // Fix provider and click Retry
@@ -197,10 +200,12 @@ class TvNavigationAndScreensTest {
         composeRule.onNodeWithText("Повторить").performClick()
 
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            state.sections.isNotEmpty() && !state.isLoading
+            state.sections.isNotEmpty() && !state.isLoading &&
+                runCatching {
+                    composeRule.onNode(verticalList).performScrollToKey("yummy-popular")
+                    composeRule.onAllNodesWithText("Популярное сейчас").fetchSemanticsNodes().isNotEmpty()
+                }.getOrDefault(false)
         }
-        composeRule.waitForIdle()
-        composeRule.onNode(verticalList).performScrollToKey("yummy-popular")
         composeRule.onNodeWithText("Популярное сейчас").assertIsDisplayed()
     }
 
@@ -225,5 +230,16 @@ class TvNavigationAndScreensTest {
         val reloaded = store.detailsStateFor("yummy", "id-0")
         assertTrue(reloaded !== firstState)
         assertEquals(0, reloaded.selectedGroupIndex)
+
+        // Edge-buffered BringIntoViewSpec: already-visible cards must produce 0f scroll (no jumping)
+        val spec = TvEdgeBringIntoViewSpec(leadingMarginPx = 64f, trailingMarginPx = 96f)
+        assertEquals(0f, spec.calculateScrollDistance(offset = 64f, size = 312f, containerSize = 1552f), 0.01f)
+        assertEquals(0f, spec.calculateScrollDistance(offset = 408f, size = 312f, containerSize = 1552f), 0.01f)
+        assertEquals(0f, spec.calculateScrollDistance(offset = 752f, size = 312f, containerSize = 1552f), 0.01f)
+        assertEquals(0f, spec.calculateScrollDistance(offset = 1096f, size = 312f, containerSize = 1552f), 0.01f)
+        // Card extending past trailing safe edge scrolls right minimally
+        assertEquals(296f, spec.calculateScrollDistance(offset = 1440f, size = 312f, containerSize = 1552f), 0.01f)
+        // Card before leading safe edge scrolls left cleanly to margin
+        assertEquals(-164f, spec.calculateScrollDistance(offset = -100f, size = 312f, containerSize = 1552f), 0.01f)
     }
 }

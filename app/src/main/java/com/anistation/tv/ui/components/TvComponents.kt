@@ -46,6 +46,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.ui.theme.AniColors
@@ -86,6 +93,64 @@ fun formatTimeMs(ms: Long): String {
     }
 }
 
+private val ButtonShape = RoundedCornerShape(12.dp)
+private val ChipShape = RoundedCornerShape(999.dp)
+private val PosterShape = RoundedCornerShape(14.dp)
+private val BadgeShape = RoundedCornerShape(6.dp)
+private val CwCardShape = RoundedCornerShape(16.dp)
+
+private val CoverFallbackGradient = Brush.linearGradient(
+    colors = listOf(AniColors.BgCard, AniColors.BgSurface),
+)
+private val PosterVignetteGradient = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color(0xCC090B12)),
+)
+private val CwOverlayGradient = Brush.verticalGradient(
+    colors = listOf(Color(0x55090B12), Color(0xDD090B12)),
+)
+
+/**
+ * TV-friendly edge-buffered BringIntoViewSpec: keeps the row/column completely stationary
+ * while focus moves between already-visible items (no 30%-pivot jumping on D-pad left/right),
+ * and smoothly scrolls only when the focused item nears the leading or trailing margin.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+class TvEdgeBringIntoViewSpec(
+    private val leadingMarginPx: Float,
+    private val trailingMarginPx: Float,
+) : BringIntoViewSpec {
+    override fun calculateScrollDistance(
+        offset: Float,
+        size: Float,
+        containerSize: Float,
+    ): Float {
+        if (containerSize <= 0f || size >= containerSize) return offset
+        val trailingEdge = offset + size
+        val maxMargin = ((containerSize - size) / 2f).coerceAtLeast(0f)
+        val safeStart = leadingMarginPx.coerceAtMost(maxMargin)
+        val safeEnd = (containerSize - trailingMarginPx.coerceAtMost(maxMargin)).coerceAtLeast(safeStart + size)
+        return when {
+            offset < safeStart -> offset - safeStart
+            trailingEdge > safeEnd -> trailingEdge - safeEnd
+            else -> 0f
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun rememberTvEdgeBringIntoViewSpec(
+    leadingMargin: Dp = 32.dp,
+    trailingMargin: Dp = 48.dp,
+): BringIntoViewSpec {
+    val density = LocalDensity.current
+    val leadPx = with(density) { leadingMargin.toPx() }
+    val trailPx = with(density) { trailingMargin.toPx() }
+    return remember(leadPx, trailPx) {
+        TvEdgeBringIntoViewSpec(leadingMarginPx = leadPx, trailingMarginPx = trailPx)
+    }
+}
+
 fun calculateGridColumns(maxWidth: Dp, minCardWidth: Dp, spacing: Dp): Int =
     ((maxWidth + spacing) / (minCardWidth + spacing)).toInt().coerceAtLeast(1)
 
@@ -96,27 +161,40 @@ fun AnimeCoverImage(
     providerId: String,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    targetWidth: Dp = 180.dp,
+    targetHeight: Dp = 260.dp,
 ) {
     val accent = providerBadgeColor(providerId)
-    var imageState by remember(url) {
-        mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val widthPx = remember(density, targetWidth) { with(density) { targetWidth.roundToPx() }.coerceAtLeast(64) }
+    val heightPx = remember(density, targetHeight) { with(density) { targetHeight.roundToPx() }.coerceAtLeast(64) }
+    val imageRequest = remember(context, url, widthPx, heightPx) {
+        if (url.isBlank()) null
+        else ImageRequest.Builder(context)
+            .data(url)
+            .size(widthPx, heightPx)
+            .precision(Precision.INEXACT)
+            .build()
     }
-    val showPlaceholder = url.isBlank() || imageState is AsyncImagePainter.State.Error
+
+    // Track only error state so Empty -> Loading -> Success transitions never trigger extra recompositions during TV scrolling.
+    var isError by remember(url) { mutableStateOf(false) }
+    val showPlaceholder = url.isBlank() || isError
 
     Box(
-        modifier = modifier.background(
-            Brush.linearGradient(
-                colors = listOf(AniColors.BgCard, AniColors.BgSurface),
-            ),
-        ),
+        modifier = modifier.background(CoverFallbackGradient),
         contentAlignment = Alignment.Center,
     ) {
-        if (url.isNotBlank()) {
+        if (imageRequest != null) {
             AsyncImage(
-                model = url,
+                model = imageRequest,
                 contentDescription = title,
                 contentScale = contentScale,
-                onState = { imageState = it },
+                onState = { state ->
+                    val failed = state is AsyncImagePainter.State.Error
+                    if (isError != failed) isError = failed
+                },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -206,16 +284,16 @@ fun TvActionButton(
 
     Surface(
         modifier = modifier
+            .clip(ButtonShape)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
-            }
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
+            },
+        shape = ButtonShape,
         color = bgColor,
-        border = BorderStroke(if (focused) 2.dp else 1.dp, borderColor),
+        border = BorderStroke(2.dp, borderColor),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
@@ -272,15 +350,15 @@ fun TvChip(
 
     Box(
         modifier = modifier
+            .clip(ChipShape)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
-            .clip(RoundedCornerShape(999.dp))
             .background(bg)
-            .border(if (focused) 2.dp else 1.dp, border, RoundedCornerShape(999.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .border(2.dp, border, ChipShape)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -306,36 +384,47 @@ fun AnimePosterCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.04f else 1f, tween(140), label = "posterScale")
+    val scaleState = animateFloatAsState(if (focused) 1.03f else 1f, tween(110), label = "posterScale")
+    val ratingText = remember(item.rating) {
+        item.rating?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f", it) }
+    }
+    val bottomMeta = remember(item.year, item.status) {
+        listOfNotNull(
+            item.year?.toString(),
+            item.status?.takeIf { it.isNotBlank() },
+        ).joinToString(" • ")
+    }
 
     LaunchedEffect(focused) {
-        if (focused) {
-            delay(180)
-            onFocused?.invoke()
+        if (focused && onFocused != null) {
+            delay(320)
+            onFocused.invoke()
         }
     }
 
+    // Focusable / clickable stays BEFORE graphicsLayer so the BringIntoView focus bounds
+    // remain 100% invariant while the card visually scales (prevents horizontal card bounce).
     Column(
         modifier = modifier
             .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
-            }
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+            },
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.70f)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(PosterShape)
                 .background(AniColors.BgCard)
                 .border(
-                    width = if (focused) 2.5.dp else 1.dp,
+                    width = 2.dp,
                     color = if (focused) Color.White else AniColors.BorderSubtle,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = PosterShape,
                 ),
         ) {
             AnimeCoverImage(
@@ -343,6 +432,8 @@ fun AnimePosterCard(
                 title = item.title,
                 providerId = item.providerId,
                 contentScale = ContentScale.Crop,
+                targetWidth = cardWidth ?: 180.dp,
+                targetHeight = (cardWidth ?: 180.dp) / 0.70f,
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -352,11 +443,7 @@ fun AnimePosterCard(
                     .fillMaxWidth()
                     .height(64.dp)
                     .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0xCC090B12)),
-                        ),
-                    ),
+                    .background(PosterVignetteGradient),
             )
 
             // Source badge top-left
@@ -364,7 +451,7 @@ fun AnimePosterCard(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(8.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(BadgeShape)
                     .background(providerBadgeColor(item.providerId).copy(alpha = 0.9f))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
@@ -377,12 +464,12 @@ fun AnimePosterCard(
             }
 
             // Rating pill top-right
-            item.rating?.takeIf { it > 0.0 }?.let { rating ->
+            if (ratingText != null) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(8.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(BadgeShape)
                         .background(Color(0xCC090B12))
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -395,7 +482,7 @@ fun AnimePosterCard(
                     )
                     Spacer(Modifier.width(2.dp))
                     Text(
-                        text = String.format(Locale.US, "%.1f", rating),
+                        text = ratingText,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
@@ -404,10 +491,6 @@ fun AnimePosterCard(
             }
 
             // Year / Status bottom-left
-            val bottomMeta = listOfNotNull(
-                item.year?.toString(),
-                item.status?.takeIf { it.isNotBlank() },
-            ).joinToString(" • ")
             if (bottomMeta.isNotBlank()) {
                 Text(
                     text = bottomMeta,
@@ -445,43 +528,41 @@ fun ContinueWatchingCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.035f else 1f, tween(140), label = "cwScale")
+    val scaleState = animateFloatAsState(if (focused) 1.03f else 1f, tween(110), label = "cwScale")
 
     Box(
         modifier = modifier
             .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
             .height(156.dp)
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
-            .clip(RoundedCornerShape(16.dp))
+            .clip(CwCardShape)
             .background(AniColors.BgCard)
             .border(
-                width = if (focused) 2.5.dp else 1.dp,
+                width = 2.dp,
                 color = if (focused) Color.White else AniColors.BorderSubtle,
-                shape = RoundedCornerShape(16.dp),
-            )
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+                shape = CwCardShape,
+            ),
     ) {
         AnimeCoverImage(
             url = entry.posterUrl,
             title = entry.title,
             providerId = entry.providerId,
             contentScale = ContentScale.Crop,
+            targetWidth = cardWidth ?: 276.dp,
+            targetHeight = 156.dp,
             modifier = Modifier.fillMaxSize(),
         )
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0x55090B12), Color(0xDD090B12)),
-                    ),
-                ),
+                .background(CwOverlayGradient),
         )
 
         // Top badges
