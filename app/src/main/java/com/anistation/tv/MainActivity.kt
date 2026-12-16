@@ -137,7 +137,6 @@ private fun AniStationRoot(
 
     val navState = remember { NavigationStateStore() }
     var activeNav by remember { mutableStateOf(NavSection.HOME) }
-    var pendingSearchQuery by remember { mutableStateOf("") }
     val animeBackStack = remember { mutableStateListOf<AnimeRoute>() }
     var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
 
@@ -209,12 +208,7 @@ private fun AniStationRoot(
                     profileName = settings.activeProfile.name,
                     isLoggedIn = settings.yummyAccount.isLoggedIn,
                     nickname = settings.yummyAccount.nickname,
-                    onSelect = { section ->
-                        if (section != NavSection.SEARCH) {
-                            pendingSearchQuery = ""
-                        }
-                        activeNav = section
-                    },
+                    onSelect = { activeNav = it },
                 )
 
                 Box(
@@ -228,10 +222,7 @@ private fun AniStationRoot(
                             state = navState.home,
                             isTopLayer = true,
                             onOpenAnime = ::openAnime,
-                            onQuickSearchOnePiece = {
-                                pendingSearchQuery = "One Piece"
-                                activeNav = NavSection.SEARCH
-                            },
+                            onOpenSearch = { activeNav = NavSection.SEARCH },
                             onOpenSettings = { activeNav = NavSection.SETTINGS },
                         )
 
@@ -239,7 +230,6 @@ private fun AniStationRoot(
                             repository = repository,
                             state = navState.search,
                             isTopLayer = true,
-                            initialQuery = pendingSearchQuery,
                             onOpenAnime = ::openAnime,
                             onOpenSettings = { activeNav = NavSection.SETTINGS },
                         )

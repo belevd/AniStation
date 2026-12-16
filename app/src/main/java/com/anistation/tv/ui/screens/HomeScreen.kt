@@ -75,7 +75,7 @@ fun HomeScreen(
     state: HomeTabState,
     isTopLayer: Boolean = true,
     onOpenAnime: (providerId: String, animeId: String) -> Unit,
-    onQuickSearchOnePiece: () -> Unit,
+    onOpenSearch: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -185,7 +185,7 @@ fun HomeScreen(
                     state.lastFocusedKey = key
                     onOpenAnime(item.providerId, item.id)
                 },
-                onQuickOnePiece = onQuickSearchOnePiece,
+                onOpenSearch = onOpenSearch,
             )
         }
 
@@ -218,14 +218,6 @@ fun HomeScreen(
                                 state.selectedProviderFilter = provider.id
                             }
                         },
-                    )
-                }
-                item(key = "filter_one_piece") {
-                    TvChip(
-                        text = "One Piece",
-                        selected = false,
-                        accentColor = AniColors.AccentGold,
-                        onClick = onQuickSearchOnePiece,
                     )
                 }
                 item(key = "filter_refresh") {
@@ -461,7 +453,7 @@ private fun HeroBanner(
     watchFocusRequester: FocusRequester,
     detailsFocusRequester: FocusRequester,
     onOpen: (AnimeItem, String) -> Unit,
-    onQuickOnePiece: () -> Unit,
+    onOpenSearch: () -> Unit,
 ) {
     val item = itemProvider()
     Box(
@@ -632,10 +624,10 @@ private fun HeroBanner(
                 )
                 Spacer(Modifier.height(14.dp))
                 TvActionButton(
-                    text = "Найти One Piece",
+                    text = "Открыть поиск",
                     icon = Icons.Rounded.Search,
                     primary = true,
-                    onClick = onQuickOnePiece,
+                    onClick = onOpenSearch,
                 )
             }
         }
