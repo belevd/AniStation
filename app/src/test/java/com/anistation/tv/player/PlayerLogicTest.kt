@@ -287,6 +287,27 @@ class PlayerLogicTest {
         assertEquals(2, PlayerLogic.findMatchingEpisodeIndex(sparseEpisodes, "4", 4.0))
     }
 
+    @Test
+    fun findExactEpisodeIndex_matchesExactEpisodeAndNeverFallsBackToNearest() {
+        val shortDubEpisodes = listOf(
+            episode(1.0, "1"),
+            episode(10.0, "10"),
+            episode(11.0, "11"),
+        )
+        val ep154 = episode(154.0, "154")
+        assertEquals(-1, PlayerLogic.findExactEpisodeIndex(shortDubEpisodes, ep154))
+        assertEquals(-1, PlayerLogic.findExactEpisodeIndex(emptyList(), ep154))
+
+        val fullEpisodes = listOf(
+            episode(1.0, "1"),
+            episode(154.0, "154"),
+            episode(154.5, "OVA 1"),
+        )
+        assertEquals(1, PlayerLogic.findExactEpisodeIndex(fullEpisodes, ep154))
+        assertEquals(1, PlayerLogic.findExactEpisodeIndex(fullEpisodes, episode(154.0, "0154")))
+        assertEquals(2, PlayerLogic.findExactEpisodeIndex(fullEpisodes, episode(999.0, "  ova 1 ")))
+    }
+
     // endregion
 
     // region VideoAspectMode

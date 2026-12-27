@@ -331,6 +331,11 @@ fun AnimePlayerScreen(
             activeEpisodes.getOrNull(currentIndex)
         }
     }
+    val compatibleGroupsCount by remember(request) {
+        derivedStateOf {
+            DubbingPickerLogic.countGroupsWithEpisode(request.episodeGroups, currentEpisode)
+        }
+    }
     val nextEpisodeIndex by remember(request) {
         derivedStateOf {
             PlayerLogic.findNextPlayableEpisodeIndex(
@@ -2230,7 +2235,7 @@ fun AnimePlayerScreen(
 
         // 8. Error overlay
         if (errorMessage != null && !isAnyOverlayOpen) {
-            val hasAlternativeGroups = request.episodeGroups.size > 1
+            val hasAlternativeGroups = compatibleGroupsCount > 1
             val hasWebViewFallback = fallbackIframeUrl != null
             Column(
                 modifier = Modifier
@@ -2375,12 +2380,13 @@ fun AnimePlayerScreen(
             }
         }
 
-        // 10. Quick In-Player Dubbing & Player Switcher Drawer (with smart merging & TV filter chips)
+        // 10. Quick In-Player Dubbing & Player Switcher Drawer (scoped to current episode for seamless switching)
         if (showDubbingDrawer && !sleepTimerTriggered) {
             InPlayerDubbingDrawer(
                 groups = request.episodeGroups,
                 activeGroupIndex = activeGroupIndex,
                 savedFilter = settings.dubbingFilterState,
+                currentEpisode = currentEpisode,
                 onSelectType = { type ->
                     scope.launch { repository.settingsStore.setDubbingTypeFilter(type) }
                 },
@@ -2409,6 +2415,22 @@ fun AnimePlayerScreen(
                         closeSubMenuToSettingsOrControls(SettingsRowTarget.DUBBING)
                     } else {
                         val ep = currentEpisode
+                        val matchedIndex = if (ep != null) {
+                            PlayerLogic.findExactEpisodeIndex(group.episodes, ep)
+                        } else {
+                            0
+                        }
+                        if (matchedIndex < 0) {
+                            val epNum = ep?.numberLabel?.trim().orEmpty()
+                            showToast(
+                                if (epNum.isNotEmpty()) {
+                                    "Серия $epNum недоступна в этой озвучке"
+                                } else {
+                                    "Текущая серия недоступна в этой озвучке"
+                                },
+                            )
+                            return@InPlayerDubbingDrawer
+                        }
                         val savedPos = if (useWebViewFallback) positionMs else exoPlayer.currentPosition.coerceAtLeast(0L)
                         persistProgressNow(pushCloud = true)
                         repository.saveDubbingPreferenceAsync(
@@ -2416,21 +2438,7 @@ fun AnimePlayerScreen(
                             animeId = request.anime.id,
                             group = group,
                         )
-                        val matchedIndex = if (ep != null) {
-                            PlayerLogic.findMatchingEpisodeIndex(
-                                targetEpisodes = group.episodes,
-                                currentEpisodeNumber = ep.numberLabel,
-                                currentEpisodeSort = ep.numberSort,
-                            ).coerceIn(0, group.episodes.lastIndex)
-                        } else {
-                            0
-                        }
-                        val matchedEp = group.episodes.getOrNull(matchedIndex)
-                        pendingSeekMs = if (ep != null && matchedEp != null && PlayerLogic.isSameEpisode(ep, matchedEp)) {
-                            savedPos.takeIf { it > 0L }
-                        } else {
-                            null
-                        }
+                        pendingSeekMs = savedPos.takeIf { it > 0L }
                         failedGroupIndicesForEpisode.clear()
                         lastFailedEpisodeNumber = null
                         activeGroupIndex = idx
@@ -3330,6 +3338,7 @@ internal fun InPlayerDubbingDrawer(
     groups: List<EpisodeGroup>,
     activeGroupIndex: Int,
     savedFilter: DubbingFilterState,
+    currentEpisode: EpisodeSource? = null,
     onSelectType: (DubbingType) -> Unit,
     onSelectQuality: (DubbingQualityFilter) -> Unit,
     onSelectPlayer: (String) -> Unit,
@@ -3338,19 +3347,24 @@ internal fun InPlayerDubbingDrawer(
     onClose: () -> Unit,
 ) {
     val safeActiveIndex = activeGroupIndex.coerceIn(0, (groups.size - 1).coerceAtLeast(0))
-    val availableFilters = remember(groups) { DubbingPickerLogic.computeAvailableFilters(groups) }
-    var hasLocalOverride by remember(groups) { mutableStateOf(false) }
-    var filterState by remember(groups) {
-        mutableStateOf(DubbingPickerLogic.resolveEffectiveFilter(groups, savedFilter))
+    val compatibleGroupCount = remember(groups, currentEpisode) {
+        DubbingPickerLogic.countGroupsWithEpisode(groups, currentEpisode)
     }
-    LaunchedEffect(savedFilter, groups) {
+    val availableFilters = remember(groups, currentEpisode) {
+        DubbingPickerLogic.computeAvailableFilters(groups, currentEpisode)
+    }
+    var hasLocalOverride by remember(groups, currentEpisode) { mutableStateOf(false) }
+    var filterState by remember(groups, currentEpisode) {
+        mutableStateOf(DubbingPickerLogic.resolveEffectiveFilter(groups, savedFilter, currentEpisode))
+    }
+    LaunchedEffect(savedFilter, groups, currentEpisode) {
         if (!hasLocalOverride) {
-            filterState = DubbingPickerLogic.resolveEffectiveFilter(groups, savedFilter)
+            filterState = DubbingPickerLogic.resolveEffectiveFilter(groups, savedFilter, currentEpisode)
         }
     }
 
-    val entries = remember(groups, filterState) {
-        DubbingPickerLogic.buildPickerEntries(groups, filterState)
+    val entries = remember(groups, filterState, currentEpisode) {
+        DubbingPickerLogic.buildPickerEntries(groups, filterState, currentEpisode)
     }
     val selectedEntryIdx = remember(entries, safeActiveIndex) {
         entries.indexOfFirst { it.containsGroupIndex(safeActiveIndex) }
@@ -3360,12 +3374,17 @@ internal fun InPlayerDubbingDrawer(
         entries.associate { it.id to FocusRequester() }
     }
     val emptyResetFocusRequester = remember { FocusRequester() }
+    val closeFocusRequester = remember { FocusRequester() }
     var focusRestoreSeq by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(focusRestoreSeq) {
         if (entries.isEmpty()) {
             withFrameNanos {}
-            runCatching { emptyResetFocusRequester.requestFocus() }
+            if (filterState.hasActiveFilter) {
+                runCatching { emptyResetFocusRequester.requestFocus() }
+            } else {
+                runCatching { closeFocusRequester.requestFocus() }
+            }
             return@LaunchedEffect
         }
         val targetIdx = if (selectedEntryIdx >= 0) selectedEntryIdx else 0
@@ -3381,6 +3400,8 @@ internal fun InPlayerDubbingDrawer(
             runCatching { entryFocusRequesters[targetId]?.requestFocus() }
         }
     }
+
+    val epLabel = currentEpisode?.numberLabel?.trim()?.takeIf { it.isNotEmpty() }
 
     Box(
         modifier = Modifier
@@ -3404,10 +3425,27 @@ internal fun InPlayerDubbingDrawer(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Озвучка и плеер", style = MaterialTheme.typography.headlineSmall)
-                    val subtitleCount = if (filterState.isAutoPlayer && entries.size != groups.size) {
-                        "Показано: ${entries.size} (ист.: ${groups.size})"
-                    } else {
-                        "Всего: ${entries.size}"
+                    val subtitleCount = when {
+                        epLabel != null && compatibleGroupCount < groups.size -> {
+                            if (filterState.isAutoPlayer && entries.size != compatibleGroupCount) {
+                                "Серия $epLabel • Показано: ${entries.size} (ист.: $compatibleGroupCount из ${groups.size})"
+                            } else {
+                                "Серия $epLabel • Доступно: ${entries.size} из ${groups.size}"
+                            }
+                        }
+                        epLabel != null -> {
+                            if (filterState.isAutoPlayer && entries.size != compatibleGroupCount) {
+                                "Серия $epLabel • Показано: ${entries.size} (ист.: $compatibleGroupCount)"
+                            } else {
+                                "Серия $epLabel • Всего: ${entries.size}"
+                            }
+                        }
+                        filterState.isAutoPlayer && entries.size != groups.size -> {
+                            "Показано: ${entries.size} (ист.: ${groups.size})"
+                        }
+                        else -> {
+                            "Всего: ${entries.size}"
+                        }
                     }
                     Text(
                         text = subtitleCount,
@@ -3417,6 +3455,7 @@ internal fun InPlayerDubbingDrawer(
                 }
                 TvActionButton(
                     text = "Закрыть",
+                    modifier = Modifier.focusRequester(closeFocusRequester),
                     onClick = onClose,
                 )
             }
@@ -3443,15 +3482,28 @@ internal fun InPlayerDubbingDrawer(
             )
 
             if (entries.isEmpty()) {
-                DubbingPickerEmptyState(
-                    resetFocusRequester = emptyResetFocusRequester,
-                    onResetFilters = {
-                        hasLocalOverride = true
-                        filterState = DubbingFilterState()
-                        onResetFilters()
-                        focusRestoreSeq += 1
-                    },
-                )
+                if (filterState.hasActiveFilter) {
+                    DubbingPickerEmptyState(
+                        resetFocusRequester = emptyResetFocusRequester,
+                        onResetFilters = {
+                            hasLocalOverride = true
+                            filterState = DubbingFilterState()
+                            onResetFilters()
+                            focusRestoreSeq += 1
+                        },
+                    )
+                } else {
+                    Text(
+                        text = if (epLabel != null) {
+                            "Нет доступных озвучек для серии $epLabel"
+                        } else {
+                            "Нет доступных озвучек"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AniColors.TextSecondary,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                }
             } else {
                 LazyColumn(
                     state = dubbingListState,
@@ -3472,6 +3524,24 @@ internal fun InPlayerDubbingDrawer(
                             compact = true,
                             onClick = { onSelectGroupIndex(entry.primaryGroupIndex) },
                         )
+                    }
+                    if (
+                        epLabel != null &&
+                        compatibleGroupCount == 1 &&
+                        groups.size > 1 &&
+                        !filterState.hasActiveFilter &&
+                        entries.size == 1
+                    ) {
+                        item(key = "single_episode_hint") {
+                            Text(
+                                text = "Другие озвучки не содержат серию $epLabel",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AniColors.TextMuted,
+                                modifier = Modifier
+                                    .testTag("dub_picker_single_episode_hint")
+                                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                            )
+                        }
                     }
                 }
             }

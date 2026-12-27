@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+## [1.9.2] - 2026-12-27 (`versionCode = 22`)
+### Fixed
+- **Бесшовное переключение озвучки в плеере только среди дорожек с текущей серией**: меню «Озвучка и плеер» внутри `AnimePlayerScreen` (`InPlayerDubbingDrawer`) теперь фильтрует группы по наличию текущей серии до расчёта чипов фильтров и объединения дублей в режиме «Авто (лучший)», а переключение использует точное совпадение (`PlayerLogic.findExactEpisodeIndex`) с сохранением позиции просмотра — исключая неожиданный перескок на 10–11 серию при выборе неполной озвучки на длинных тайтлах (например, One Piece). На экране карточки аниме по-прежнему отображаются все озвучки тайтла.
+
 ## [1.9.1] - 2026-12-16 (`versionCode = 21`)
 ### Fixed
 - **Потокобезопасность обращений к `ExoPlayer` в `AnimePlayerScreen` и стабильность CI-релизов**: явная привязка `ExoPlayer.Builder.setLooper(Looper.getMainLooper())` и выполнение `LaunchedEffect`-циклов плеера в `Dispatchers.Main.immediate`, исключающие обращение к `ExoPlayer` с фоновых потоков после `suspend`-вызовов (Room / `delay`); в `.github/workflows/release.yml` шаги `testDebugUnitTest` и `lintVitalRelease assembleRelease` разделены по аналогии с `ci.yml`, а в `app/build.gradle.kts` включён подробный вывод стектрейсов тестов.
