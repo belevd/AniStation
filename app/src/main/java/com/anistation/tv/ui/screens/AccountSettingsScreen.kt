@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -112,6 +113,8 @@ import com.anistation.tv.player.AudioBoostPreset
 import com.anistation.tv.player.SubtitleBgPreset
 import com.anistation.tv.player.SubtitleSizePreset
 import com.anistation.tv.player.VideoAspectMode
+import com.anistation.tv.player.VideoEnhanceMaxSource
+import com.anistation.tv.player.VideoEnhanceMode
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.navigation.SettingsTabSelection
@@ -139,6 +142,9 @@ private enum class ActiveSettingsDialog {
     SUBTITLE_SIZE_PICKER,
     SUBTITLE_BG_PICKER,
     AUDIO_BOOST_PICKER,
+    VIDEO_ENHANCE_MODE_PICKER,
+    VIDEO_ENHANCE_INTENSITY_PICKER,
+    VIDEO_ENHANCE_MAX_SOURCE_PICKER,
     DOH_PICKER,
     WIFI_UPDATER_QR,
     BACKUP_QR,
@@ -623,6 +629,9 @@ fun AccountSettingsScreen(
                     val currentSubSize = SubtitleSizePreset.fromSp(settings.subtitleSizeSp)
                     val currentSubBg = SubtitleBgPreset.fromOpacity(settings.subtitleBgOpacity)
                     val currentAudioBoost = AudioBoostPreset.fromGainDb(settings.audioBoostDb)
+                    val currentEnhanceMode = VideoEnhanceMode.fromStored(settings.videoEnhanceMode)
+                    val currentEnhanceIntensity = VideoEnhanceMode.sanitizeIntensity(settings.videoEnhanceIntensity)
+                    val currentEnhanceMaxSource = VideoEnhanceMaxSource.fromStored(settings.videoEnhanceMaxSource)
 
                     item(key = "player_quality") {
                         SettingsActionRow(
@@ -632,6 +641,44 @@ fun AccountSettingsScreen(
                             valueText = qualityLabel(settings.preferredQuality),
                             onClick = { activeDialog = ActiveSettingsDialog.QUALITY_PICKER },
                         )
+                    }
+
+                    item(key = "player_video_enhance_mode") {
+                        SettingsActionRow(
+                            title = "Улучшение видео (Апскейл)",
+                            subtitle = "GPU-шейдеры чёткости и апскейла (отключаемо; качественное видео пропускается автоматически)",
+                            icon = Icons.Rounded.AutoAwesome,
+                            valueText = VideoEnhanceMode.formatSummary(currentEnhanceMode, currentEnhanceIntensity),
+                            valueAccent = currentEnhanceMode.isEnabled,
+                            modifier = Modifier.testTag("settings_video_enhance_row"),
+                            onClick = { activeDialog = ActiveSettingsDialog.VIDEO_ENHANCE_MODE_PICKER },
+                        )
+                    }
+
+                    if (currentEnhanceMode.isEnabled) {
+                        item(key = "player_video_enhance_intensity") {
+                            SettingsActionRow(
+                                title = "Интенсивность улучшения",
+                                subtitle = "Сила работы шейдера (можно плавно регулировать прямо во время просмотра)",
+                                icon = Icons.Rounded.Tune,
+                                valueText = "$currentEnhanceIntensity%",
+                                valueAccent = true,
+                                modifier = Modifier.testTag("settings_video_enhance_intensity_row"),
+                                onClick = { activeDialog = ActiveSettingsDialog.VIDEO_ENHANCE_INTENSITY_PICKER },
+                            )
+                        }
+
+                        item(key = "player_video_enhance_max_source") {
+                            SettingsActionRow(
+                                title = "Автопропуск высокого качества",
+                                subtitle = currentEnhanceMaxSource.descriptionRu,
+                                icon = Icons.Rounded.HighQuality,
+                                valueText = currentEnhanceMaxSource.shortLabel,
+                                valueAccent = true,
+                                modifier = Modifier.testTag("settings_video_enhance_max_source_row"),
+                                onClick = { activeDialog = ActiveSettingsDialog.VIDEO_ENHANCE_MAX_SOURCE_PICKER },
+                            )
+                        }
                     }
 
                     item(key = "player_aspect") {
@@ -1232,6 +1279,75 @@ fun AccountSettingsScreen(
                 onSelect = { preset ->
                     activeDialog = ActiveSettingsDialog.NONE
                     scope.launch { repository.settingsStore.setAudioBoostDb(preset.gainDb) }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.VIDEO_ENHANCE_MODE_PICKER -> {
+            val currentMode = VideoEnhanceMode.fromStored(settings.videoEnhanceMode)
+            SettingsOptionPickerDialog(
+                title = "Улучшение видео (Апскейл)",
+                icon = Icons.Rounded.AutoAwesome,
+                options = VideoEnhanceMode.entries.map { mode ->
+                    PickerOption(
+                        value = mode,
+                        title = mode.labelRu,
+                        subtitle = mode.descriptionRu,
+                    )
+                },
+                selectedValue = currentMode,
+                onSelect = { mode ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch { repository.settingsStore.setVideoEnhanceMode(mode) }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.VIDEO_ENHANCE_INTENSITY_PICKER -> {
+            val currentIntensity = VideoEnhanceMode.sanitizeIntensity(settings.videoEnhanceIntensity)
+            val intensityValues = (VideoEnhanceMode.MIN_INTENSITY..VideoEnhanceMode.MAX_INTENSITY step VideoEnhanceMode.INTENSITY_STEP).toList()
+            SettingsOptionPickerDialog(
+                title = "Интенсивность улучшения",
+                icon = Icons.Rounded.Tune,
+                options = intensityValues.map { pct ->
+                    PickerOption(
+                        value = pct,
+                        title = "$pct%",
+                        subtitle = when {
+                            pct <= 30 -> "Мягкая деликатная коррекция"
+                            pct <= 60 -> "Сбалансированный режим (рекомендуется)"
+                            pct <= 80 -> "Выраженная чёткость и контуры"
+                            else -> "Максимальная интенсивность для сжатых потоков"
+                        },
+                    )
+                },
+                selectedValue = currentIntensity,
+                onSelect = { pct ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch { repository.settingsStore.setVideoEnhanceIntensity(pct) }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.VIDEO_ENHANCE_MAX_SOURCE_PICKER -> {
+            val currentMaxSource = VideoEnhanceMaxSource.fromStored(settings.videoEnhanceMaxSource)
+            SettingsOptionPickerDialog(
+                title = "Автопропуск высокого качества",
+                icon = Icons.Rounded.HighQuality,
+                options = VideoEnhanceMaxSource.entries.map { threshold ->
+                    PickerOption(
+                        value = threshold,
+                        title = threshold.labelRu,
+                        subtitle = threshold.descriptionRu,
+                    )
+                },
+                selectedValue = currentMaxSource,
+                onSelect = { threshold ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch { repository.settingsStore.setVideoEnhanceMaxSource(threshold) }
                 },
                 onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
             )

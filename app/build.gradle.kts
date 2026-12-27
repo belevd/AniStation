@@ -16,8 +16,8 @@ android {
         applicationId = "com.anistation.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 22
-        versionName = "1.9.2"
+        versionCode = 23
+        versionName = "1.10.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resValue("string", "search_suggest_authority", "com.anistation.tv.search")
@@ -121,12 +121,13 @@ dependencies {
     // Compose for TV (Android TV / Yandex TV Station)
     implementation("androidx.tv:tv-material:1.0.0")
 
-    // Media3 ExoPlayer (HLS + DASH + OkHttp custom Referer/Origin headers)
+    // Media3 ExoPlayer (HLS + DASH + OkHttp custom Referer/Origin headers + GPU video effects)
     val media3Version = "1.5.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-exoplayer-dash:$media3Version")
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
+    implementation("androidx.media3:media3-effect:$media3Version")
     implementation("androidx.media3:media3-ui:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
 

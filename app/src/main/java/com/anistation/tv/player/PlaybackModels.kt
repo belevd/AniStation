@@ -109,3 +109,153 @@ enum class SleepTimerMode(val labelRu: String, val durationMinutes: Int? = null,
     MINUTES_30("Через 30 минут", durationMinutes = 30),
     MINUTES_60("Через 60 минут", durationMinutes = 60),
 }
+
+/**
+ * Real-time GPU video enhancement / upscaling modes powered by Media3 [androidx.media3.effect.GlEffect].
+ * Tuned for Android TV / Yandex TV Station (Mali-G52/G57) 24fps anime playback.
+ */
+enum class VideoEnhanceMode(
+    val storedKey: String,
+    val labelRu: String,
+    val shortLabel: String,
+    val descriptionRu: String,
+    val shaderModeId: Int,
+    val upscalesSub1080p: Boolean,
+) {
+    OFF(
+        storedKey = "off",
+        labelRu = "Выкл (оригинал)",
+        shortLabel = "Выкл",
+        descriptionRu = "Нативный аппаратный вывод без нагрузки на GPU",
+        shaderModeId = 0,
+        upscalesSub1080p = false,
+    ),
+    CAS_DEBAND(
+        storedKey = "cas_deband",
+        labelRu = "Чёткость (CAS + Deband)",
+        shortLabel = "Чёткость",
+        descriptionRu = "Убирает мыло и «ступеньки» на градиентах, минимальная нагрузка",
+        shaderModeId = 1,
+        upscalesSub1080p = false,
+    ),
+    ANIME4K_FAST(
+        storedKey = "anime4k_fast",
+        labelRu = "Аниме (Anime4K Fast)",
+        shortLabel = "Аниме 4K",
+        descriptionRu = "Восстанавливает тонкие контуры и апскейлит 720p → 1080p",
+        shaderModeId = 2,
+        upscalesSub1080p = true,
+    ),
+    FSR_UPSCALE(
+        storedKey = "fsr",
+        labelRu = "Апскейл (FSR)",
+        shortLabel = "FSR",
+        descriptionRu = "Адаптивное сглаживание краёв + апскейл 720p → 1080p",
+        shaderModeId = 3,
+        upscalesSub1080p = true,
+    ),
+    ;
+
+    val isEnabled: Boolean get() = this != OFF
+
+    /**
+     * Lower-cost fallback mode used if sustained frame drops are detected on weaker TV GPUs.
+     */
+    fun stepDownMode(): VideoEnhanceMode = when (this) {
+        FSR_UPSCALE, ANIME4K_FAST -> CAS_DEBAND
+        CAS_DEBAND, OFF -> OFF
+    }
+
+    companion object {
+        const val MIN_INTENSITY = 10
+        const val MAX_INTENSITY = 100
+        const val INTENSITY_STEP = 10
+        const val DEFAULT_INTENSITY = 50
+
+        fun fromStored(key: String?): VideoEnhanceMode {
+            val normalized = key?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.storedKey == normalized } ?: OFF
+        }
+
+        fun sanitizeIntensity(value: Int): Int {
+            val clamped = value.coerceIn(MIN_INTENSITY, MAX_INTENSITY)
+            return ((clamped + (INTENSITY_STEP / 2)) / INTENSITY_STEP) * INTENSITY_STEP
+        }
+
+        fun stepIntensity(current: Int, deltaSteps: Int): Int =
+            sanitizeIntensity(sanitizeIntensity(current) + deltaSteps * INTENSITY_STEP)
+
+        fun formatSummary(mode: VideoEnhanceMode, intensityPercent: Int): String =
+            if (!mode.isEnabled) {
+                mode.shortLabel
+            } else {
+                "${mode.shortLabel} • ${sanitizeIntensity(intensityPercent)}%"
+            }
+    }
+}
+
+/**
+ * Resolution threshold controlling which streams are eligible for GPU video enhancement.
+ * High-quality sources above the threshold are automatically left untouched (zero alteration).
+ */
+enum class VideoEnhanceMaxSource(
+    val storedKey: String,
+    val labelRu: String,
+    val shortLabel: String,
+    val descriptionRu: String,
+    val maxWidthPx: Int,
+    val maxHeightPx: Int,
+    val maxNominalHeight: Int,
+) {
+    UP_TO_720P(
+        storedKey = "720p",
+        labelRu = "Только ≤ 720p (автопропуск 1080p+)",
+        shortLabel = "≤ 720p",
+        descriptionRu = "1080p, 2K и 4K идут напрямую без обработки",
+        maxWidthPx = 1360,
+        maxHeightPx = 760,
+        maxNominalHeight = 720,
+    ),
+    UP_TO_1080P(
+        storedKey = "1080p",
+        labelRu = "До 1080p (автопропуск 2K/4K)",
+        shortLabel = "≤ 1080p",
+        descriptionRu = "Улучшает также сжатое 1080p; 2K и 4K не трогает",
+        maxWidthPx = 2000,
+        maxHeightPx = 1120,
+        maxNominalHeight = 1080,
+    ),
+    ;
+
+    fun next(): VideoEnhanceMaxSource = when (this) {
+        UP_TO_720P -> UP_TO_1080P
+        UP_TO_1080P -> UP_TO_720P
+    }
+
+    companion object {
+        fun fromStored(key: String?): VideoEnhanceMaxSource {
+            val normalized = key?.trim()?.lowercase().orEmpty()
+            return entries.firstOrNull { it.storedKey == normalized } ?: UP_TO_720P
+        }
+    }
+}
+
+/**
+ * Live parameters read atomically by the GL shader program on each rendered frame
+ * so mode, intensity, threshold, and A/B compare changes apply instantaneously without reloading.
+ */
+data class VideoEnhanceConfig(
+    val mode: VideoEnhanceMode = VideoEnhanceMode.OFF,
+    val intensityPercent: Int = VideoEnhanceMode.DEFAULT_INTENSITY,
+    val maxSource: VideoEnhanceMaxSource = VideoEnhanceMaxSource.UP_TO_720P,
+    val bypassCompareOriginal: Boolean = false,
+) {
+    val normalizedIntensity: Float
+        get() = (VideoEnhanceMode.sanitizeIntensity(intensityPercent) / 100f).coerceIn(0.1f, 1.0f)
+
+    fun effectiveShaderModeIdFor(inputWidth: Int, inputHeight: Int): Int {
+        if (bypassCompareOriginal || !mode.isEnabled) return 0
+        if (!VideoEnhanceLogic.shouldProcessDimensions(inputWidth, inputHeight, maxSource)) return 0
+        return mode.shaderModeId
+    }
+}
