@@ -1433,4 +1433,100 @@ class TvNavigationAndScreensTest {
         }
         composeRule.onNodeWithText("Другие озвучки не содержат серию 154").assertIsDisplayed()
     }
+
+    @Test
+    fun videoEnhancementSettingsAreToggleableWithIntensityAndQualityAutoSkipInSettingsAndPlayer() {
+        val settingsState = SettingsTabState().apply {
+            selectedTab = SettingsTabSelection.PLAYER
+        }
+        var showPlayer by mutableStateOf(false)
+        val request = PlaybackRequest(
+            anime = AnimeItem(
+                id = "upscale-test",
+                providerId = "yummy",
+                title = "Upscale Test Anime",
+                posterUrl = "",
+            ),
+            episodes = listOf(
+                EpisodeSource(
+                    id = "ep-1",
+                    numberSort = 1.0,
+                    numberLabel = "1",
+                    translationName = "AniLibria",
+                    playerName = "Kodik",
+                ),
+            ),
+            startIndex = 0,
+        )
+
+        composeRule.setContent {
+            AniStationTheme {
+                if (!showPlayer) {
+                    AccountSettingsScreen(
+                        repository = harness.repository,
+                        state = settingsState,
+                    )
+                } else {
+                    AnimePlayerScreen(
+                        request = request,
+                        repository = harness.repository,
+                        onClose = { showPlayer = false },
+                    )
+                }
+            }
+        }
+
+        // Default: Video Enhancement is OFF -> intensity and maxSource rows stay hidden
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("settings_video_enhance_row").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertTrue(composeRule.onAllNodesWithTag("settings_video_enhance_intensity_row").fetchSemanticsNodes().isEmpty())
+
+        // Enable Anime4K Fast from global Settings -> intensity & auto-skip threshold appear
+        composeRule.onNodeWithTag("settings_video_enhance_row").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithText("Аниме (Anime4K Fast)").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Аниме (Anime4K Fast)").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { harness.settingsStore.current().videoEnhanceMode == "anime4k_fast" }
+        }
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("settings_video_enhance_intensity_row").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("settings_video_enhance_max_source_row").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Open Player -> Settings Drawer -> Video Enhancement Live Side Panel
+        showPlayer = true
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Настройки").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Настройки").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("player_settings_video_enhance_row").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("player_settings_video_enhance_row").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("player_video_enhance_panel").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Adjust intensity by clicking stepper (50% -> 60%) and toggle quality auto-skip threshold (720p -> 1080p)
+        composeRule.onNodeWithTag("player_video_enhance_intensity").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { harness.settingsStore.current().videoEnhanceIntensity == 60 }
+        }
+        composeRule.onNodeWithTag("player_video_enhance_max_source").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { harness.settingsStore.current().videoEnhanceMaxSource == "1080p" }
+        }
+
+        // Turn enhancement OFF -> intensity & threshold hide immediately and setting persists
+        composeRule.onNodeWithTag("player_video_enhance_mode_off").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { harness.settingsStore.current().videoEnhanceMode == "off" }
+        }
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("player_video_enhance_intensity").fetchSemanticsNodes().isEmpty()
+        }
+    }
 }

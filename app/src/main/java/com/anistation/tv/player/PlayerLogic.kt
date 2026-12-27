@@ -23,6 +23,7 @@ data class PlayerDebugStats(
     val bitrateText: String = "—",
     val fpsAndDropsText: String = "—",
     val bufferText: String = "—",
+    val videoEnhanceText: String = "Выкл",
     val playerExtractorText: String = "—",
     val cdnDomainText: String = "—",
 )

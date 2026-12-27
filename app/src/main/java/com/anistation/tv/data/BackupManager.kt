@@ -17,6 +17,8 @@ import com.anistation.tv.player.DubbingQualityFilter
 import com.anistation.tv.player.DubbingType
 import com.anistation.tv.player.SubtitleBgPreset
 import com.anistation.tv.player.SubtitleSizePreset
+import com.anistation.tv.player.VideoEnhanceMaxSource
+import com.anistation.tv.player.VideoEnhanceMode
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -60,6 +62,9 @@ data class BackupSettings(
     val subtitleSizeSp: Int = SubtitleSizePreset.MEDIUM.sp,
     val subtitleBgOpacity: Int = SubtitleBgPreset.SEMI.opacityPercent,
     val audioBoostDb: Int = AudioBoostPreset.OFF.gainDb,
+    val videoEnhanceMode: String = VideoEnhanceMode.OFF.storedKey,
+    val videoEnhanceIntensity: Int = VideoEnhanceMode.DEFAULT_INTENSITY,
+    val videoEnhanceMaxSource: String = VideoEnhanceMaxSource.UP_TO_720P.storedKey,
     val debugHudEnabled: Boolean = false,
     val autoCheckUpdates: Boolean = true,
     val ongoingTrackerEnabled: Boolean = true,
@@ -212,6 +217,9 @@ class BackupManager(
                 subtitleSizeSp = settings.subtitleSizeSp,
                 subtitleBgOpacity = settings.subtitleBgOpacity,
                 audioBoostDb = settings.audioBoostDb,
+                videoEnhanceMode = settings.videoEnhanceMode,
+                videoEnhanceIntensity = settings.videoEnhanceIntensity,
+                videoEnhanceMaxSource = settings.videoEnhanceMaxSource,
                 debugHudEnabled = settings.debugHudEnabled,
                 autoCheckUpdates = settings.autoCheckUpdates,
                 ongoingTrackerEnabled = settings.ongoingTrackerEnabled,
@@ -390,6 +398,9 @@ class BackupManager(
                 subtitleSizeSp = backup.settings.subtitleSizeSp,
                 subtitleBgOpacity = backup.settings.subtitleBgOpacity,
                 audioBoostDb = backup.settings.audioBoostDb,
+                videoEnhanceMode = backup.settings.videoEnhanceMode,
+                videoEnhanceIntensity = backup.settings.videoEnhanceIntensity,
+                videoEnhanceMaxSource = backup.settings.videoEnhanceMaxSource,
                 debugHudEnabled = backup.settings.debugHudEnabled,
                 autoCheckUpdates = backup.settings.autoCheckUpdates,
                 ongoingTrackerEnabled = backup.settings.ongoingTrackerEnabled,

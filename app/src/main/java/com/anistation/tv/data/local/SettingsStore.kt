@@ -20,6 +20,8 @@ import com.anistation.tv.player.DubbingQualityFilter
 import com.anistation.tv.player.DubbingType
 import com.anistation.tv.player.SubtitleBgPreset
 import com.anistation.tv.player.SubtitleSizePreset
+import com.anistation.tv.player.VideoEnhanceMaxSource
+import com.anistation.tv.player.VideoEnhanceMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -44,6 +46,9 @@ data class AppSettings(
     val subtitleSizeSp: Int = SubtitleSizePreset.MEDIUM.sp,
     val subtitleBgOpacity: Int = SubtitleBgPreset.SEMI.opacityPercent,
     val audioBoostDb: Int = AudioBoostPreset.OFF.gainDb,
+    val videoEnhanceMode: String = VideoEnhanceMode.OFF.storedKey,
+    val videoEnhanceIntensity: Int = VideoEnhanceMode.DEFAULT_INTENSITY,
+    val videoEnhanceMaxSource: String = VideoEnhanceMaxSource.UP_TO_720P.storedKey,
     val debugHudEnabled: Boolean = false,
     val autoCheckUpdates: Boolean = true,
     val lastUpdateCheckAtMs: Long = 0L,
@@ -158,6 +163,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val SUBTITLE_SIZE_SP = intPreferencesKey("subtitle_size_sp")
         val SUBTITLE_BG_OPACITY = intPreferencesKey("subtitle_bg_opacity")
         val AUDIO_BOOST_DB = intPreferencesKey("audio_boost_db")
+        val VIDEO_ENHANCE_MODE = stringPreferencesKey("video_enhance_mode")
+        val VIDEO_ENHANCE_INTENSITY = intPreferencesKey("video_enhance_intensity")
+        val VIDEO_ENHANCE_MAX_SOURCE = stringPreferencesKey("video_enhance_max_source")
         val DEBUG_HUD_ENABLED = booleanPreferencesKey("debug_hud_enabled")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_UPDATE_CHECK_AT_MS = longPreferencesKey("last_update_check_at_ms")
@@ -191,6 +199,15 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             audioBoostDb = AudioBoostPreset.fromGainDb(
                 prefs[Keys.AUDIO_BOOST_DB] ?: AudioBoostPreset.OFF.gainDb,
             ).gainDb,
+            videoEnhanceMode = VideoEnhanceMode.fromStored(
+                prefs[Keys.VIDEO_ENHANCE_MODE],
+            ).storedKey,
+            videoEnhanceIntensity = VideoEnhanceMode.sanitizeIntensity(
+                prefs[Keys.VIDEO_ENHANCE_INTENSITY] ?: VideoEnhanceMode.DEFAULT_INTENSITY,
+            ),
+            videoEnhanceMaxSource = VideoEnhanceMaxSource.fromStored(
+                prefs[Keys.VIDEO_ENHANCE_MAX_SOURCE],
+            ).storedKey,
             debugHudEnabled = prefs[Keys.DEBUG_HUD_ENABLED] ?: false,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             lastUpdateCheckAtMs = prefs[Keys.LAST_UPDATE_CHECK_AT_MS] ?: 0L,
@@ -264,6 +281,19 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
     suspend fun setAudioBoostDb(gainDb: Int) {
         val normalized = AudioBoostPreset.fromGainDb(gainDb).gainDb
         dataStore.edit { it[Keys.AUDIO_BOOST_DB] = normalized }
+    }
+
+    suspend fun setVideoEnhanceMode(mode: VideoEnhanceMode) {
+        dataStore.edit { it[Keys.VIDEO_ENHANCE_MODE] = mode.storedKey }
+    }
+
+    suspend fun setVideoEnhanceIntensity(intensityPercent: Int) {
+        val sanitized = VideoEnhanceMode.sanitizeIntensity(intensityPercent)
+        dataStore.edit { it[Keys.VIDEO_ENHANCE_INTENSITY] = sanitized }
+    }
+
+    suspend fun setVideoEnhanceMaxSource(maxSource: VideoEnhanceMaxSource) {
+        dataStore.edit { it[Keys.VIDEO_ENHANCE_MAX_SOURCE] = maxSource.storedKey }
     }
 
     suspend fun setDebugHudEnabled(enabled: Boolean) {
@@ -441,6 +471,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         subtitleSizeSp: Int?,
         subtitleBgOpacity: Int?,
         audioBoostDb: Int?,
+        videoEnhanceMode: String? = null,
+        videoEnhanceIntensity: Int? = null,
+        videoEnhanceMaxSource: String? = null,
         debugHudEnabled: Boolean?,
         autoCheckUpdates: Boolean?,
         ongoingTrackerEnabled: Boolean?,
@@ -483,6 +516,15 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
                 if (subtitleBgOpacity != null) prefs[Keys.SUBTITLE_BG_OPACITY] = subtitleBgOpacity
                 if (audioBoostDb != null) {
                     prefs[Keys.AUDIO_BOOST_DB] = AudioBoostPreset.fromGainDb(audioBoostDb).gainDb
+                }
+                if (videoEnhanceMode != null) {
+                    prefs[Keys.VIDEO_ENHANCE_MODE] = VideoEnhanceMode.fromStored(videoEnhanceMode).storedKey
+                }
+                if (videoEnhanceIntensity != null) {
+                    prefs[Keys.VIDEO_ENHANCE_INTENSITY] = VideoEnhanceMode.sanitizeIntensity(videoEnhanceIntensity)
+                }
+                if (videoEnhanceMaxSource != null) {
+                    prefs[Keys.VIDEO_ENHANCE_MAX_SOURCE] = VideoEnhanceMaxSource.fromStored(videoEnhanceMaxSource).storedKey
                 }
                 if (debugHudEnabled != null) prefs[Keys.DEBUG_HUD_ENABLED] = debugHudEnabled
                 if (autoCheckUpdates != null) prefs[Keys.AUTO_CHECK_UPDATES] = autoCheckUpdates

@@ -439,6 +439,9 @@ class BackupManagerTest {
                 "autoSkipOpening": true,
                 "skipFillers": true,
                 "audioBoostDb": 6,
+                "videoEnhanceMode": "anime4k_fast",
+                "videoEnhanceIntensity": 70,
+                "videoEnhanceMaxSource": "1080p",
                 "ongoingTrackerEnabled": false,
                 "ongoingTrackerIntervalHours": 4,
                 "dohProviderId": "google",
@@ -483,6 +486,9 @@ class BackupManagerTest {
         assertTrue(settings.autoSkipOpening)
         assertTrue(settings.skipFillers)
         assertEquals(6, settings.audioBoostDb)
+        assertEquals("anime4k_fast", settings.videoEnhanceMode)
+        assertEquals(70, settings.videoEnhanceIntensity)
+        assertEquals("1080p", settings.videoEnhanceMaxSource)
         assertFalse(settings.ongoingTrackerEnabled)
         assertEquals(4, settings.ongoingTrackerIntervalHours)
         assertEquals("google", settings.dohProviderId)

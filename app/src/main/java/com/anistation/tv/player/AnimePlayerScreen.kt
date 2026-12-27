@@ -49,6 +49,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -72,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -145,6 +147,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 private enum class ControlsFocusTarget {
@@ -158,6 +161,7 @@ private enum class SettingsRowTarget {
     DEFAULT,
     DUBBING,
     QUALITY,
+    VIDEO_ENHANCE,
     AUDIO_BOOST,
     SUBTITLES,
     SLEEP,
@@ -262,6 +266,9 @@ fun AnimePlayerScreen(
 
     val aspectMode = VideoAspectMode.fromStored(settings.aspectRatioMode)
     val currentAudioBoost = AudioBoostPreset.fromGainDb(settings.audioBoostDb)
+    val currentVideoEnhanceMode = VideoEnhanceMode.fromStored(settings.videoEnhanceMode)
+    val currentVideoEnhanceIntensity = VideoEnhanceMode.sanitizeIntensity(settings.videoEnhanceIntensity)
+    val currentVideoEnhanceMaxSource = VideoEnhanceMaxSource.fromStored(settings.videoEnhanceMaxSource)
     val resizeModeInt = when (aspectMode) {
         VideoAspectMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
         VideoAspectMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -369,6 +376,7 @@ fun AnimePlayerScreen(
     var hlsTrackOptions by remember { mutableStateOf<List<PlayerQualityOption.HlsTrackChoice>>(emptyList()) }
     var selectedHlsTrackHeight by remember { mutableStateOf<Int?>(null) } // null = Auto adaptive
     var userSelectedAutoQuality by remember { mutableStateOf(false) }
+    var activeVideoWidth by remember { mutableIntStateOf(0) }
     var activeVideoHeight by remember { mutableIntStateOf(0) }
     var fallbackIframeUrl by remember { mutableStateOf<String?>(null) }
     var useWebViewFallback by remember { mutableStateOf(false) }
@@ -392,6 +400,36 @@ fun AnimePlayerScreen(
         onDispose { audioBoostController.release() }
     }
     var lastWarnedAudioBoostUnsupported by remember { mutableStateOf(false) }
+
+    // Real-time GPU Video Enhancement / Upscaler (Media3 GlEffect)
+    var showVideoEnhanceMenu by remember { mutableStateOf(false) }
+    var compareOriginalActive by remember { mutableStateOf(false) }
+    val currentVideoEnhanceConfig = VideoEnhanceConfig(
+        mode = currentVideoEnhanceMode,
+        intensityPercent = currentVideoEnhanceIntensity,
+        maxSource = currentVideoEnhanceMaxSource,
+        bypassCompareOriginal = compareOriginalActive && showVideoEnhanceMenu,
+    )
+    val videoEnhanceConfigRef = remember { AtomicReference(currentVideoEnhanceConfig) }
+    SideEffect {
+        videoEnhanceConfigRef.set(currentVideoEnhanceConfig)
+    }
+    val videoEnhanceEffect = remember { AnimeUpscalerGlEffect(videoEnhanceConfigRef) }
+    val videoEnhanceWatchdog = remember { VideoEnhanceWatchdog() }
+    var glEffectAttached by remember { mutableStateOf(false) }
+    var glEffectUpscaleTarget by remember { mutableStateOf(false) }
+    var videoEnhanceFailedForSession by remember { mutableStateOf(false) }
+    LaunchedEffect(showVideoEnhanceMenu) {
+        if (!showVideoEnhanceMenu && compareOriginalActive) {
+            compareOriginalActive = false
+        }
+    }
+    val runtimeEnhanceStatus = VideoEnhanceLogic.resolveRuntimeStatus(
+        config = currentVideoEnhanceConfig,
+        activeVideoWidth = activeVideoWidth,
+        activeVideoHeight = activeVideoHeight,
+        fallbackQualityRank = selectedHlsTrackHeight ?: selectedStream?.qualityRank ?: 0,
+    )
 
     // Optional Debug HUD state (#44)
     var showDebugHud by remember(settings.debugHudEnabled) { mutableStateOf(settings.debugHudEnabled) }
@@ -460,6 +498,7 @@ fun AnimePlayerScreen(
     val topBarBackFocus = remember { FocusRequester() }
     val rootFocus = remember { FocusRequester() }
     val qualityMenuFocus = remember { FocusRequester() }
+    val videoEnhanceMenuFocus = remember { FocusRequester() }
     val audioBoostMenuFocus = remember { FocusRequester() }
     val subtitleMenuFocus = remember { FocusRequester() }
     val sleepMenuFocus = remember { FocusRequester() }
@@ -468,6 +507,7 @@ fun AnimePlayerScreen(
     val settingsDrawerFocus = remember { FocusRequester() }
     val settingsDubbingFocus = remember { FocusRequester() }
     val settingsQualityFocus = remember { FocusRequester() }
+    val settingsVideoEnhanceFocus = remember { FocusRequester() }
     val settingsAudioBoostFocus = remember { FocusRequester() }
     val settingsSubtitlesFocus = remember { FocusRequester() }
     val settingsSleepFocus = remember { FocusRequester() }
@@ -691,7 +731,13 @@ fun AnimePlayerScreen(
         return true
     }
 
-    fun startStreamInExoPlayer(stream: VideoStream, seekToMs: Long, resetTrackConstraint: Boolean = true) {
+    fun startStreamInExoPlayer(
+        stream: VideoStream,
+        seekToMs: Long,
+        resetTrackConstraint: Boolean = true,
+        preservePlayWhenReady: Boolean = false,
+    ) {
+        val targetPlayWhenReady = if (preservePlayWhenReady) exoPlayer.playWhenReady else true
         val headers = buildMap {
             put("User-Agent", NetworkHelper.DEFAULT_USER_AGENT)
             putAll(stream.headers)
@@ -708,8 +754,36 @@ fun AnimePlayerScreen(
 
         exoPlayer.stop()
         isPlaybackEnded = false
-        hlsTrackOptions = emptyList()
+        if (resetTrackConstraint) {
+            hlsTrackOptions = emptyList()
+        }
+        activeVideoWidth = 0
         activeVideoHeight = 0
+
+        val effectiveTrackHeight = if (resetTrackConstraint) null else selectedHlsTrackHeight
+        val shouldAttachEffects = !videoEnhanceFailedForSession && VideoEnhanceLogic.shouldAttachGlEffect(
+            config = videoEnhanceConfigRef.get(),
+            stream = stream,
+            availableStreamsCount = availableStreams.size,
+            selectedHlsTrackHeight = effectiveTrackHeight,
+        )
+        val effectsApplied = runCatching {
+            exoPlayer.setVideoEffects(if (shouldAttachEffects) listOf(videoEnhanceEffect) else emptyList())
+        }.isSuccess
+        if (effectsApplied) {
+            glEffectAttached = shouldAttachEffects
+            glEffectUpscaleTarget = shouldAttachEffects && videoEnhanceConfigRef.get().mode.upscalesSub1080p
+        } else {
+            glEffectAttached = false
+            glEffectUpscaleTarget = false
+            if (shouldAttachEffects) {
+                videoEnhanceFailedForSession = true
+                runCatching { exoPlayer.setVideoEffects(emptyList()) }
+                showToast("Улучшение видео не поддерживается устройством")
+            }
+        }
+        videoEnhanceWatchdog.reset(System.currentTimeMillis())
+
         if (resetTrackConstraint) {
             userSelectedAutoQuality = settings.preferredQuality <= 0
             val paramsBuilder = exoPlayer.trackSelectionParameters.buildUpon()
@@ -733,7 +807,7 @@ fun AnimePlayerScreen(
             exoPlayer.seekTo(seekToMs)
         }
         exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+        exoPlayer.playWhenReady = targetPlayWhenReady
     }
 
     // ExoPlayer listener
@@ -780,6 +854,9 @@ fun AnimePlayerScreen(
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0) {
+                    activeVideoWidth = videoSize.width
+                }
                 if (videoSize.height > 0) {
                     activeVideoHeight = videoSize.height
                 }
@@ -790,6 +867,24 @@ fun AnimePlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val isVideoEffectError = glEffectAttached && (
+                    error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED
+                    )
+                if (isVideoEffectError) {
+                    videoEnhanceFailedForSession = true
+                    glEffectAttached = false
+                    glEffectUpscaleTarget = false
+                    scope.launch { repository.settingsStore.setVideoEnhanceMode(VideoEnhanceMode.OFF) }
+                    showToast("Улучшение видео не поддерживается устройством — отключено")
+                    val stream = selectedStream
+                    if (stream != null) {
+                        val pos = exoPlayer.currentPosition.coerceAtLeast(positionMs)
+                        startStreamInExoPlayer(stream, pos, resetTrackConstraint = false, preservePlayWhenReady = true)
+                        errorMessage = null
+                        return
+                    }
+                }
                 val ep = currentEpisode
                 if (ep != null && usedPrefetchForCurrentEpisode) {
                     usedPrefetchForCurrentEpisode = false
@@ -834,6 +929,24 @@ fun AnimePlayerScreen(
             ) {
                 if (droppedFrames > 0) {
                     droppedFramesAccumulated += droppedFrames
+                    if (glEffectAttached && !useWebViewFallback && isPlaying && !isBuffering) {
+                        val cfg = videoEnhanceConfigRef.get()
+                        if (cfg.effectiveShaderModeIdFor(activeVideoWidth, activeVideoHeight) != 0) {
+                            val now = System.currentTimeMillis()
+                            if (videoEnhanceWatchdog.recordDrops(droppedFrames, now)) {
+                                val nextMode = cfg.mode.stepDownMode()
+                                videoEnhanceWatchdog.reset(now)
+                                scope.launch { repository.settingsStore.setVideoEnhanceMode(nextMode) }
+                                showToast(
+                                    if (nextMode.isEnabled) {
+                                        "Пропуски кадров: режим снижен до «${nextMode.shortLabel}»"
+                                    } else {
+                                        "Пропуски кадров: улучшение видео отключено"
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -859,6 +972,48 @@ fun AnimePlayerScreen(
             } else if (applied) {
                 lastWarnedAudioBoostUnsupported = false
             }
+        }
+    }
+
+    // Re-prepare ExoPlayer ONLY when toggling GL pipeline attachment (OFF <-> ON / zero-copy skip)
+    // or when sub-1080p output FBO resolution changes (CAS 720p <-> Anime4K/FSR 1080p).
+    // Intensity, A/B compare, and Anime4K <-> FSR switches apply instantaneously on the next frame.
+    LaunchedEffect(
+        currentVideoEnhanceMode,
+        currentVideoEnhanceMaxSource,
+        selectedStream,
+        selectedHlsTrackHeight,
+        useWebViewFallback,
+        videoEnhanceFailedForSession,
+    ) {
+        val stream = selectedStream ?: return@LaunchedEffect
+        if (isResolving || useWebViewFallback || exoPlayer.playbackState == Player.STATE_IDLE) {
+            return@LaunchedEffect
+        }
+        val desiredAttach = !videoEnhanceFailedForSession && VideoEnhanceLogic.shouldAttachGlEffect(
+            config = currentVideoEnhanceConfig,
+            stream = stream,
+            availableStreamsCount = availableStreams.size,
+            selectedHlsTrackHeight = selectedHlsTrackHeight,
+        )
+        val desiredUpscaleTarget = desiredAttach && currentVideoEnhanceMode.upscalesSub1080p
+        val needsOutputFboReconfigure = desiredAttach &&
+            glEffectAttached &&
+            (desiredUpscaleTarget != glEffectUpscaleTarget) &&
+            VideoEnhanceLogic.shouldProcessDimensions(
+                activeVideoWidth,
+                activeVideoHeight,
+                currentVideoEnhanceMaxSource,
+            ) &&
+            activeVideoHeight in 1 until VideoEnhanceLogic.UPSCALE_TARGET_MAX_HEIGHT
+        if (desiredAttach != glEffectAttached || needsOutputFboReconfigure) {
+            val resumePos = exoPlayer.currentPosition.coerceAtLeast(positionMs)
+            startStreamInExoPlayer(
+                stream = stream,
+                seekToMs = resumePos,
+                resetTrackConstraint = false,
+                preservePlayWhenReady = true,
+            )
         }
     }
 
@@ -1165,6 +1320,16 @@ fun AnimePlayerScreen(
                     } else {
                         PlayerLogic.formatBufferInfo(bufferedAheadMs, exoPlayer.bufferedPercentage)
                     },
+                    videoEnhanceText = if (useWebViewFallback) {
+                        "WebView"
+                    } else {
+                        VideoEnhanceLogic.resolveRuntimeStatus(
+                            config = videoEnhanceConfigRef.get(),
+                            activeVideoWidth = vWidth,
+                            activeVideoHeight = vHeight,
+                            fallbackQualityRank = selectedHlsTrackHeight ?: activeStream?.qualityRank ?: 0,
+                        ).debugHudText
+                    },
                     playerExtractorText = PlayerLogic.formatPlayerExtractor(
                         playerName = activePlayerName,
                         isWebViewFallback = useWebViewFallback,
@@ -1185,6 +1350,7 @@ fun AnimePlayerScreen(
                 !showEpisodeDrawer &&
                 !showDubbingDrawer &&
                 !showQualityMenu &&
+                !showVideoEnhanceMenu &&
                 !showAudioBoostMenu &&
                 !showSubtitleMenu &&
                 !showSleepMenu &&
@@ -1248,6 +1414,7 @@ fun AnimePlayerScreen(
     val isAnyOverlayOpen = showDubbingDrawer ||
         showEpisodeDrawer ||
         showQualityMenu ||
+        showVideoEnhanceMenu ||
         showAudioBoostMenu ||
         showSubtitleMenu ||
         showSleepMenu ||
@@ -1330,6 +1497,11 @@ fun AnimePlayerScreen(
                 showAudioBoostMenu = false
                 closeSubMenuToSettingsOrControls(SettingsRowTarget.AUDIO_BOOST)
             }
+            showVideoEnhanceMenu -> {
+                compareOriginalActive = false
+                showVideoEnhanceMenu = false
+                closeSubMenuToSettingsOrControls(SettingsRowTarget.VIDEO_ENHANCE)
+            }
             showSleepMenu -> {
                 showSleepMenu = false
                 closeSubMenuToSettingsOrControls(SettingsRowTarget.SLEEP)
@@ -1381,6 +1553,7 @@ fun AnimePlayerScreen(
     LaunchedEffect(
         showControls,
         showQualityMenu,
+        showVideoEnhanceMenu,
         showAudioBoostMenu,
         showSubtitleMenu,
         showSleepMenu,
@@ -1401,6 +1574,10 @@ fun AnimePlayerScreen(
                 withFrameNanos {}
                 runCatching { subtitleMenuFocus.requestFocus() }
             }
+            showVideoEnhanceMenu -> {
+                withFrameNanos {}
+                runCatching { videoEnhanceMenuFocus.requestFocus() }
+            }
             showAudioBoostMenu -> {
                 withFrameNanos {}
                 runCatching { audioBoostMenuFocus.requestFocus() }
@@ -1418,6 +1595,7 @@ fun AnimePlayerScreen(
                 val targetRequester = when (settingsRowFocusTarget) {
                     SettingsRowTarget.DUBBING -> settingsDubbingFocus
                     SettingsRowTarget.QUALITY -> settingsQualityFocus
+                    SettingsRowTarget.VIDEO_ENHANCE -> settingsVideoEnhanceFocus
                     SettingsRowTarget.AUDIO_BOOST -> settingsAudioBoostFocus
                     SettingsRowTarget.SUBTITLES -> settingsSubtitlesFocus
                     SettingsRowTarget.SLEEP -> settingsSleepFocus
@@ -1503,6 +1681,7 @@ fun AnimePlayerScreen(
                 val noModalOpen = !showEpisodeDrawer &&
                     !showDubbingDrawer &&
                     !showQualityMenu &&
+                    !showVideoEnhanceMenu &&
                     !showAudioBoostMenu &&
                     !showSubtitleMenu &&
                     !showSleepMenu &&
@@ -2594,6 +2773,178 @@ fun AnimePlayerScreen(
             }
         }
 
+        // 12a. Live Translucent Video Enhancement / Upscaler Side Panel (leaves video visible for real-time tuning)
+        if (showVideoEnhanceMenu && !sleepTimerTriggered) {
+            val selectedModeIdx = VideoEnhanceMode.entries
+                .indexOf(currentVideoEnhanceMode)
+                .coerceAtLeast(0)
+            val badgeAccent = when (runtimeEnhanceStatus.state) {
+                VideoEnhanceLogic.RuntimeState.ACTIVE -> AniColors.AccentEmerald
+                VideoEnhanceLogic.RuntimeState.AUTO_SKIPPED_HIGH_QUALITY -> AniColors.AccentCyan
+                VideoEnhanceLogic.RuntimeState.COMPARE_ORIGINAL -> AniColors.AccentGold
+                VideoEnhanceLogic.RuntimeState.OFF -> AniColors.TextSecondary
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("player_video_enhance_panel"),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .width(420.dp)
+                        .fillMaxHeight()
+                        .background(Color(0xDE0E1320))
+                        .border(1.dp, AniColors.BorderSubtle)
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Улучшение видео", style = MaterialTheme.typography.headlineSmall)
+                        TvActionButton(
+                            text = "Закрыть",
+                            onClick = {
+                                compareOriginalActive = false
+                                showVideoEnhanceMenu = false
+                                closeSubMenuToSettingsOrControls(SettingsRowTarget.VIDEO_ENHANCE)
+                            },
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("player_video_enhance_status_badge")
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(badgeAccent.copy(alpha = 0.14f))
+                            .border(1.dp, badgeAccent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = runtimeEnhanceStatus.panelBadgeText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Режим обработки",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AniColors.TextSecondary,
+                        )
+                        VideoEnhanceMode.entries.forEachIndexed { idx, mode ->
+                            val isSelected = mode == currentVideoEnhanceMode
+                            PlayerSettingsRow(
+                                icon = Icons.Rounded.AutoAwesome,
+                                title = mode.labelRu,
+                                subtitle = mode.descriptionRu,
+                                active = isSelected && mode.isEnabled,
+                                showChevron = false,
+                                modifier = Modifier
+                                    .testTag("player_video_enhance_mode_${mode.storedKey}")
+                                    .then(if (idx == selectedModeIdx) Modifier.focusRequester(videoEnhanceMenuFocus) else Modifier),
+                                onClick = {
+                                    videoEnhanceFailedForSession = false
+                                    compareOriginalActive = false
+                                    scope.launch { repository.settingsStore.setVideoEnhanceMode(mode) }
+                                    showToast(
+                                        if (mode.isEnabled) {
+                                            "Улучшение видео: ${mode.shortLabel}"
+                                        } else {
+                                            "Улучшение видео выключено"
+                                        },
+                                    )
+                                },
+                            )
+                        }
+
+                        if (currentVideoEnhanceMode.isEnabled) {
+                            Spacer(Modifier.height(4.dp))
+                            VideoEnhanceIntensityStepper(
+                                intensityPercent = currentVideoEnhanceIntensity,
+                                modifier = Modifier.testTag("player_video_enhance_intensity"),
+                                onStep = { deltaSteps ->
+                                    val nextIntensity = VideoEnhanceMode.stepIntensity(
+                                        current = currentVideoEnhanceIntensity,
+                                        deltaSteps = deltaSteps,
+                                    )
+                                    if (nextIntensity != currentVideoEnhanceIntensity) {
+                                        compareOriginalActive = false
+                                        scope.launch {
+                                            repository.settingsStore.setVideoEnhanceIntensity(nextIntensity)
+                                        }
+                                    }
+                                },
+                                onCycle = {
+                                    val nextIntensity = if (currentVideoEnhanceIntensity >= VideoEnhanceMode.MAX_INTENSITY) {
+                                        VideoEnhanceMode.MIN_INTENSITY
+                                    } else {
+                                        VideoEnhanceMode.stepIntensity(currentVideoEnhanceIntensity, +1)
+                                    }
+                                    compareOriginalActive = false
+                                    scope.launch {
+                                        repository.settingsStore.setVideoEnhanceIntensity(nextIntensity)
+                                    }
+                                },
+                            )
+
+                            PlayerSettingsRow(
+                                icon = Icons.Rounded.HighQuality,
+                                title = "Порог качества",
+                                subtitle = currentVideoEnhanceMaxSource.labelRu,
+                                active = currentVideoEnhanceMaxSource == VideoEnhanceMaxSource.UP_TO_720P,
+                                showChevron = false,
+                                modifier = Modifier.testTag("player_video_enhance_max_source"),
+                                onClick = {
+                                    val nextThreshold = currentVideoEnhanceMaxSource.next()
+                                    compareOriginalActive = false
+                                    scope.launch {
+                                        repository.settingsStore.setVideoEnhanceMaxSource(nextThreshold)
+                                    }
+                                    showToast("Обрабатывать видео: ${nextThreshold.shortLabel}")
+                                },
+                            )
+
+                            if (
+                                runtimeEnhanceStatus.state == VideoEnhanceLogic.RuntimeState.ACTIVE ||
+                                runtimeEnhanceStatus.state == VideoEnhanceLogic.RuntimeState.COMPARE_ORIGINAL
+                            ) {
+                                PlayerSettingsRow(
+                                    icon = Icons.Rounded.Tune,
+                                    title = if (compareOriginalActive) "Показан оригинал (До)" else "Сравнить: До / После",
+                                    subtitle = if (compareOriginalActive) {
+                                        "Нажмите, чтобы вернуть улучшение"
+                                    } else {
+                                        "Мгновенно переключить на оригинал без перезагрузки"
+                                    },
+                                    active = compareOriginalActive,
+                                    showChevron = false,
+                                    modifier = Modifier.testTag("player_video_enhance_compare"),
+                                    onClick = {
+                                        compareOriginalActive = !compareOriginalActive
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 12b. Audio Boost (Night Mode) Selector Modal (#42)
         if (showAudioBoostMenu && !sleepTimerTriggered) {
             val selectedBoostIdx = AudioBoostPreset.entries
@@ -2837,6 +3188,22 @@ fun AnimePlayerScreen(
                                     returnToSettingsOnSubClose = true
                                     showSettingsDrawer = false
                                     showQualityMenu = true
+                                },
+                            )
+
+                            PlayerSettingsRow(
+                                icon = Icons.Rounded.AutoAwesome,
+                                title = "Улучшение видео",
+                                subtitle = runtimeEnhanceStatus.settingsRowSubtitle,
+                                active = runtimeEnhanceStatus.state == VideoEnhanceLogic.RuntimeState.ACTIVE,
+                                showChevron = true,
+                                modifier = Modifier
+                                    .testTag("player_settings_video_enhance_row")
+                                    .focusRequester(settingsVideoEnhanceFocus),
+                                onClick = {
+                                    returnToSettingsOnSubClose = true
+                                    showSettingsDrawer = false
+                                    showVideoEnhanceMenu = true
                                 },
                             )
 
@@ -3782,6 +4149,93 @@ internal fun PlayerTimelineScrubBar(
 }
 
 @Composable
+private fun VideoEnhanceIntensityStepper(
+    intensityPercent: Int,
+    modifier: Modifier = Modifier,
+    onStep: (deltaSteps: Int) -> Unit,
+    onCycle: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val clamped = VideoEnhanceMode.sanitizeIntensity(intensityPercent)
+    val fraction = clamped / 100f
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (focused) Color(0xFF1F273B) else Color(0xFF151A28))
+            .border(
+                width = 1.5.dp,
+                color = if (focused) AniColors.AccentCyan else AniColors.BorderSubtle,
+                shape = RoundedCornerShape(12.dp),
+            )
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        onStep(-1)
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        onStep(+1)
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onCycle,
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Интенсивность",
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "◀  $clamped%  ▶",
+                color = if (focused) AniColors.AccentCyan else AniColors.AccentCoral,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color(0xFF283148)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (focused) AniColors.AccentCyan else AniColors.AccentCoral),
+            )
+        }
+
+        Text(
+            text = "◀ / ▶ на пульте для плавной настройки • OK для шага +10%",
+            color = AniColors.TextSecondary,
+            fontSize = 11.sp,
+        )
+    }
+}
+
+@Composable
 internal fun PlayerDebugHudOverlay(
     stats: PlayerDebugStats,
     modifier: Modifier = Modifier,
@@ -3808,6 +4262,7 @@ internal fun PlayerDebugHudOverlay(
         DebugHudRow("Битрейт", stats.bitrateText)
         DebugHudRow("Кадры", stats.fpsAndDropsText)
         DebugHudRow("Буфер", stats.bufferText)
+        DebugHudRow("Апскейл", stats.videoEnhanceText)
         DebugHudRow("Плеер", stats.playerExtractorText)
         DebugHudRow("CDN", stats.cdnDomainText)
     }

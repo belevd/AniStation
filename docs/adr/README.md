@@ -14,3 +14,4 @@
 | [0007](./0007-tv-ux-stability-and-shikimori-diagnosis.md) | Переработка TV UX, восстановление состояния и диагностика Shikimori | Accepted | 2026-12-15 |
 | [0008](./0008-smart-content-jikan-hero-and-search.md) | Умный hero-баннер, QR-поиск с телефона и единый кэш метаданных Jikan v4 | Accepted | 2026-12-16 |
 | [0009](./0009-tv-ecosystem-workmanager-search-backup.md) | Фоновый трекер онгоингов (WorkManager), глобальный поиск Android TV и Wi-Fi бэкап JSON | Accepted | 2026-12-16 |
+| [0010](./0010-realtime-gpu-video-enhancement-and-quality-gate.md) | Real-Time GPU Video Enhancement (Upscaling) с автопропуском высокого качества | Accepted | 2026-12-27 |
