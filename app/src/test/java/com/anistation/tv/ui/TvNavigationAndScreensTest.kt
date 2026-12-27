@@ -1361,4 +1361,76 @@ class TvNavigationAndScreensTest {
         assertNull(openedAnimeId)
         composeRule.onNodeWithTag("cw_action_dismiss").assertIsDisplayed()
     }
+
+    @Test
+    fun inPlayerDubbingDrawer_showsOnlyDubbingsWithCurrentEpisodeAndPreservesOriginalGroupIndices() {
+        fun eps(prefix: String, count: Int, translation: String, player: String): List<EpisodeSource> =
+            (1..count).map { ep ->
+                EpisodeSource(
+                    id = "${prefix}_$ep",
+                    numberSort = ep.toDouble(),
+                    numberLabel = ep.toString(),
+                    translationName = translation,
+                    playerName = player,
+                )
+            }
+
+        val onePieceGroups = listOf(
+            EpisodeGroup("cvh_10", "Озвучка Короткая-10", "CVH", eps("s10", 10, "Озвучка Короткая-10", "CVH"), "1080p+"),
+            EpisodeGroup("kodik_11", "Дубляж Короткий-11", "Kodik", eps("s11", 11, "Дубляж Короткий-11", "Kodik"), "720p"),
+            EpisodeGroup("cvh_libria_100", "Озвучка AniLiberty", "CVH", eps("cl", 100, "Озвучка AniLiberty", "CVH"), "1080p+"),
+            EpisodeGroup("kodik_libria_200", "Озвучка AniLibria", "Kodik", eps("kl", 200, "Озвучка AniLibria", "Kodik"), "720p"),
+            EpisodeGroup("kodik_sub_200", "Субтитры Crunchyroll", "Kodik", eps("ks", 200, "Субтитры Crunchyroll", "Kodik"), "720p"),
+        )
+        val ep154 = onePieceGroups[3].episodes[153] // episode "154"
+        var selectedIndex = -1
+        var showSingleOnly by mutableStateOf(false)
+
+        composeRule.setContent {
+            AniStationTheme {
+                val activeGroups = if (showSingleOnly) onePieceGroups.take(4) else onePieceGroups
+                InPlayerDubbingDrawer(
+                    groups = activeGroups,
+                    activeGroupIndex = 3,
+                    savedFilter = DubbingFilterState(
+                        type = DubbingType.DUBBING,
+                        quality = DubbingQualityFilter.HD_1080_PLUS,
+                        playerKey = DubbingPickerLogic.PLAYER_CVH,
+                    ),
+                    currentEpisode = ep154,
+                    onSelectType = {},
+                    onSelectQuality = {},
+                    onSelectPlayer = {},
+                    onResetFilters = {},
+                    onSelectGroupIndex = { selectedIndex = it },
+                    onClose = {},
+                )
+            }
+        }
+
+        // Only groups containing episode 154 (indices 3 and 4) are displayed
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("dub_picker_row_3").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("dub_picker_row_4").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Серия 154", substring = true).assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithTag("dub_picker_row_0").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("dub_picker_row_1").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("dub_picker_row_2").fetchSemanticsNodes().isEmpty())
+        // Absent filters for ep 154 (Дубляж, 1080p+, CVH) must not appear
+        assertTrue(composeRule.onAllNodesWithTag("dub_filter_type_dubbing").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("dub_filter_quality_1080p").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("dub_filter_player_cvh").fetchSemanticsNodes().isEmpty())
+
+        // Clicking Субтитры Crunchyroll returns its original index (4)
+        composeRule.onNodeWithTag("dub_picker_row_4").performClick()
+        assertEquals(4, selectedIndex)
+
+        // When only 1 dubbing has episode 154, show explicit hint explaining why others are hidden
+        showSingleOnly = true
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("dub_picker_single_episode_hint").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Другие озвучки не содержат серию 154").assertIsDisplayed()
+    }
 }

@@ -191,6 +191,32 @@ object PlayerLogic {
     }
 
     /**
+     * Finds the exact matching episode index in [targetEpisodes] for [currentEpisode], or `-1`
+     * when [targetEpisodes] does not contain that episode (never falling back to an unrelated
+     * nearest episode).
+     *
+     * Matching priority:
+     * 1. Exact case-insensitive match on trimmed [EpisodeSource.numberLabel].
+     * 2. Exact match via [isSameEpisode] (covers padded labels like `"01"` vs `"1"` via `numberSort`).
+     */
+    fun findExactEpisodeIndex(
+        targetEpisodes: List<EpisodeSource>,
+        currentEpisode: EpisodeSource,
+    ): Int {
+        if (targetEpisodes.isEmpty()) return -1
+
+        val normalizedCurrentNumber = currentEpisode.numberLabel.trim()
+        if (normalizedCurrentNumber.isNotEmpty()) {
+            val exactLabelIndex = targetEpisodes.indexOfFirst {
+                it.numberLabel.trim().equals(normalizedCurrentNumber, ignoreCase = true)
+            }
+            if (exactLabelIndex >= 0) return exactLabelIndex
+        }
+
+        return targetEpisodes.indexOfFirst { isSameEpisode(it, currentEpisode) }
+    }
+
+    /**
      * Returns `true` when two [EpisodeSource] entries represent the same episode number
      * across different dubbing/player groups (so playback position can safely be carried over).
      */

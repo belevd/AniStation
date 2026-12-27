@@ -263,4 +263,69 @@ class DubbingPickerLogicTest {
         )
         assertNull(noCrossType)
     }
+
+    @Test
+    fun requiredEpisodeFiltering_excludesShortDubbingsPreservesOriginalIndicesAndFallbackPlayerInAutoMerge() {
+        // One Piece episode 154 scenario:
+        // - Some dubbings only have 10 or 11 episodes
+        // - AniLibria has 100 episodes on CVH (1080p+) and 200 episodes on Kodik (720p)
+        // - Crunchyroll subs has 200 episodes on both CVH (1080p+) and Kodik (720p)
+        // - Full dubbing only has 10 episodes on CVH (1080p+)
+        val groups = listOf(
+            makeGroup("cvh_short_10", "Озвучка Короткая-10", "CVH", 10, "1080p+"),
+            makeGroup("kodik_short_11", "Озвучка Короткая-11", "Kodik", 11, "720p"),
+            makeGroup("cvh_libria_100", "Озвучка AniLiberty", "CVH", 100, "1080p+"),
+            makeGroup("kodik_libria_200", "Озвучка AniLibria", "Kodik", 200, "720p"),
+            makeGroup("cvh_sub_200", "Субтитры Crunchyroll", "CVH", 200, "1080p+"),
+            makeGroup("kodik_sub_200", "Субтитры Crunchyroll", "Kodik", 200, "720p"),
+            makeGroup("cvh_dub_10", "Дубляж Студийная Банда", "CVH", 10, "1080p+"),
+        )
+        val ep154 = EpisodeSource(id = "op_154", numberSort = 154.0, numberLabel = "154")
+
+        assertEquals(3, DubbingPickerLogic.countGroupsWithEpisode(groups, ep154))
+
+        // Available filters for ep 154 must exclude DUBBING (only had 10 episodes)
+        val available = DubbingPickerLogic.computeAvailableFilters(groups, requiredEpisode = ep154)
+        assertEquals(listOf(DubbingType.ALL, DubbingType.VOICEOVER, DubbingType.SUBTITLES), available.types)
+        assertTrue(available.has1080p)
+        assertEquals(
+            listOf(DubbingPickerLogic.PLAYER_AUTO, DubbingPickerLogic.PLAYER_CVH, DubbingPickerLogic.PLAYER_KODIK),
+            available.players.map { it.key },
+        )
+
+        // Saved DUBBING filter safely falls back to ALL when ep 154 has no DUBBING
+        val effective = DubbingPickerLogic.resolveEffectiveFilter(
+            groups = groups,
+            savedFilter = DubbingFilterState(type = DubbingType.DUBBING),
+            requiredEpisode = ep154,
+        )
+        assertEquals(DubbingType.ALL, effective.type)
+
+        // Auto-merged entries for ep 154:
+        // - Short dubbings (indices 0, 1, 6) are completely excluded
+        // - AniLibria drops 100-ep CVH (index 2) and points directly to 200-ep Kodik (original index 3)
+        // - Crunchyroll subs merges CVH (4) + Kodik (5) -> primary index 4 ("CVH +1")
+        val entries = DubbingPickerLogic.buildPickerEntries(
+            groups = groups,
+            filter = DubbingFilterState(),
+            requiredEpisode = ep154,
+        )
+        assertEquals(2, entries.size)
+
+        val subsEntry = entries.first { it.dubbingType == DubbingType.SUBTITLES }
+        assertEquals(4, subsEntry.primaryGroupIndex)
+        assertEquals(listOf(4, 5), subsEntry.memberGroupIndices)
+        assertEquals("CVH +1", subsEntry.playerSummary)
+
+        val libriaEntry = entries.first { it.dubbingType == DubbingType.VOICEOVER }
+        assertEquals(3, libriaEntry.primaryGroupIndex)
+        assertEquals(listOf(3), libriaEntry.memberGroupIndices)
+        assertEquals("Kodik", libriaEntry.playerSummary)
+        assertEquals(0, libriaEntry.backupCount)
+        assertFalse(libriaEntry.isFullHd)
+
+        // Without requiredEpisode (DetailsScreen), all 5 unique studios remain visible
+        val allTitleEntries = DubbingPickerLogic.buildPickerEntries(groups, DubbingFilterState())
+        assertEquals(5, allTitleEntries.size)
+    }
 }

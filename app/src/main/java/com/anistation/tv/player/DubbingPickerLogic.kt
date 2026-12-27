@@ -1,6 +1,7 @@
 package com.anistation.tv.player
 
 import com.anistation.tv.domain.model.EpisodeGroup
+import com.anistation.tv.domain.model.EpisodeSource
 
 /**
  * Translation / audio track category for TV dubbing picker filters and duplicate merging.
@@ -445,11 +446,32 @@ object DubbingPickerLogic {
     }
 
     /**
-     * Computes which filter chips should be displayed for [groups] (showing only types and players
-     * actually present on this title).
+     * Returns `true` when [group] contains an episode matching [episode].
      */
-    fun computeAvailableFilters(groups: List<EpisodeGroup>): DubbingAvailableFilters {
-        val indexed = indexGroups(groups)
+    fun groupHasEpisode(group: EpisodeGroup, episode: EpisodeSource): Boolean =
+        group.episodes.any { PlayerLogic.isSameEpisode(it, episode) }
+
+    /**
+     * Counts how many groups in [groups] contain [episode] (or are non-empty when [episode] is `null`).
+     */
+    fun countGroupsWithEpisode(
+        groups: List<EpisodeGroup>,
+        episode: EpisodeSource?,
+    ): Int = if (episode == null) {
+        groups.count { it.episodes.isNotEmpty() }
+    } else {
+        groups.count { groupHasEpisode(it, episode) }
+    }
+
+    /**
+     * Computes which filter chips should be displayed for [groups] (showing only types and players
+     * actually present on this title, optionally scoped to groups containing [requiredEpisode]).
+     */
+    fun computeAvailableFilters(
+        groups: List<EpisodeGroup>,
+        requiredEpisode: EpisodeSource? = null,
+    ): DubbingAvailableFilters {
+        val indexed = indexGroups(groups, requiredEpisode)
         val presentTypes = indexed.mapTo(mutableSetOf()) { it.type }
         val orderedTypes = buildList {
             add(DubbingType.ALL)
@@ -494,8 +516,9 @@ object DubbingPickerLogic {
     fun resolveEffectiveFilter(
         groups: List<EpisodeGroup>,
         savedFilter: DubbingFilterState,
+        requiredEpisode: EpisodeSource? = null,
     ): DubbingFilterState {
-        val available = computeAvailableFilters(groups)
+        val available = computeAvailableFilters(groups, requiredEpisode)
         val effectiveType = if (savedFilter.type in available.types) {
             savedFilter.type
         } else {
@@ -531,10 +554,11 @@ object DubbingPickerLogic {
     fun buildPickerEntries(
         groups: List<EpisodeGroup>,
         filter: DubbingFilterState = DubbingFilterState(),
+        requiredEpisode: EpisodeSource? = null,
     ): List<DubbingPickerEntry> {
         if (groups.isEmpty()) return emptyList()
 
-        val filtered = indexGroups(groups).filter { item ->
+        val filtered = indexGroups(groups, requiredEpisode).filter { item ->
             val matchesType = filter.type == DubbingType.ALL || item.type == filter.type
             val matchesQuality = filter.quality == DubbingQualityFilter.ALL || item.isFullHd
             val matchesPlayer = filter.isAutoPlayer || item.playerKey == filter.playerKey
@@ -615,8 +639,14 @@ object DubbingPickerLogic {
         return entries.firstOrNull { it.episodeCount > 0 }?.primaryGroupIndex ?: -1
     }
 
-    private fun indexGroups(groups: List<EpisodeGroup>): List<IndexedGroup> =
-        groups.mapIndexed { idx, group ->
+    private fun indexGroups(
+        groups: List<EpisodeGroup>,
+        requiredEpisode: EpisodeSource? = null,
+    ): List<IndexedGroup> =
+        groups.mapIndexedNotNull { idx, group ->
+            if (requiredEpisode != null && !groupHasEpisode(group, requiredEpisode)) {
+                return@mapIndexedNotNull null
+            }
             val type = classifyDubbingType(group.translationName)
             IndexedGroup(
                 index = idx,
