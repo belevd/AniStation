@@ -1,6 +1,7 @@
 package com.anistation.tv.ui.screens
 
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -61,11 +62,13 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -1215,24 +1218,48 @@ private fun HeroPagerButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.14f else 1f, tween(120), label = "heroPagerScale")
 
     Box(
         modifier = modifier
             .size(36.dp)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 12.dp,
+                        shape = CircleShape,
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clip(CircleShape)
-            .background(if (focused) Color.White else Color(0x88141824))
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, CircleShape)
+                } else {
+                    Modifier.background(AniColors.GlassSurface, CircleShape)
+                },
+            )
             .border(
                 width = 1.5.dp,
-                color = if (focused) Color.White else Color.White.copy(alpha = 0.3f),
+                color = if (focused) Color.White.copy(alpha = 0.28f) else AniColors.GlassBorder,
                 shape = CircleShape,
-            )
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (focused) AniColors.BgObsidian else Color.White,
+            tint = Color.White,
             modifier = Modifier.size(20.dp),
         )
     }

@@ -6,7 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,7 +51,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -401,38 +403,51 @@ private fun RailProfilePill(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.035f else 1f, tween(120), label = "profilePillScale")
 
-    val bg by animateColorAsState(
-        targetValue = when {
-            focused -> Color.White
-            selected -> AniColors.AccentCoralSoft
-            else -> AniColors.BgCard
-        },
-        animationSpec = tween(120),
-        label = "profilePillBg",
-    )
-    val titleColor = when {
-        focused -> AniColors.BgObsidian
-        else -> Color.White
-    }
+    val idleBg = if (selected) AniColors.GlassSurfaceSelected else AniColors.GlassSurface
+    val titleColor = Color.White
     val subColor = when {
-        focused -> AniColors.BgSurface
+        focused -> Color.White.copy(alpha = 0.88f)
         isLoggedIn -> AniColors.AccentEmerald
         else -> AniColors.TextSecondary
     }
     val borderColor = when {
-        focused -> Color.White
-        selected -> AniColors.AccentCoral
-        else -> AniColors.BorderSubtle
+        focused -> Color.White.copy(alpha = 0.28f)
+        selected -> AniColors.GlassBorderSelected
+        else -> AniColors.GlassBorder
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 12.dp,
+                        shape = RoundedCornerShape(12.dp),
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(RoundedCornerShape(12.dp))
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier.background(idleBg, RoundedCornerShape(12.dp))
+                },
+            )
+            .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
             .padding(horizontal = 11.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -443,7 +458,7 @@ private fun RailProfilePill(
             Icon(
                 imageVector = Icons.Rounded.Person,
                 contentDescription = null,
-                tint = if (focused) AniColors.BgObsidian else AniColors.AccentCoral,
+                tint = if (focused) Color.White else AniColors.FocusCoralEnd,
                 modifier = Modifier.size(14.dp),
             )
             Text(
@@ -463,12 +478,18 @@ private fun RailProfilePill(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(if (isLoggedIn) AniColors.AccentEmerald else AniColors.TextMuted),
+                    .background(
+                        when {
+                            focused -> Color.White
+                            isLoggedIn -> AniColors.AccentEmerald
+                            else -> AniColors.TextMuted
+                        },
+                    ),
             )
             Text(
                 text = if (isLoggedIn) "Yummy: $nickname" else "Yummy: гость",
                 fontSize = 10.sp,
-                fontWeight = if (isLoggedIn) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (isLoggedIn || focused) FontWeight.SemiBold else FontWeight.Normal,
                 color = subColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -486,37 +507,54 @@ private fun NavRailItem(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.035f else 1f, tween(120), label = "navScale")
 
-    val bg by animateColorAsState(
-        targetValue = when {
-            focused -> Color.White
-            selected -> AniColors.AccentCoralSoft
-            else -> Color.Transparent
-        },
-        animationSpec = tween(120),
-        label = "navBg",
-    )
-    val contentColor = when {
-        focused -> AniColors.BgObsidian
-        selected -> AniColors.AccentCoral
+    val idleBg = if (selected) AniColors.GlassSurface else Color.Transparent
+    val iconColor = when {
+        focused -> Color.White
+        selected -> AniColors.FocusCoralEnd
+        else -> AniColors.TextSecondary
+    }
+    val textColor = when {
+        focused -> Color.White
+        selected -> Color.White
         else -> AniColors.TextSecondary
     }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 12.dp,
+                        shape = RoundedCornerShape(12.dp),
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clip(RoundedCornerShape(12.dp))
-            .background(bg)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier.background(idleBg, RoundedCornerShape(12.dp))
+                },
+            )
             .border(
                 width = 1.5.dp,
-                color = when {
-                    focused -> Color.White
-                    selected -> AniColors.AccentCoral
-                    else -> Color.Transparent
-                },
+                color = if (focused) Color.White.copy(alpha = 0.25f) else Color.Transparent,
                 shape = RoundedCornerShape(12.dp),
             )
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -524,13 +562,14 @@ private fun NavRailItem(
         Icon(
             imageVector = section.icon,
             contentDescription = section.label,
-            tint = contentColor,
+            tint = iconColor,
             modifier = Modifier.size(21.dp),
         )
         Text(
             text = section.label,
             style = MaterialTheme.typography.labelLarge,
-            color = contentColor,
+            fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
+            color = textColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -541,7 +580,7 @@ private fun NavRailItem(
                     .size(8.dp)
                     .testTag("nav_settings_update_badge")
                     .clip(CircleShape)
-                    .background(if (focused) AniColors.AccentCoral else AniColors.AccentEmerald),
+                    .background(if (focused) Color.White else AniColors.AccentEmerald),
             )
         }
     }
