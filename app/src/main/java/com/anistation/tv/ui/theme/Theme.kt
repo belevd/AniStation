@@ -4,6 +4,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -16,6 +17,20 @@ object AniColors {
     val BgCardFocused = Color(0xFF222A42)
     val BorderSubtle = Color(0xFF252E47)
     val BorderFocused = Color(0xFFFF4D6D)
+
+    // Single-Spotlight Focus (Kinopoisk TV style) tokens
+    val FocusCoralStart = Color(0xFFFF4D6D)
+    val FocusCoralEnd = Color(0xFFFF758F)
+    val FocusCoralGlow = Color(0x66FF4D6D)
+    val FocusCoralBrush = Brush.linearGradient(
+        colors = listOf(FocusCoralStart, FocusCoralEnd),
+    )
+    val GlassSurface = Color(0x1CFFFFFF)
+    val GlassSurfacePrimary = Color(0x28FFFFFF)
+    val GlassSurfaceSelected = Color(0x24FFFFFF)
+    val GlassSurfaceMuted = Color(0x10FFFFFF)
+    val GlassBorder = Color(0x1FFFFFFF)
+    val GlassBorderSelected = Color(0x38FFFFFF)
 
     val AccentCoral = Color(0xFFFF4D6D)
     val AccentCoralSoft = Color(0x33FF4D6D)

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -32,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -198,36 +200,50 @@ private fun DubbingCompactFilterChip(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.04f else 1f, tween(110), label = "dubFilterChipScale")
+    val scaleState = animateFloatAsState(if (focused) 1.055f else 1f, tween(110), label = "dubFilterChipScale")
 
-    val bg = when {
-        focused -> Color.White
-        selected -> accentColor.copy(alpha = 0.24f)
-        else -> AniColors.BgCard
-    }
+    val idleBg = if (selected) AniColors.GlassSurfaceSelected else AniColors.GlassSurface
     val textColor = when {
-        focused -> AniColors.BgObsidian
+        focused -> Color.White
         selected -> Color.White
-        else -> AniColors.TextSecondary
+        else -> Color(0xFFD8E0EE)
     }
     val borderColor = when {
-        focused -> Color.White
-        selected -> accentColor
-        else -> AniColors.BorderSubtle
+        focused -> Color.White.copy(alpha = 0.28f)
+        selected -> AniColors.GlassBorderSelected
+        else -> AniColors.GlassBorder
     }
 
     // Single focus target (.clickable only, no chained .focusable()) placed before graphicsLayer
     // so BringIntoView bounds stay invariant during TV D-pad focus scaling.
     Box(
         modifier = modifier
-            .clip(FilterChipShape)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
-            .background(bg)
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 10.dp,
+                        shape = FilterChipShape,
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(FilterChipShape)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, FilterChipShape)
+                } else {
+                    Modifier.background(idleBg, FilterChipShape)
+                },
+            )
             .border(1.5.dp, borderColor, FilterChipShape)
             .padding(
                 horizontal = if (compact) 10.dp else 12.dp,
@@ -235,14 +251,27 @@ private fun DubbingCompactFilterChip(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = text,
-            color = textColor,
-            fontSize = if (compact) 11.5.sp else 12.sp,
-            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(if (focused) Color.White else accentColor),
+                )
+            }
+            Text(
+                text = text,
+                color = textColor,
+                fontSize = if (compact) 11.5.sp else 12.sp,
+                fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -261,18 +290,14 @@ fun DubbingPickerEntryRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "dubRowScale")
+    val scaleState = animateFloatAsState(if (focused) 1.025f else 1f, tween(120), label = "dubRowScale")
 
-    val bg = when {
-        focused -> Color.White
-        isSelected -> AniColors.AccentCoralSoft
-        else -> AniColors.BgCard
-    }
-    val textColor = if (focused) AniColors.BgObsidian else Color.White
+    val idleBg = if (isSelected) AniColors.GlassSurfaceSelected else AniColors.GlassSurface
+    val textColor = Color.White
     val borderColor = when {
-        focused -> Color.White
-        isSelected -> AniColors.AccentCoral
-        else -> AniColors.BorderSubtle
+        focused -> Color.White.copy(alpha = 0.28f)
+        isSelected -> AniColors.GlassBorderSelected
+        else -> AniColors.GlassBorder
     }
 
     val focusModifier = if (focusRequester != null) {
@@ -286,15 +311,33 @@ fun DubbingPickerEntryRow(
             .fillMaxWidth()
             .testTag("dub_picker_row_${entry.primaryGroupIndex}")
             .then(focusModifier)
-            .clip(PickerRowShape)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
-            .background(bg)
-            .border(2.dp, borderColor, PickerRowShape)
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 12.dp,
+                        shape = PickerRowShape,
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(PickerRowShape)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, PickerRowShape)
+                } else {
+                    Modifier.background(idleBg, PickerRowShape)
+                },
+            )
+            .border(1.5.dp, borderColor, PickerRowShape)
             .padding(
                 horizontal = if (compact) 12.dp else 16.dp,
                 vertical = if (compact) 10.dp else 12.dp,
@@ -305,6 +348,7 @@ fun DubbingPickerEntryRow(
         Text(
             text = entry.displayTitle,
             style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
+            fontWeight = if (focused || isSelected) FontWeight.Bold else FontWeight.SemiBold,
             color = textColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -317,14 +361,12 @@ fun DubbingPickerEntryRow(
         ) {
             entry.qualityBadge?.takeIf { it.isNotBlank() }?.let { hint ->
                 val badgeBg = when {
-                    focused && entry.isFullHd -> AniColors.AccentEmerald.copy(alpha = 0.22f)
-                    focused -> Color(0x1A090B12)
-                    entry.isFullHd -> AniColors.AccentEmerald.copy(alpha = 0.20f)
-                    else -> AniColors.BgObsidian.copy(alpha = 0.65f)
+                    focused -> Color(0x30FFFFFF)
+                    entry.isFullHd -> AniColors.AccentEmerald.copy(alpha = 0.18f)
+                    else -> AniColors.BgObsidian.copy(alpha = 0.60f)
                 }
                 val badgeTextColor = when {
-                    focused && entry.isFullHd -> Color(0xFF047857)
-                    focused -> Color(0xFF475569)
+                    focused -> Color.White
                     entry.isFullHd -> AniColors.AccentEmerald
                     else -> AniColors.TextSecondary
                 }
@@ -347,14 +389,12 @@ fun DubbingPickerEntryRow(
             // Player + backup players badge (e.g. "CVH +3" or "Kodik")
             val hasBackups = entry.backupCount > 0
             val playerBadgeBg = when {
-                focused && hasBackups -> AniColors.AccentGold.copy(alpha = 0.24f)
-                focused -> Color(0x1A090B12)
+                focused -> Color(0x30FFFFFF)
                 hasBackups -> AniColors.AccentGold.copy(alpha = 0.16f)
-                else -> AniColors.BgObsidian.copy(alpha = 0.65f)
+                else -> AniColors.BgObsidian.copy(alpha = 0.60f)
             }
             val playerBadgeText = when {
-                focused && hasBackups -> Color(0xFF92400E)
-                focused -> Color(0xFF334155)
+                focused -> Color.White
                 hasBackups -> AniColors.AccentGold
                 else -> AniColors.TextSecondary
             }
@@ -367,7 +407,7 @@ fun DubbingPickerEntryRow(
                 Text(
                     text = entry.playerSummary,
                     fontSize = if (compact) 10.sp else 11.sp,
-                    fontWeight = if (hasBackups) FontWeight.Bold else FontWeight.SemiBold,
+                    fontWeight = if (hasBackups || focused) FontWeight.Bold else FontWeight.SemiBold,
                     color = playerBadgeText,
                     maxLines = 1,
                 )
@@ -378,8 +418,8 @@ fun DubbingPickerEntryRow(
                 modifier = Modifier
                     .clip(PillBadgeShape)
                     .background(
-                        if (focused) Color(0x1A090B12)
-                        else AniColors.BgObsidian.copy(alpha = 0.65f),
+                        if (focused) Color(0x30FFFFFF)
+                        else AniColors.BgObsidian.copy(alpha = 0.60f),
                     )
                     .padding(horizontal = if (compact) 7.dp else 9.dp, vertical = 3.dp),
             ) {
@@ -387,7 +427,7 @@ fun DubbingPickerEntryRow(
                     text = "${entry.episodeCount} сер.",
                     fontSize = if (compact) 10.5.sp else 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (focused) Color(0xFF334155) else AniColors.AccentCyan,
+                    color = if (focused) Color.White else AniColors.AccentCyan,
                     maxLines = 1,
                 )
             }
@@ -396,7 +436,7 @@ fun DubbingPickerEntryRow(
                 Icon(
                     imageVector = Icons.Rounded.CheckCircle,
                     contentDescription = "Выбрано",
-                    tint = if (focused) AniColors.AccentCoral else AniColors.AccentEmerald,
+                    tint = if (focused) Color.White else AniColors.AccentEmerald,
                     modifier = Modifier.size(if (compact) 17.dp else 20.dp),
                 )
             }

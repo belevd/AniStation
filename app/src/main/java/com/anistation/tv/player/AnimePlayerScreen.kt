@@ -12,6 +12,8 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -89,6 +91,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -96,6 +99,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -460,6 +464,7 @@ fun AnimePlayerScreen(
     var skipOpeningButtonFocused by remember { mutableStateOf(false) }
     var endingButtonFocused by remember { mutableStateOf(false) }
     var countdownCardFocused by remember { mutableStateOf(false) }
+    var focusedControlLabel by remember { mutableStateOf<String?>(null) }
 
     // Timeline scrub state (#28)
     var isTimelineFocused by remember { mutableStateOf(false) }
@@ -2150,6 +2155,32 @@ fun AnimePlayerScreen(
                             .align(Alignment.BottomStart)
                             .padding(horizontal = 32.dp, vertical = 24.dp),
                     ) {
+                        // Focused transport action caption (shown above timeline when a button is focused)
+                        if (!isTimelineFocused && !focusedControlLabel.isNullOrBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .padding(start = 6.dp, bottom = 6.dp)
+                                    .testTag("player_focused_control_caption"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(AniColors.FocusCoralStart),
+                                )
+                                Text(
+                                    text = focusedControlLabel.orEmpty(),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
                         // Focusable Timeline Bar with Frame Preview (#28, #35)
                         PlayerTimelineScrubBar(
                             positionMs = positionMs,
@@ -2166,6 +2197,7 @@ fun AnimePlayerScreen(
                             onFocusChanged = { focused ->
                                 isTimelineFocused = focused
                                 if (focused) {
+                                    focusedControlLabel = null
                                     lastInteractionTs = System.currentTimeMillis()
                                     if (scrubPositionMs == null) {
                                         scrubPositionMs = positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
@@ -2228,13 +2260,14 @@ fun AnimePlayerScreen(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 PlayerIconButton(
                                     icon = Icons.Rounded.SkipPrevious,
                                     contentDescription = "Предыдущая серия",
                                     enabled = currentIndex > 0,
                                     modifier = Modifier.focusProperties { up = timelineFocus },
+                                    onFocused = { focusedControlLabel = "Предыдущая серия" },
                                     onClick = {
                                         persistProgressNow(pushCloud = true)
                                         currentIndex -= 1
@@ -2243,20 +2276,23 @@ fun AnimePlayerScreen(
                                 )
                                 PlayerIconButton(
                                     icon = Icons.Rounded.FastRewind,
-                                    contentDescription = "-10 сек",
+                                    contentDescription = "Назад −10 сек",
                                     modifier = Modifier.focusProperties { up = timelineFocus },
+                                    onFocused = { focusedControlLabel = "Назад −10 сек" },
                                     onClick = {
                                         performSmartSeek(direction = -1, openControls = true)
                                     },
                                 )
+                                val playPauseLabel = if (isPlaying) "Пауза" else "Воспроизвести"
                                 PlayerIconButton(
                                     icon = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                    contentDescription = if (isPlaying) "Пауза" else "Играть",
+                                    contentDescription = playPauseLabel,
                                     primary = true,
                                     modifier = Modifier
                                         .testTag("player_play_pause_button")
                                         .focusRequester(playPauseFocus)
                                         .focusProperties { up = timelineFocus },
+                                    onFocused = { focusedControlLabel = playPauseLabel },
                                     onClick = {
                                         if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                                         touchControls()
@@ -2264,8 +2300,9 @@ fun AnimePlayerScreen(
                                 )
                                 PlayerIconButton(
                                     icon = Icons.Rounded.FastForward,
-                                    contentDescription = "+10 сек",
+                                    contentDescription = "Вперёд +10 сек",
                                     modifier = Modifier.focusProperties { up = timelineFocus },
+                                    onFocused = { focusedControlLabel = "Вперёд +10 сек" },
                                     onClick = {
                                         performSmartSeek(direction = +1, openControls = true)
                                     },
@@ -2275,6 +2312,7 @@ fun AnimePlayerScreen(
                                     contentDescription = "Следующая серия",
                                     enabled = hasNextEpisode,
                                     modifier = Modifier.focusProperties { up = timelineFocus },
+                                    onFocused = { focusedControlLabel = "Следующая серия" },
                                     onClick = {
                                         advanceToNextPlayableEpisode(markCompleted = inEndingWindow)
                                         touchControls()
@@ -2292,6 +2330,7 @@ fun AnimePlayerScreen(
                                     modifier = Modifier
                                         .focusRequester(episodesButtonFocus)
                                         .focusProperties { up = timelineFocus },
+                                    onFocused = { focusedControlLabel = "Список серий" },
                                     onClick = { showEpisodeDrawer = true },
                                 )
                                 TvActionButton(
@@ -2300,6 +2339,7 @@ fun AnimePlayerScreen(
                                     modifier = Modifier
                                         .focusRequester(settingsButtonFocus)
                                         .focusProperties { up = timelineFocus },
+                                    onFocused = { focusedControlLabel = "Настройки плеера" },
                                     onClick = {
                                         settingsRowFocusTarget = SettingsRowTarget.DEFAULT
                                         showSettingsDrawer = true
@@ -2511,7 +2551,6 @@ fun AnimePlayerScreen(
                             TvActionButton(
                                 text = label,
                                 selected = isSelected,
-                                primary = isSelected,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(if (idx == focusTargetIdx) Modifier.focusRequester(qualityMenuFocus) else Modifier),
@@ -2721,7 +2760,6 @@ fun AnimePlayerScreen(
                                         TvActionButton(
                                             text = preset.labelRu,
                                             selected = isSelected,
-                                            primary = isSelected,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .then(if (idx == selectedSizeIdx) Modifier.focusRequester(subtitleMenuFocus) else Modifier),
@@ -2749,7 +2787,6 @@ fun AnimePlayerScreen(
                                 TvActionButton(
                                     text = preset.labelRu,
                                     selected = isSelected,
-                                    primary = isSelected,
                                     modifier = Modifier.weight(1f),
                                     onClick = {
                                         scope.launch { repository.settingsStore.setSubtitleBgOpacity(preset.opacityPercent) }
@@ -2978,7 +3015,6 @@ fun AnimePlayerScreen(
                             TvActionButton(
                                 text = preset.labelRu,
                                 selected = isSelected,
-                                primary = isSelected,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("player_audio_boost_option_${preset.gainDb}")
@@ -3045,7 +3081,6 @@ fun AnimePlayerScreen(
                             TvActionButton(
                                 text = mode.labelRu,
                                 selected = isSelected,
-                                primary = isSelected,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(if (idx == selectedSleepIdx) Modifier.focusRequester(sleepMenuFocus) else Modifier),
@@ -3611,34 +3646,54 @@ private fun PlayerEpisodeDrawerRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.025f else 1f, tween(120), label = "playerEpRowScale")
     val badgeLabel = EpisodeMetadataEnricher.formatBadgeLabel(episodeTag)
     val badgeColor = if (episodeTag.isFiller) AniColors.AccentGold else AniColors.AccentCyan
 
-    val bg = when {
-        focused -> Color.White
-        isCurrent -> AniColors.AccentCoralSoft
-        else -> AniColors.BgCard
-    }
+    val idleBg = if (isCurrent) AniColors.GlassSurfaceSelected else AniColors.GlassSurface
     val borderColor = when {
-        focused -> Color.White
-        isCurrent -> AniColors.AccentCoral
-        episodeTag.isFiller -> AniColors.AccentGold.copy(alpha = 0.55f)
-        episodeTag.isRecap -> AniColors.AccentCyan.copy(alpha = 0.55f)
-        else -> AniColors.BorderSubtle
+        focused -> Color.White.copy(alpha = 0.28f)
+        isCurrent -> AniColors.GlassBorderSelected
+        episodeTag.isFiller -> AniColors.AccentGold.copy(alpha = 0.35f)
+        episodeTag.isRecap -> AniColors.AccentCyan.copy(alpha = 0.35f)
+        else -> AniColors.GlassBorder
     }
-    val titleColor = if (focused) AniColors.BgObsidian else Color.White
+    val titleColor = Color.White
     val subtitleColor = when {
-        focused -> Color(0xFF334155)
+        focused -> Color.White.copy(alpha = 0.88f)
         isCurrent -> Color(0xFFE2E8F0)
         else -> AniColors.TextSecondary
     }
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 10.dp,
+                        shape = RoundedCornerShape(12.dp),
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(RoundedCornerShape(12.dp))
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier.background(idleBg, RoundedCornerShape(12.dp))
+                },
+            )
+            .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
@@ -3656,34 +3711,65 @@ private fun PlayerEpisodeDrawerRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (badgeLabel != null) {
+            if (isCurrent || badgeLabel != null) {
                 Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(
-                            if (focused) badgeColor.copy(alpha = 0.28f)
-                            else badgeColor.copy(alpha = 0.16f),
-                        )
-                        .border(
-                            width = 1.dp,
-                            color = badgeColor.copy(alpha = 0.75f),
-                            shape = RoundedCornerShape(6.dp),
-                        )
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                        .testTag("player_episode_badge_${episode.numberLabel}"),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Text(
-                        text = badgeLabel,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = when {
-                            focused && episodeTag.isFiller -> Color(0xFF92400E)
-                            focused -> Color(0xFF0E7490)
-                            else -> badgeColor
-                        },
-                        maxLines = 1,
-                    )
+                    if (isCurrent) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (focused) Color(0x33FFFFFF)
+                                    else AniColors.AccentCoralSoft,
+                                )
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                .testTag("player_episode_current_badge_${episode.numberLabel}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = if (focused) Color.White else AniColors.FocusCoralEnd,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = "Сейчас",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (focused) Color.White else AniColors.FocusCoralEnd,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (badgeLabel != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (focused) Color(0x30FFFFFF)
+                                    else badgeColor.copy(alpha = 0.16f),
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (focused) Color(0x66FFFFFF) else badgeColor.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(6.dp),
+                                )
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                .testTag("player_episode_badge_${episode.numberLabel}"),
+                        ) {
+                            Text(
+                                text = badgeLabel,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (focused) Color.White else badgeColor,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -4074,36 +4160,29 @@ internal fun PlayerTimelineScrubBar(
                     }
                 }
                 .focusable()
-                .clip(RoundedCornerShape(12.dp))
-                .background(if (isFocused) Color(0x55181E30) else Color.Transparent)
-                .border(
-                    width = 1.5.dp,
-                    color = if (isFocused) Color.White else Color.Transparent,
-                    shape = RoundedCornerShape(12.dp),
-                )
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = formatTimeMs(activePosMs),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (isFocused) AniColors.AccentCoral else Color.White,
+                color = if (isFocused) AniColors.FocusCoralEnd else Color(0xFFE2E8F0),
             )
             Spacer(Modifier.width(14.dp))
             BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
-                    .height(18.dp),
+                    .height(22.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
-                val trackHeight = if (isFocused) 9.dp else 7.dp
+                val trackHeight = if (isFocused) 10.dp else 5.dp
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(trackHeight)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Color.White.copy(alpha = 0.25f)),
+                        .background(Color.White.copy(alpha = 0.24f)),
                 ) {
                     if (isFocused && scrubPositionMs != null) {
                         Box(
@@ -4119,21 +4198,33 @@ internal fun PlayerTimelineScrubBar(
                             .fillMaxWidth(activeFraction)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(999.dp))
-                            .background(AniColors.AccentCoral),
+                            .then(
+                                if (isFocused) {
+                                    Modifier.background(AniColors.FocusCoralBrush)
+                                } else {
+                                    Modifier.background(Color.White.copy(alpha = 0.85f))
+                                },
+                            ),
                     )
                 }
 
                 if (isFocused && durationMs > 0L) {
-                    val thumbSize = 16.dp
+                    val thumbSize = 20.dp
                     val thumbX = (maxWidth * activeFraction - thumbSize / 2f)
                         .coerceIn(0.dp, (maxWidth - thumbSize).coerceAtLeast(0.dp))
                     Box(
                         modifier = Modifier
                             .offset(x = thumbX)
                             .size(thumbSize)
+                            .shadow(
+                                elevation = 10.dp,
+                                shape = CircleShape,
+                                ambientColor = AniColors.FocusCoralStart,
+                                spotColor = AniColors.FocusCoralStart,
+                            )
                             .clip(CircleShape)
                             .background(Color.White)
-                            .border(2.dp, AniColors.AccentCoral, CircleShape),
+                            .border(3.dp, AniColors.FocusCoralStart, CircleShape),
                     )
                 }
             }
@@ -4142,7 +4233,7 @@ internal fun PlayerTimelineScrubBar(
                 text = formatTimeMs(durationMs),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
-                color = Color(0xFFCBD5E1),
+                color = Color(0xFF94A3B8),
             )
         }
     }
@@ -4157,19 +4248,13 @@ private fun VideoEnhanceIntensityStepper(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.025f else 1f, tween(120), label = "enhanceScale")
     val clamped = VideoEnhanceMode.sanitizeIntensity(intensityPercent)
     val fraction = clamped / 100f
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (focused) Color(0xFF1F273B) else Color(0xFF151A28))
-            .border(
-                width = 1.5.dp,
-                color = if (focused) AniColors.AccentCyan else AniColors.BorderSubtle,
-                shape = RoundedCornerShape(12.dp),
-            )
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.nativeKeyEvent.keyCode) {
@@ -4189,6 +4274,36 @@ private fun VideoEnhanceIntensityStepper(
                 indication = null,
                 onClick = onCycle,
             )
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 10.dp,
+                        shape = RoundedCornerShape(12.dp),
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(RoundedCornerShape(12.dp))
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier.background(AniColors.GlassSurface, RoundedCornerShape(12.dp))
+                },
+            )
+            .border(
+                width = 1.5.dp,
+                color = if (focused) Color.White.copy(alpha = 0.28f) else AniColors.GlassBorder,
+                shape = RoundedCornerShape(12.dp),
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -4201,11 +4316,11 @@ private fun VideoEnhanceIntensityStepper(
                 text = "Интенсивность",
                 color = Color.White,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
             )
             Text(
                 text = "◀  $clamped%  ▶",
-                color = if (focused) AniColors.AccentCyan else AniColors.AccentCoral,
+                color = if (focused) Color.White else AniColors.FocusCoralEnd,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
             )
@@ -4216,20 +4331,20 @@ private fun VideoEnhanceIntensityStepper(
                 .fillMaxWidth()
                 .height(6.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(Color(0xFF283148)),
+                .background(if (focused) Color(0x40FFFFFF) else Color(0x28FFFFFF)),
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(fraction)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (focused) AniColors.AccentCyan else AniColors.AccentCoral),
+                    .background(if (focused) Color.White else AniColors.AccentCoral),
             )
         }
 
         Text(
             text = "◀ / ▶ на пульте для плавной настройки • OK для шага +10%",
-            color = AniColors.TextSecondary,
+            color = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary,
             fontSize = 11.sp,
         )
     }
@@ -4338,31 +4453,32 @@ private fun PlayerSettingsRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.025f else 1f, tween(120), label = "settingsRowScale")
 
-    val bgColor = when {
-        focused -> Color.White
+    val idleBg = when {
         subtle -> Color.Transparent
-        active -> AniColors.BgCardFocused
-        else -> AniColors.BgCard
+        active -> AniColors.GlassSurfaceSelected
+        else -> AniColors.GlassSurface
     }
     val borderColor = when {
-        focused -> AniColors.AccentCoral
-        active -> AniColors.AccentCoral.copy(alpha = 0.6f)
-        else -> AniColors.BorderSubtle
+        focused -> Color.White.copy(alpha = 0.28f)
+        active -> AniColors.GlassBorderSelected
+        subtle -> Color.Transparent
+        else -> AniColors.GlassBorder
     }
     val iconTint = when {
-        focused -> AniColors.BgObsidian
-        active -> AniColors.AccentGold
+        focused -> Color.White
+        active -> AniColors.FocusCoralEnd
         subtle -> AniColors.TextMuted
         else -> AniColors.TextSecondary
     }
     val titleColor = when {
-        focused -> AniColors.BgObsidian
+        focused -> Color.White
         subtle -> AniColors.TextSecondary
         else -> AniColors.TextPrimary
     }
     val subtitleColor = when {
-        focused -> Color(0xFF334155)
+        focused -> Color.White.copy(alpha = 0.88f)
         active -> AniColors.AccentCyan
         else -> AniColors.TextSecondary
     }
@@ -4370,10 +4486,33 @@ private fun PlayerSettingsRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bgColor)
-            .border(if (focused) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 10.dp,
+                        shape = RoundedCornerShape(12.dp),
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(RoundedCornerShape(12.dp))
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier.background(idleBg, RoundedCornerShape(12.dp))
+                },
+            )
+            .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -4388,7 +4527,7 @@ private fun PlayerSettingsRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
+                fontWeight = if (focused || active) FontWeight.Bold else FontWeight.SemiBold,
                 color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -4406,7 +4545,7 @@ private fun PlayerSettingsRow(
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = if (focused) AniColors.BgObsidian else AniColors.TextMuted,
+                tint = if (focused) Color.White else AniColors.TextMuted,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -4421,36 +4560,67 @@ private fun PlayerIconButton(
     modifier: Modifier = Modifier,
     primary: Boolean = false,
     enabled: Boolean = true,
+    onFocused: (() -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (focused) 1.16f else 1f,
+        animationSpec = tween(130),
+        label = "playerIconScale",
+    )
 
-    val bg = when {
-        !enabled -> Color(0x33FFFFFF)
-        focused -> Color.White
-        primary -> AniColors.AccentCoral
-        else -> Color(0x55181E30)
+    LaunchedEffect(focused) {
+        if (focused) {
+            onFocused?.invoke()
+        }
     }
+
     val tint = when {
-        !enabled -> Color(0x66FFFFFF)
-        focused -> AniColors.BgObsidian
-        else -> Color.White
+        !enabled -> Color.White.copy(alpha = 0.28f)
+        focused -> Color.White
+        primary -> Color.White.copy(alpha = 0.92f)
+        else -> Color.White.copy(alpha = 0.78f)
     }
 
+    // Single-Spotlight Kinopoisk TV style: bare icon when unfocused (zero competing circles),
+    // signature coral gradient circle + smooth scale & glow only when focused.
     Box(
         modifier = modifier
             .size(if (primary) 54.dp else 44.dp)
+            .clickable(enabled = enabled, interactionSource = interactionSource, indication = null, onClick = onClick)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .then(
+                if (focused && enabled) {
+                    Modifier.shadow(
+                        elevation = 14.dp,
+                        shape = CircleShape,
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clip(CircleShape)
-            .background(bg)
-            .border(if (focused) 2.dp else 1.dp, if (focused) AniColors.AccentCoral else Color(0x44FFFFFF), CircleShape)
-            .clickable(enabled = enabled, interactionSource = interactionSource, indication = null, onClick = onClick),
+            .then(
+                if (focused && enabled) {
+                    Modifier.background(AniColors.FocusCoralBrush, CircleShape)
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
             tint = tint,
-            modifier = Modifier.size(if (primary) 28.dp else 22.dp),
+            modifier = Modifier.size(if (primary) 30.dp else 24.dp),
         )
     }
 }

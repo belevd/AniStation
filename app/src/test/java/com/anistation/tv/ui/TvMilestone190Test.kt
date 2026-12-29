@@ -23,11 +23,18 @@ import androidx.test.core.app.ApplicationProvider
 import com.anistation.tv.AniStationRoot
 import com.anistation.tv.AnimeRoute
 import com.anistation.tv.data.local.AnimeWatchStateEntity
+import com.anistation.tv.domain.model.AnimeDetails
+import com.anistation.tv.domain.model.AnimeItem
+import com.anistation.tv.domain.model.EpisodeGroup
+import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.player.InPlayerEpisodeDrawer
 import com.anistation.tv.testing.TestTvHarness
+import com.anistation.tv.ui.navigation.DetailsScreenState
 import com.anistation.tv.ui.navigation.SettingsTabSelection
 import com.anistation.tv.ui.navigation.SettingsTabState
 import com.anistation.tv.ui.screens.AccountSettingsScreen
 import com.anistation.tv.ui.screens.ContinueWatchingActionDialog
+import com.anistation.tv.ui.screens.DetailsScreen
 import com.anistation.tv.ui.screens.HomeScreen
 import com.anistation.tv.ui.navigation.HomeTabState
 import com.anistation.tv.ui.theme.AniStationTheme
@@ -289,5 +296,116 @@ class TvMilestone190Test {
         composeRule.onAllNodesWithText("Провожающая в последний путь Фрирен").onFirst().assertIsDisplayed()
         composeRule.onNodeWithTag("search_history_chip_Фрирен").assertIsDisplayed()
         assertFalse(searchQueryFlow.value != null)
+    }
+
+    @Test
+    fun detailsScreen_autoFocusesPrimaryCta_updatesActionCaption_andOpensModalPickers() {
+        val frieren = AnimeItem(
+            providerId = "yummy",
+            id = "frieren-focus",
+            title = "Фрирен",
+            originalTitle = "Sousou no Frieren",
+        )
+        harness.primaryProvider.detailsById = mapOf(
+            "frieren-focus" to AnimeDetails(
+                item = frieren,
+                episodeGroups = listOf(
+                    EpisodeGroup(
+                        id = "libria",
+                        translationName = "AniLibria",
+                        playerName = "Kodik",
+                        episodes = listOf(EpisodeSource("ep1", 1.0, "1")),
+                    ),
+                ),
+            ),
+        )
+
+        val detailsState = DetailsScreenState()
+        composeRule.setContent {
+            AniStationTheme {
+                DetailsScreen(
+                    providerId = "yummy",
+                    animeId = "frieren-focus",
+                    repository = harness.repository,
+                    savedState = detailsState,
+                    onBack = {},
+                    onPlay = {},
+                    onOpenAnime = { _, _ -> },
+                )
+            }
+        }
+
+        // Fresh DetailsScreen entry auto-focuses primary Watch CTA immediately without clipping the top header
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("details_primary_cta").fetchSemanticsNodes().isNotEmpty() &&
+                runCatching {
+                    composeRule.onNodeWithTag("details_primary_cta").assertIsFocused()
+                    true
+                }.getOrDefault(false)
+        }
+        assertEquals(0, detailsState.listState.firstVisibleItemIndex)
+        assertEquals(0, detailsState.listState.firstVisibleItemScrollOffset)
+        composeRule.onNodeWithTag("details_action_caption").assertIsDisplayed()
+
+        // Focusing Favorite icon and toggling favorite state while button stays focused updates live caption reactively
+        composeRule.onNodeWithTag("details_favorite_button").requestFocus()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithText("Добавить в избранное").fetchSemanticsNodes().isNotEmpty()
+        }
+        runBlocking { harness.repository.toggleFavorite(frieren) }
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithText("В избранном • нажмите OK, чтобы убрать").fetchSemanticsNodes().isNotEmpty()
+        }
+        // Clicking Favorite button toggles back to false in Room
+        composeRule.onNodeWithTag("details_favorite_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { harness.database.libraryDao().getEntry("yummy:frieren-focus")?.isFavorite == false }
+        }
+
+        // Compact list icon button opens modal WatchListPickerDialog
+        composeRule.onNodeWithTag("details_list_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("details_list_picker_dialog").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Смотрю").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("details_list_picker_dialog").fetchSemanticsNodes().isEmpty()
+        }
+
+        // Compact quality icon button opens modal QualityPickerDialog
+        composeRule.onNodeWithTag("details_quality_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("details_quality_picker_dialog").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("1080p").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("details_quality_picker_dialog").fetchSemanticsNodes().isEmpty() &&
+                runBlocking { harness.settingsStore.current().preferredQuality == 1080 }
+        }
+    }
+
+    @Test
+    fun inPlayerEpisodeDrawer_showsPersistentCurrentBadgeEvenWhenFocused() {
+        val episodes = listOf(
+            EpisodeSource("e1", 1.0, "1", title = "Начало"),
+            EpisodeSource("e2", 2.0, "2", title = "Продолжение"),
+        )
+        composeRule.setContent {
+            AniStationTheme {
+                InPlayerEpisodeDrawer(
+                    episodes = episodes,
+                    currentIndex = 1,
+                    animeTitle = "Фрирен",
+                    otherTitles = emptyList(),
+                    onSelectEpisode = {},
+                    onClose = {},
+                )
+            }
+        }
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("player_episode_current_badge_2", useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("player_episode_current_badge_2", useUnmergedTree = true).assertIsDisplayed()
     }
 }

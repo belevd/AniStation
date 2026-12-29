@@ -75,6 +75,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -1549,39 +1550,54 @@ private fun SettingsCategoryTab(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.03f else 1f, tween(120), label = "tabScale")
+    val scaleState = animateFloatAsState(if (focused) 1.04f else 1f, tween(120), label = "tabScale")
 
-    val bg by animateColorAsState(
-        targetValue = when {
-            focused -> Color.White
-            selected -> AniColors.AccentCoralSoft
-            else -> AniColors.BgSurface
-        },
-        animationSpec = tween(120),
-        label = "tabBg",
-    )
-    val contentColor = when {
-        focused -> AniColors.BgObsidian
-        selected -> AniColors.AccentCoral
+    val idleBg = if (selected) AniColors.GlassSurfaceSelected else AniColors.GlassSurface
+    val iconColor = when {
+        focused -> Color.White
+        selected -> AniColors.FocusCoralEnd
         else -> AniColors.TextSecondary
     }
-    val borderColor = when {
+    val textColor = when {
         focused -> Color.White
-        selected -> AniColors.AccentCoral
-        else -> AniColors.BorderSubtle
+        selected -> Color.White
+        else -> Color(0xFFD8E0EE)
+    }
+    val borderColor = when {
+        focused -> Color.White.copy(alpha = 0.28f)
+        selected -> AniColors.GlassBorderSelected
+        else -> AniColors.GlassBorder
     }
 
     Row(
         modifier = modifier
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 12.dp,
+                        shape = RoundedCornerShape(12.dp),
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clip(RoundedCornerShape(12.dp))
-            .background(bg)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(12.dp))
+                } else {
+                    Modifier.background(idleBg, RoundedCornerShape(12.dp))
+                },
+            )
             .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -1589,7 +1605,7 @@ private fun SettingsCategoryTab(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = contentColor,
+            tint = iconColor,
             modifier = Modifier.size(17.dp),
         )
         Spacer(Modifier.width(7.dp))
@@ -1597,7 +1613,7 @@ private fun SettingsCategoryTab(
             text = title,
             fontSize = 13.sp,
             fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
-            color = contentColor,
+            color = textColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1608,7 +1624,7 @@ private fun SettingsCategoryTab(
                     .size(8.dp)
                     .then(if (badgeTag != null) Modifier.testTag(badgeTag) else Modifier)
                     .clip(CircleShape)
-                    .background(if (focused) AniColors.AccentCoral else AniColors.AccentEmerald),
+                    .background(if (focused) Color.White else AniColors.AccentEmerald),
             )
         }
     }
@@ -1660,30 +1676,43 @@ private fun SettingsActionRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.015f else 1f, tween(120), label = "rowScale")
+    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "rowScale")
 
-    val bg by animateColorAsState(
-        targetValue = if (focused) Color.White else AniColors.BgSurface,
-        animationSpec = tween(120),
-        label = "rowBg",
-    )
-    val borderColor = if (focused) Color.White else AniColors.BorderSubtle
-    val titleColor = if (focused) AniColors.BgObsidian else AniColors.TextPrimary
-    val subtitleColor = if (focused) AniColors.BgSurface.copy(alpha = 0.78f) else AniColors.TextSecondary
-    val iconTint = if (focused) AniColors.BgObsidian else AniColors.AccentCoral
+    val borderColor = if (focused) Color.White.copy(alpha = 0.28f) else AniColors.GlassBorder
+    val titleColor = Color.White
+    val subtitleColor = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary
+    val iconTint = if (focused) Color.White else AniColors.FocusCoralEnd
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 12.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clip(RoundedCornerShape(16.dp))
-            .background(bg)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(16.dp))
+                } else {
+                    Modifier.background(AniColors.BgSurface, RoundedCornerShape(16.dp))
+                },
+            )
             .border(1.5.dp, borderColor, RoundedCornerShape(16.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1698,7 +1727,7 @@ private fun SettingsActionRow(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (focused) AniColors.BgObsidian.copy(alpha = 0.08f) else AniColors.BgCard),
+                        .background(if (focused) Color(0x30FFFFFF) else AniColors.BgCard),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -1713,6 +1742,7 @@ private fun SettingsActionRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1741,9 +1771,8 @@ private fun SettingsActionRow(
                         .clip(RoundedCornerShape(9.dp))
                         .background(
                             when {
-                                focused && valueAccent -> AniColors.AccentCoral
-                                focused -> AniColors.BgObsidian.copy(alpha = 0.1f)
-                                valueAccent -> AniColors.AccentCoralSoft
+                                focused -> Color(0x30FFFFFF)
+                                valueAccent -> AniColors.GlassSurfaceSelected
                                 else -> AniColors.BgCard
                             },
                         )
@@ -1754,9 +1783,8 @@ private fun SettingsActionRow(
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = when {
-                            focused && valueAccent -> Color.White
-                            focused -> AniColors.BgObsidian
-                            valueAccent -> AniColors.AccentCoral
+                            focused -> Color.White
+                            valueAccent -> AniColors.FocusCoralEnd
                             else -> AniColors.TextPrimary
                         },
                         maxLines = 1,
@@ -1766,7 +1794,7 @@ private fun SettingsActionRow(
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = if (focused) AniColors.BgObsidian else AniColors.TextMuted,
+                tint = if (focused) Color.White else AniColors.TextMuted,
                 modifier = Modifier.size(20.dp),
             )
         }
@@ -1786,30 +1814,43 @@ private fun SettingsToggleRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.015f else 1f, tween(120), label = "toggleRowScale")
+    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "toggleRowScale")
 
-    val bg by animateColorAsState(
-        targetValue = if (focused) Color.White else AniColors.BgSurface,
-        animationSpec = tween(120),
-        label = "toggleRowBg",
-    )
-    val borderColor = if (focused) Color.White else AniColors.BorderSubtle
-    val titleColor = if (focused) AniColors.BgObsidian else AniColors.TextPrimary
-    val subtitleColor = if (focused) AniColors.BgSurface.copy(alpha = 0.78f) else AniColors.TextSecondary
-    val iconTint = if (focused) AniColors.BgObsidian else AniColors.AccentCoral
+    val borderColor = if (focused) Color.White.copy(alpha = 0.28f) else AniColors.GlassBorder
+    val titleColor = Color.White
+    val subtitleColor = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary
+    val iconTint = if (focused) Color.White else AniColors.FocusCoralEnd
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onToggle)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 12.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clip(RoundedCornerShape(16.dp))
-            .background(bg)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(16.dp))
+                } else {
+                    Modifier.background(AniColors.BgSurface, RoundedCornerShape(16.dp))
+                },
+            )
             .border(1.5.dp, borderColor, RoundedCornerShape(16.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onToggle)
             .padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1824,7 +1865,7 @@ private fun SettingsToggleRow(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (focused) AniColors.BgObsidian.copy(alpha = 0.08f) else AniColors.BgCard),
+                        .background(if (focused) Color(0x30FFFFFF) else AniColors.BgCard),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
@@ -1839,6 +1880,7 @@ private fun SettingsToggleRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1874,21 +1916,19 @@ private fun ToggleStatePill(
     disabledLabel: String = "Выкл",
 ) {
     val pillBg = when {
-        enabled && focused -> AniColors.AccentEmerald
-        enabled -> AniColors.AccentEmerald.copy(alpha = 0.18f)
-        focused -> AniColors.BgObsidian.copy(alpha = 0.12f)
+        focused -> Color(0x30FFFFFF)
+        enabled -> AniColors.AccentEmerald.copy(alpha = 0.16f)
         else -> AniColors.BgCard
     }
     val dotColor = when {
         enabled && focused -> Color.White
         enabled -> AniColors.AccentEmerald
-        focused -> AniColors.BgSurface
+        focused -> Color.White.copy(alpha = 0.55f)
         else -> AniColors.TextMuted
     }
     val textColor = when {
-        enabled && focused -> Color.White
+        focused -> Color.White
         enabled -> AniColors.AccentEmerald
-        focused -> AniColors.BgObsidian
         else -> AniColors.TextSecondary
     }
 
@@ -1924,34 +1964,47 @@ private fun SettingsProviderRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.015f else 1f, tween(120), label = "provScale")
+    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "provScale")
     val accent = Color(provider.accentColorHex)
 
-    val bg by animateColorAsState(
-        targetValue = if (focused) Color.White else AniColors.BgSurface,
-        animationSpec = tween(120),
-        label = "provBg",
-    )
     val borderColor = when {
-        focused -> Color.White
-        enabled -> accent.copy(alpha = 0.55f)
-        else -> AniColors.BorderSubtle
+        focused -> Color.White.copy(alpha = 0.28f)
+        enabled -> AniColors.GlassBorderSelected
+        else -> AniColors.GlassBorder
     }
-    val titleColor = if (focused) AniColors.BgObsidian else AniColors.TextPrimary
-    val subtitleColor = if (focused) AniColors.BgSurface.copy(alpha = 0.78f) else AniColors.TextSecondary
+    val titleColor = Color.White
+    val subtitleColor = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onToggle)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 12.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clip(RoundedCornerShape(16.dp))
-            .background(bg)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(16.dp))
+                } else {
+                    Modifier.background(AniColors.BgSurface, RoundedCornerShape(16.dp))
+                },
+            )
             .border(1.5.dp, borderColor, RoundedCornerShape(16.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onToggle)
             .padding(horizontal = 18.dp, vertical = 15.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1968,11 +2021,12 @@ private fun SettingsProviderRow(
                     modifier = Modifier
                         .size(10.dp)
                         .clip(CircleShape)
-                        .background(accent),
+                        .background(if (focused) Color.White else accent),
                 )
                 Text(
                     text = provider.displayName,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
                     color = titleColor,
                 )
                 if (provider.supportsAccountSync) {
@@ -1980,7 +2034,7 @@ private fun SettingsProviderRow(
                         text = "• Синхронизация аккаунта",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (focused) AniColors.AccentCoral else AniColors.AccentGold,
+                        color = if (focused) Color.White.copy(alpha = 0.92f) else AniColors.AccentGold,
                     )
                 }
             }
@@ -2169,38 +2223,48 @@ private fun PickerOptionRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "pickerScale")
+    val scaleState = animateFloatAsState(if (focused) 1.025f else 1f, tween(120), label = "pickerScale")
 
-    val bg by animateColorAsState(
-        targetValue = when {
-            focused -> Color.White
-            selected -> AniColors.AccentCoralSoft
-            else -> AniColors.BgCard
-        },
-        animationSpec = tween(120),
-        label = "pickerBg",
-    )
+    val idleBg = if (selected) AniColors.GlassSurfaceSelected else AniColors.GlassSurface
     val borderColor = when {
-        focused -> Color.White
-        selected -> AniColors.AccentCoral
-        else -> AniColors.BorderSubtle
+        focused -> Color.White.copy(alpha = 0.28f)
+        selected -> AniColors.GlassBorderSelected
+        else -> AniColors.GlassBorder
     }
-    val titleColor = if (focused) AniColors.BgObsidian else AniColors.TextPrimary
-    val subColor = if (focused) AniColors.BgSurface.copy(alpha = 0.78f) else AniColors.TextSecondary
+    val titleColor = Color.White
+    val subColor = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .focusRequester(focusRequester)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 10.dp,
+                        shape = RoundedCornerShape(14.dp),
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .clip(RoundedCornerShape(14.dp))
-            .background(bg)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(14.dp))
+                } else {
+                    Modifier.background(idleBg, RoundedCornerShape(14.dp))
+                },
+            )
             .border(1.5.dp, borderColor, RoundedCornerShape(14.dp))
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2212,6 +2276,7 @@ private fun PickerOptionRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.SemiBold,
                 color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -2231,7 +2296,7 @@ private fun PickerOptionRow(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = null,
-                tint = if (focused) AniColors.AccentCoral else AniColors.AccentCoral,
+                tint = if (focused) Color.White else AniColors.AccentEmerald,
                 modifier = Modifier.size(20.dp),
             )
         }

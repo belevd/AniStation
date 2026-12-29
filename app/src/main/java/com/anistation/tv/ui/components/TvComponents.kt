@@ -24,14 +24,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -46,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -106,7 +108,7 @@ fun formatTimeMs(ms: Long): String {
     }
 }
 
-private val ButtonShape = RoundedCornerShape(12.dp)
+private val ButtonShape = RoundedCornerShape(999.dp)
 private val ChipShape = RoundedCornerShape(999.dp)
 private val PosterShape = RoundedCornerShape(14.dp)
 private val BadgeShape = RoundedCornerShape(6.dp)
@@ -267,55 +269,82 @@ fun TvActionButton(
     primary: Boolean = false,
     selected: Boolean = false,
     muted: Boolean = false,
+    onFocused: (() -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.035f else 1f, tween(130), label = "btnScale")
-
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            primary && focused -> Color(0xFFFF6B86)
-            primary -> AniColors.AccentCoral
-            selected && focused -> AniColors.AccentCoral
-            selected -> AniColors.AccentCoralSoft
-            muted && focused -> Color(0xFFCBD5E1)
-            muted -> AniColors.BgSurface
-            focused -> Color.White
-            else -> AniColors.BgCard
-        },
+    val scaleState = animateFloatAsState(
+        targetValue = if (focused) 1.055f else 1f,
         animationSpec = tween(130),
-        label = "btnBg",
+        label = "btnScale",
     )
+
+    LaunchedEffect(focused) {
+        if (focused) {
+            onFocused?.invoke()
+        }
+    }
+
+    val idleBg = when {
+        muted -> AniColors.GlassSurfaceMuted
+        primary -> AniColors.GlassSurfacePrimary
+        selected -> AniColors.GlassSurfaceSelected
+        else -> AniColors.GlassSurface
+    }
     val contentColor = when {
-        primary -> Color.White
-        muted && focused -> AniColors.BgObsidian
+        focused -> Color.White
         muted -> AniColors.TextMuted
-        focused && !selected -> AniColors.BgObsidian
-        selected -> Color.White
-        else -> AniColors.TextPrimary
+        primary || selected -> Color.White
+        else -> Color(0xFFD8E0EE)
+    }
+    val iconColor = when {
+        focused -> Color.White
+        muted -> AniColors.TextMuted
+        primary -> AniColors.FocusCoralEnd
+        selected -> AniColors.FocusCoralEnd
+        else -> Color(0xFFCBD5E1)
     }
     val borderColor = when {
-        focused -> Color.White
-        selected -> AniColors.AccentCoral
-        muted -> AniColors.BorderSubtle.copy(alpha = 0.6f)
-        else -> AniColors.BorderSubtle
+        focused -> Color.White.copy(alpha = 0.28f)
+        selected -> AniColors.GlassBorderSelected
+        muted -> AniColors.GlassBorder.copy(alpha = 0.5f)
+        else -> AniColors.GlassBorder
     }
 
-    Surface(
+    // Single focus target (.clickable only) placed before graphicsLayer so BringIntoView bounds stay invariant.
+    Box(
         modifier = modifier
-            .clip(ButtonShape)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
-            },
-        shape = ButtonShape,
-        color = bgColor,
-        border = BorderStroke(2.dp, borderColor),
+            }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 14.dp,
+                        shape = ButtonShape,
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(ButtonShape)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, ButtonShape)
+                } else {
+                    Modifier.background(idleBg, ButtonShape)
+                },
+            )
+            .border(1.5.dp, borderColor, ButtonShape)
+            .padding(horizontal = 18.dp, vertical = 11.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
@@ -323,7 +352,7 @@ fun TvActionButton(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = contentColor,
+                    tint = iconColor,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -331,11 +360,105 @@ fun TvActionButton(
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (focused || primary) FontWeight.Bold else FontWeight.SemiBold,
                 color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (selected && !text.startsWith("✓")) {
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = if (focused) Color.White else AniColors.AccentEmerald,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
         }
+    }
+}
+
+@Composable
+fun TvIconActionButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    muted: Boolean = false,
+    size: Dp = 46.dp,
+    iconSize: Dp = 20.dp,
+    onFocused: (() -> Unit)? = null,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (focused) 1.12f else 1f,
+        animationSpec = tween(130),
+        label = "iconBtnScale",
+    )
+
+    LaunchedEffect(focused) {
+        if (focused) {
+            onFocused?.invoke()
+        }
+    }
+
+    val idleBg = when {
+        muted -> AniColors.GlassSurfaceMuted
+        selected -> AniColors.GlassSurfaceSelected
+        else -> AniColors.GlassSurface
+    }
+    val iconColor = when {
+        focused -> Color.White
+        muted -> AniColors.TextMuted
+        selected -> AniColors.FocusCoralEnd
+        else -> Color(0xFFD8E0EE)
+    }
+    val borderColor = when {
+        focused -> Color.White.copy(alpha = 0.28f)
+        selected -> AniColors.GlassBorderSelected
+        else -> AniColors.GlassBorder
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 14.dp,
+                        shape = CircleShape,
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(CircleShape)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, CircleShape)
+                } else {
+                    Modifier.background(idleBg, CircleShape)
+                },
+            )
+            .border(1.5.dp, borderColor, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = iconColor,
+            modifier = Modifier.size(iconSize),
+        )
     }
 }
 
@@ -346,49 +469,88 @@ fun TvChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     accentColor: Color = AniColors.AccentCoral,
+    leadingDotColor: Color? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.04f else 1f, tween(120), label = "chipScale")
+    val scaleState = animateFloatAsState(
+        targetValue = if (focused) 1.055f else 1f,
+        animationSpec = tween(120),
+        label = "chipScale",
+    )
 
-    val bg = when {
-        focused -> Color.White
-        selected -> accentColor.copy(alpha = 0.24f)
-        else -> AniColors.BgCard
-    }
+    val idleBg = if (selected) AniColors.GlassSurfaceSelected else AniColors.GlassSurface
     val textColor = when {
-        focused -> AniColors.BgObsidian
-        selected -> Color.White
-        else -> AniColors.TextSecondary
-    }
-    val border = when {
         focused -> Color.White
-        selected -> accentColor
-        else -> AniColors.BorderSubtle
+        selected -> Color.White
+        else -> Color(0xFFD8E0EE)
+    }
+    val borderColor = when {
+        focused -> Color.White.copy(alpha = 0.28f)
+        selected -> AniColors.GlassBorderSelected
+        else -> AniColors.GlassBorder
     }
 
     Box(
         modifier = modifier
-            .clip(ChipShape)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
                 scaleY = s
             }
-            .background(bg)
-            .border(2.dp, border, ChipShape)
+            .then(
+                if (focused) {
+                    Modifier.shadow(
+                        elevation = 12.dp,
+                        shape = ChipShape,
+                        ambientColor = AniColors.FocusCoralStart,
+                        spotColor = AniColors.FocusCoralStart,
+                    )
+                } else {
+                    Modifier
+                },
+            )
+            .clip(ChipShape)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, ChipShape)
+                } else {
+                    Modifier.background(idleBg, ChipShape)
+                },
+            )
+            .border(1.5.dp, borderColor, ChipShape)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = text,
-            color = textColor,
-            fontSize = 13.sp,
-            fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (leadingDotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (focused) Color.White else leadingDotColor),
+                )
+            } else if (selected && !text.startsWith("✓")) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (focused) Color.White else accentColor),
+                )
+            }
+            Text(
+                text = text,
+                color = textColor,
+                fontSize = 13.sp,
+                fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -404,7 +566,7 @@ fun AnimePosterCard(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.03f else 1f, tween(110), label = "posterScale")
+    val scaleState = animateFloatAsState(if (focused) 1.045f else 1f, tween(110), label = "posterScale")
     val ratingText = remember(item.rating) {
         item.rating?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f", it) }
     }
@@ -443,7 +605,7 @@ fun AnimePosterCard(
                 .background(AniColors.BgCard)
                 .border(
                     width = 2.dp,
-                    color = if (focused) Color.White else AniColors.BorderSubtle,
+                    color = if (focused) AniColors.FocusCoralStart else AniColors.BorderSubtle,
                     shape = PosterShape,
                 ),
         ) {
@@ -761,7 +923,7 @@ fun ContinueWatchingCard(
             .background(AniColors.BgCard)
             .border(
                 width = 2.dp,
-                color = if (focused) Color.White else AniColors.BorderSubtle,
+                color = if (focused) AniColors.FocusCoralStart else AniColors.BorderSubtle,
                 shape = CwCardShape,
             ),
     ) {
@@ -858,8 +1020,8 @@ fun ContinueWatchingCard(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .size(44.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(AniColors.AccentCoral.copy(alpha = 0.92f)),
+                    .clip(CircleShape)
+                    .background(AniColors.FocusCoralBrush),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
