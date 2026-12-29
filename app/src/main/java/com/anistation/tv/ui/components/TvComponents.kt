@@ -82,6 +82,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 fun providerBadgeColor(providerId: String): Color = when (providerId) {
+    "unified" -> AniColors.AccentCoral
     "yummy" -> AniColors.AccentCoral
     "anilibria" -> AniColors.AccentEmerald
     "shikimori" -> Color(0xFF8B5CF6)
@@ -524,6 +525,7 @@ fun AnimePosterCard(
     modifier: Modifier = Modifier,
     cardWidth: Dp? = 156.dp,
     newEpisodesCount: Int = 0,
+    showProviderBadge: Boolean = false,
     onFocused: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
 ) {
@@ -591,21 +593,23 @@ fun AnimePosterCard(
                     .background(PosterVignetteGradient),
             )
 
-            // Source badge top-left
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .clip(BadgeShape)
-                    .background(providerBadgeColor(item.providerId).copy(alpha = 0.9f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = providerShortName(item.providerId),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                )
+            // Source badge top-left (hidden in unified catalog mode for clean cinema look)
+            if (showProviderBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(BadgeShape)
+                        .background(providerBadgeColor(item.providerId).copy(alpha = 0.9f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = providerShortName(item.providerId),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                    )
+                }
             }
 
             // Rating pill top-right
@@ -860,6 +864,7 @@ fun ContinueWatchingCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     cardWidth: Dp? = 276.dp,
+    showProviderBadge: Boolean = false,
     focusRequester: FocusRequester? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
@@ -914,20 +919,22 @@ fun ContinueWatchingCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(providerBadgeColor(entry.providerId))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = providerShortName(entry.providerId),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+            if (showProviderBadge) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(providerBadgeColor(entry.providerId))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = providerShortName(entry.providerId),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
 
             Row(

@@ -786,7 +786,7 @@ fun AccountSettingsScreen(
                 SettingsTabSelection.PROVIDERS -> {
                     item(key = "providers_hint") {
                         Text(
-                            text = "Включённые каталоги объединяются в Главной, Поиске и Истории просмотров. Минимум один источник остаётся активным.",
+                            text = "Включённые источники автоматически объединяются в единый каталог, а все их озвучки и потоки собираются внутри карточки каждого аниме. Минимум один источник остаётся активным.",
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(bottom = 4.dp),
                         )

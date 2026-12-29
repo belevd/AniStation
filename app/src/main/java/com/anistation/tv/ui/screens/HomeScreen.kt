@@ -134,11 +134,8 @@ fun HomeScreen(
     val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
     val canonicalMap by repository.canonicalByProviderKeyFlow.collectAsState(initial = emptyMap())
 
-    val activeProviders = remember(settings.enabledProviders) {
-        repository.registry.activeProviders(settings.enabledProviders)
-    }
-    val libraryByKey = remember(allLibrary) {
-        allLibrary.associateBy { it.compositeKey }
+    val libraryByKey = remember(allLibrary, canonicalMap) {
+        LibraryLogic.indexLibraryByCanonicalOrKey(allLibrary, canonicalMap)
     }
 
     val visibleContinue = remember(continueWatching, state.selectedProviderFilter) {
@@ -184,7 +181,6 @@ fun HomeScreen(
 
     var reloadJob by remember { mutableStateOf<Job?>(null) }
     var requestSeq by remember { mutableIntStateOf(0) }
-    var sourceFilterHasFocus by remember { mutableStateOf(false) }
     var heroHasFocus by remember { mutableStateOf(false) }
     var isLaunchingHeroEpisode by remember { mutableStateOf(false) }
     var cwActionEntry by remember { mutableStateOf<AnimeWatchStateEntity?>(null) }
@@ -199,16 +195,15 @@ fun HomeScreen(
         withFrameNanos {}
         val focused = runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
         if (!focused) {
-            runCatching { focusRequesters["filter_all"]?.requestFocus() }
+            runCatching { focusRequesters["hero:watch"]?.requestFocus() }
         }
         pendingFocusKeyAfterDialog = null
     }
 
-    // #34: Whenever D-pad focus enters the top area (source chips or HeroBanner) from below,
-    // scroll smoothly to (0, 0) so both filter chips and the full banner are visible at once.
-    val topAreaHasFocus = sourceFilterHasFocus || heroHasFocus
-    LaunchedEffect(topAreaHasFocus) {
-        if (topAreaHasFocus) {
+    // #34: Whenever D-pad focus enters HeroBanner from below, scroll smoothly to (0, 0)
+    // so the full banner is visible immediately on the first Up press.
+    LaunchedEffect(heroHasFocus) {
+        if (heroHasFocus) {
             withFrameNanos {}
             if (state.listState.firstVisibleItemIndex > 0 || state.listState.firstVisibleItemScrollOffset > 0) {
                 state.listState.animateScrollToItem(index = 0, scrollOffset = 0)
@@ -261,13 +256,12 @@ fun HomeScreen(
 
         reloadJob = scope.launch {
             try {
-                val rawLoaded = repository.loadHomeSections(filterSnapshot)
-                if (seq != requestSeq) return@launch
                 val loaded = if (filterSnapshot != null) {
-                    rawLoaded.filter { it.providerId == filterSnapshot }
+                    repository.loadHomeSections(filterSnapshot).filter { it.providerId == filterSnapshot }
                 } else {
-                    rawLoaded
+                    repository.loadUnifiedHomeSections()
                 }
+                if (seq != requestSeq) return@launch
                 Snapshot.withMutableSnapshot {
                     state.sections = loaded
                     state.hasLoadedOnce = true
@@ -404,69 +398,24 @@ fun HomeScreen(
             contentPadding = PaddingValues(top = 18.dp, bottom = 48.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // 1. Source Filter Bar ABOVE Hero Banner (#34)
-            item(key = "source_filter", contentType = "source_filter") {
-                CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_source_filter_row")
-                            .onFocusChanged { sourceFilterHasFocus = it.hasFocus },
-                        contentPadding = PaddingValues(horizontal = 32.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        item(key = "filter_all") {
-                            TvChip(
-                                text = "Все источники",
-                                selected = state.selectedProviderFilter == null,
-                                modifier = Modifier
-                                    .focusRequester(requesterFor("filter_all"))
-                                    .testTag("home_filter_all"),
-                                onClick = {
-                                    if (state.selectedProviderFilter != null) {
-                                        state.selectedProviderFilter = null
-                                        state.heroSlideIndex = 0
-                                    }
-                                },
-                            )
-                        }
-                        items(activeProviders, key = { "filter_${it.id}" }) { provider ->
-                            TvChip(
-                                text = provider.displayName,
-                                selected = state.selectedProviderFilter == provider.id,
-                                accentColor = Color(provider.accentColorHex),
-                                modifier = Modifier.testTag("home_filter_${provider.id}"),
-                                onClick = {
-                                    if (state.selectedProviderFilter != provider.id) {
-                                        state.selectedProviderFilter = provider.id
-                                        state.heroSlideIndex = 0
-                                    }
-                                },
-                            )
-                        }
-                        item(key = "filter_refresh") {
-                            TvChip(
-                                text = if (isLoading) "Обновление..." else "Обновить",
-                                selected = false,
-                                modifier = Modifier.testTag("home_filter_refresh"),
-                                onClick = { reload(force = true) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. Cinematic Hero Banner Carousel (fixed 220.dp height -> first shelf visible right below)
+            // 1. Cinematic Hero Banner Carousel (unified catalog — no provider switcher clutter)
             item(key = "hero", contentType = "hero") {
+                val activePlanned = activeSlide?.let { slide ->
+                    val item = slide.item
+                    val cid = com.anistation.tv.domain.model.AnimeIdentityLogic.lookupCanonicalId(
+                        providerId = item.providerId,
+                        animeId = item.id,
+                        canonicalByProviderKey = canonicalMap,
+                        fallbackKey = item.compositeKey,
+                    )
+                    (libraryByKey[item.compositeKey] ?: libraryByKey[cid])?.listType == WatchListType.PLANNED.name
+                } ?: false
                 HeroBanner(
                     slide = activeSlide,
                     slideCount = computedSlides.size,
                     activeIndex = safeHeroIndex,
                     isLoading = isLoading && computedSlides.isEmpty(),
-                    isPlanned = activeSlide?.let {
-                        libraryByKey[it.item.compositeKey]?.listType == WatchListType.PLANNED.name
-                    } ?: false,
+                    isPlanned = activePlanned,
                     isLaunchingEpisode = isLaunchingHeroEpisode,
                     primaryFocusRequester = requesterFor("hero:watch"),
                     onFocusAreaChanged = { hasFocus -> heroHasFocus = hasFocus },
@@ -722,7 +671,7 @@ fun HomeScreen(
         val nextFocusKeyAfterRemoval = remember(entry.compositeKey, visibleContinue) {
             val idx = visibleContinue.indexOfFirst { it.compositeKey == entry.compositeKey }
             val neighbor = visibleContinue.getOrNull(idx + 1) ?: visibleContinue.getOrNull(idx - 1)
-            neighbor?.let { "cw:${it.compositeKey}" } ?: "filter_all"
+            neighbor?.let { "cw:${it.compositeKey}" } ?: "hero:watch"
         }
         ContinueWatchingActionDialog(
             entry = entry,
@@ -937,21 +886,6 @@ private fun HeroBanner(
                                             maxLines = 1,
                                         )
                                     }
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(providerBadgeColor(item.providerId))
-                                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        text = providerShortName(item.providerId),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                    )
                                 }
                                 item.rating?.takeIf { it > 0.0 }?.let { r ->
                                     Row(verticalAlignment = Alignment.CenterVertically) {

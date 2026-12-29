@@ -62,6 +62,7 @@ data class EpisodeGroup(
     val playerName: String,
     val episodes: List<EpisodeSource>,
     val maxQualityHint: String? = null,
+    val sourceProviderId: String? = null,
 ) {
     val displayLabel: String
         get() = if (playerName.isNotBlank() && !translationName.contains(playerName, ignoreCase = true)) {
@@ -99,6 +100,7 @@ data class EpisodeSource(
     val playerName: String = "",
     val isFiller: Boolean = false,
     val isRecap: Boolean = false,
+    val sourceProviderId: String? = null,
 )
 
 data class VideoStream(

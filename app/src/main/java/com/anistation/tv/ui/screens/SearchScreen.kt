@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -88,6 +90,7 @@ import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
+import com.anistation.tv.ui.components.calculateGridColumns
 import com.anistation.tv.ui.navigation.SearchTabState
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.CancellationException
@@ -229,15 +232,17 @@ fun SearchScreen(
         searchJob = scope.launch {
             try {
                 launch { runCatching { repository.settingsStore.addSearchHistory(trimmed) } }
-                val results = repository.searchAll(trimmed)
+                val res = repository.searchUnified(trimmed)
                 if (seq != requestSeq) return@launch
-                state.resultsByProvider = results
+                state.unifiedResults = res.unifiedItems
+                state.resultsByProvider = res.resultsByProvider
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
                 if (seq != requestSeq) return@launch
+                state.unifiedResults = emptyList()
                 state.resultsByProvider = emptyMap()
-                state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка поиска по источникам"
+                state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка поиска"
             } finally {
                 if (seq == requestSeq) {
                     state.isSearching = false
@@ -263,20 +268,22 @@ fun SearchScreen(
         searchJob = scope.launch {
             try {
                 launch { runCatching { repository.settingsStore.addSearchHistory(trimmed) } }
-                val results = repository.searchAll(trimmed)
+                val res = repository.searchUnified(trimmed)
                 if (seq != requestSeq) {
                     deferred.cancel()
                     return@launch
                 }
-                state.resultsByProvider = results
-                deferred.complete(Result.success(results.values.sumOf { it.size }))
+                state.unifiedResults = res.unifiedItems
+                state.resultsByProvider = res.resultsByProvider
+                deferred.complete(Result.success(res.unifiedItems.size))
             } catch (e: CancellationException) {
                 deferred.cancel(e)
                 throw e
             } catch (err: Throwable) {
                 if (seq == requestSeq) {
+                    state.unifiedResults = emptyList()
                     state.resultsByProvider = emptyMap()
-                    state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка поиска по источникам"
+                    state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка поиска"
                 }
                 deferred.complete(Result.failure(err))
             } finally {
@@ -488,11 +495,14 @@ fun SearchScreen(
         }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(AniColors.BgObsidian),
     ) {
+        val availableWidth = (maxWidth - 64.dp).coerceAtLeast(240.dp)
+        val posterCols = calculateGridColumns(availableWidth, minCardWidth = 148.dp, spacing = 16.dp)
+
         LazyColumn(
             state = state.listState,
             modifier = Modifier.fillMaxSize(),
@@ -501,7 +511,7 @@ fun SearchScreen(
         ) {
             item(key = "search_header") {
                 Column {
-                    Text("Поиск по всем каталогам", style = MaterialTheme.typography.headlineMedium)
+                    Text("Поиск аниме", style = MaterialTheme.typography.headlineMedium)
                     Spacer(Modifier.height(14.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -728,8 +738,10 @@ fun SearchScreen(
                     }
                 }
             } else if (state.hasSearched) {
-                val nonEmpty = state.resultsByProvider.entries.filter { it.value.isNotEmpty() }
-                if (nonEmpty.isEmpty()) {
+                val resultsList = state.unifiedResults.ifEmpty {
+                    state.resultsByProvider.values.flatten().distinctBy { it.compositeKey }
+                }
+                if (resultsList.isEmpty()) {
                     item(key = "no_results") {
                         Text(
                             text = "По запросу «${state.query}» ничего не найдено. Попробуйте написать название на русском или английском.",
@@ -738,39 +750,49 @@ fun SearchScreen(
                         )
                     }
                 } else {
-                    items(nonEmpty, key = { it.key.id }) { (provider, list) ->
-                        Column {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
+                    item(key = "results_count") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.testTag("search_unified_results_header"),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(4.dp)
+                                    .height(20.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(AniColors.AccentCoral),
+                            )
+                            Text(
+                                text = "Найдено (${resultsList.size})",
+                                style = MaterialTheme.typography.headlineSmall,
+                            )
+                        }
+                    }
+
+                    val rows = resultsList.chunked(posterCols)
+                    itemsIndexed(rows, key = { idx, _ -> "search_row_${posterCols}_$idx" }) { _, rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            rowItems.forEach { anime ->
+                                val cardKey = "search:${anime.compositeKey}"
+                                AnimePosterCard(
+                                    item = anime,
+                                    cardWidth = null,
                                     modifier = Modifier
-                                        .width(4.dp)
-                                        .height(20.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(Color(provider.accentColorHex)),
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Text(
-                                    text = "${provider.displayName} (${list.size})",
-                                    style = MaterialTheme.typography.headlineSmall,
+                                        .weight(1f)
+                                        .testTag("search_card_${anime.compositeKey}"),
+                                    focusRequester = requesterFor(cardKey),
+                                    onClick = {
+                                        state.lastFocusedKey = cardKey
+                                        onOpenAnime(anime.providerId, anime.id)
+                                    },
                                 )
                             }
-                            Spacer(Modifier.height(4.dp))
-                            LazyRow(
-                                state = state.rowStateFor(provider.id),
-                                contentPadding = PaddingValues(vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            ) {
-                                items(list, key = { it.compositeKey }) { anime ->
-                                    val cardKey = "search:${provider.id}:${anime.compositeKey}"
-                                    AnimePosterCard(
-                                        item = anime,
-                                        focusRequester = requesterFor(cardKey),
-                                        onClick = {
-                                            state.lastFocusedKey = cardKey
-                                            onOpenAnime(anime.providerId, anime.id)
-                                        },
-                                    )
-                                }
+                            repeat(posterCols - rowItems.size) {
+                                Spacer(Modifier.weight(1f))
                             }
                         }
                     }
@@ -844,7 +866,7 @@ fun SearchScreen(
             SearchQrCompanionDialog(
                 serverState = companionState,
                 isSearching = state.isSearching,
-                hasResults = state.resultsByProvider.values.any { it.isNotEmpty() },
+                hasResults = state.unifiedResults.isNotEmpty() || state.resultsByProvider.values.any { it.isNotEmpty() },
                 onShowResults = {
                     showQrSearchDialog = false
                     scope.launch {

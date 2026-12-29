@@ -97,6 +97,7 @@ import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.EpisodeTag
 import com.anistation.tv.domain.model.RelatedAnimeItem
 import com.anistation.tv.domain.model.TrailerUtils
+import com.anistation.tv.domain.model.UnifiedCatalogLogic
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.player.DubbingFilterState
@@ -194,9 +195,6 @@ fun DetailsScreen(
     var showJumpDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var showResetProgressDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var jumpInput by remember(providerId, animeId) { mutableStateOf("") }
-    var alternativeSources by remember(providerId, animeId) {
-        mutableStateOf<List<Pair<AnimeProvider, AnimeItem>>>(emptyList())
-    }
     var currentEpisodeColumns by remember { mutableIntStateOf(5) }
     var focusRestoreCounter by remember(savedState) { mutableIntStateOf(0) }
     var pendingFocusTarget by remember(savedState) { mutableStateOf<Pair<DetailsFocusTarget, Int>?>(null) }
@@ -254,18 +252,54 @@ fun DetailsScreen(
         }
     }
 
-    LaunchedEffect(savedState.details?.item?.compositeKey) {
-        val loadedItem = savedState.details?.item ?: return@LaunchedEffect
-        alternativeSources = runCatching {
-            repository.findAlternativeSources(loadedItem)
-        }.getOrDefault(emptyList())
+    LaunchedEffect(savedState.details?.item?.compositeKey, settings.enabledProviders) {
+        val loaded = savedState.details ?: return@LaunchedEffect
+        val aggKey = "${loaded.item.compositeKey}|${settings.enabledProviders.sorted().joinToString(",")}"
+        if (savedState.aggregatedForKey == aggKey) return@LaunchedEffect
+
+        val prevMerged = UnifiedCatalogLogic.mergeEpisodeGroups(
+            primaryGroups = loaded.episodeGroups,
+            extraGroups = savedState.aggregatedEnrichment?.extraGroups.orEmpty(),
+        )
+        val prevSelectedGroupId = prevMerged.getOrNull(savedState.selectedGroupIndex)?.id
+
+        savedState.isLoadingExtraSources = true
+        try {
+            val enrichment = runCatching {
+                repository.loadAggregatedStreams(loaded)
+            }.getOrNull()
+            if (enrichment != null) {
+                savedState.aggregatedEnrichment = enrichment
+                savedState.aggregatedForKey = aggKey
+                if (enrichment.extraGroups.isNotEmpty()) {
+                    val newMerged = UnifiedCatalogLogic.mergeEpisodeGroups(
+                        primaryGroups = loaded.episodeGroups,
+                        extraGroups = enrichment.extraGroups,
+                    )
+                    if (prevSelectedGroupId != null) {
+                        val preservedIdx = newMerged.indexOfFirst { it.id == prevSelectedGroupId }
+                        if (preservedIdx >= 0) {
+                            savedState.selectedGroupIndex = preservedIdx
+                        }
+                    }
+                    // Allow preference restoration to re-match if a preferred dubbing just arrived from another source
+                    savedState.lastAppliedDubbingSignature = null
+                }
+            } else {
+                savedState.aggregatedForKey = aggKey
+            }
+        } finally {
+            savedState.isLoadingExtraSources = false
+        }
     }
 
     // Load shared Jikan API v4 metadata (episode titles + filler/recap tags + trailer URL) without blocking initial render (#43, #45)
-    LaunchedEffect(savedState.details?.item?.compositeKey, savedState.details?.item?.shikimoriId) {
+    val effectiveShikiIdForJikan = savedState.aggregatedEnrichment?.enrichedItem?.shikimoriId
+        ?: savedState.details?.item?.shikimoriId
+    LaunchedEffect(savedState.details?.item?.compositeKey, effectiveShikiIdForJikan) {
         val loaded = savedState.details ?: return@LaunchedEffect
-        val shikiId = loaded.item.shikimoriId?.takeIf { it > 0 } ?: return@LaunchedEffect
-        val needsTrailer = loaded.trailerUrl.isNullOrBlank()
+        val shikiId = effectiveShikiIdForJikan?.takeIf { it > 0 } ?: return@LaunchedEffect
+        val needsTrailer = loaded.trailerUrl.isNullOrBlank() && savedState.aggregatedEnrichment?.trailerUrl.isNullOrBlank()
         val fetched = runCatching {
             repository.loadJikanMetadata(
                 malId = shikiId,
@@ -281,38 +315,48 @@ fun DetailsScreen(
     // Restore user's preferred translation/player group & episode chunk whenever persisted state arrives
     // or updates (e.g., after switching dubbing inside the player and returning to DetailsScreen).
     // For brand-new titles with no per-anime preference or watch history, honor persisted TV filter defaults.
-    LaunchedEffect(savedState.details, dubbingPreference, watchState, settings.dubbingFilterState) {
+    LaunchedEffect(
+        savedState.details,
+        savedState.aggregatedEnrichment,
+        dubbingPreference,
+        watchState,
+        settings.dubbingFilterState,
+    ) {
         val loaded = savedState.details ?: return@LaunchedEffect
+        val mergedGroups = UnifiedCatalogLogic.mergeEpisodeGroups(
+            primaryGroups = loaded.episodeGroups,
+            extraGroups = savedState.aggregatedEnrichment?.extraGroups.orEmpty(),
+        )
         val pref = dubbingPreference
         val state = watchState
         val savedFilter = settings.dubbingFilterState
 
         val preferredSignature = when {
-            pref != null -> "pref:${pref.groupId}:${pref.translationName}:${pref.playerName}:${pref.updatedAtMs}"
+            pref != null -> "pref:${pref.groupId}:${pref.translationName}:${pref.playerName}:${pref.updatedAtMs}:${mergedGroups.size}"
             state != null && state.lastTranslationName.isNotBlank() ->
-                "watch:${state.lastTranslationName}:${state.lastPlayerName}:${state.updatedAtMs}"
+                "watch:${state.lastTranslationName}:${state.lastPlayerName}:${state.updatedAtMs}:${mergedGroups.size}"
             savedFilter.hasActiveFilter && savedState.lastAppliedDubbingSignature == null ->
                 "filter:${savedFilter.type.storedKey}:${savedFilter.quality.storedKey}:${savedFilter.playerKey}"
             else -> null
         }
 
         var resolvedGroupIndex = savedState.selectedGroupIndex
-        if (preferredSignature != null && preferredSignature != savedState.lastAppliedDubbingSignature && loaded.episodeGroups.isNotEmpty()) {
+        if (preferredSignature != null && preferredSignature != savedState.lastAppliedDubbingSignature && mergedGroups.isNotEmpty()) {
             val idx = when {
                 pref != null -> PlayerLogic.findPreferredEpisodeGroupIndex(
-                    groups = loaded.episodeGroups,
+                    groups = mergedGroups,
                     preferredGroupId = pref.groupId,
                     preferredTranslation = pref.translationName,
                     preferredPlayer = pref.playerName,
                 )
                 state != null && state.lastTranslationName.isNotBlank() -> PlayerLogic.findPreferredEpisodeGroupIndex(
-                    groups = loaded.episodeGroups,
+                    groups = mergedGroups,
                     preferredGroupId = null,
                     preferredTranslation = state.lastTranslationName,
                     preferredPlayer = state.lastPlayerName,
                 )
                 else -> DubbingPickerLogic.findDefaultGroupIndexForFilter(
-                    groups = loaded.episodeGroups,
+                    groups = mergedGroups,
                     savedFilter = savedFilter,
                 )
             }
@@ -324,7 +368,7 @@ fun DetailsScreen(
         }
 
         if (!savedState.restoredFromWatchState && state != null) {
-            val activeEpisodes = loaded.episodeGroups.getOrNull(resolvedGroupIndex)?.episodes.orEmpty()
+            val activeEpisodes = mergedGroups.getOrNull(resolvedGroupIndex)?.episodes.orEmpty()
             val lastEpNum = state.lastEpisodeNumber
             if (lastEpNum.isNotBlank() && activeEpisodes.isNotEmpty()) {
                 val epIdx = activeEpisodes.indexOfFirst { it.numberLabel == lastEpNum }
@@ -438,20 +482,36 @@ fun DetailsScreen(
             return@Box
         }
 
-        val item = currentDetails.item
+        val enrichment = savedState.aggregatedEnrichment
+        val item = enrichment?.enrichedItem ?: currentDetails.item
         val allOtherTitles = remember(item.originalTitle, currentDetails.otherTitles) {
             (listOfNotNull(item.originalTitle) + currentDetails.otherTitles).distinct()
         }
         val jikanMeta = savedState.jikanMetadata
-        val groups = remember(currentDetails.episodeGroups, jikanMeta, item.title, allOtherTitles) {
+        val mergedRawGroups = remember(currentDetails.episodeGroups, enrichment) {
+            UnifiedCatalogLogic.mergeEpisodeGroups(
+                primaryGroups = currentDetails.episodeGroups,
+                extraGroups = enrichment?.extraGroups.orEmpty(),
+            )
+        }
+        val groups = remember(mergedRawGroups, jikanMeta, item.title, allOtherTitles) {
             EpisodeMetadataEnricher.applyJikanMetadataToGroups(
-                groups = currentDetails.episodeGroups,
+                groups = mergedRawGroups,
                 metadata = jikanMeta,
                 animeTitle = item.title,
                 otherTitles = allOtherTitles,
             )
         }
-        val effectiveTrailerUrl = currentDetails.trailerUrl ?: jikanMeta?.trailerUrl
+        val effectiveTrailerUrl = currentDetails.trailerUrl ?: enrichment?.trailerUrl ?: jikanMeta?.trailerUrl
+        val connectedSourceLabels = remember(enrichment, currentDetails.item.providerId, groups) {
+            val ids = linkedSetOf<String>()
+            ids.addAll(enrichment?.connectedProviderIds.orEmpty())
+            groups.mapNotNullTo(ids) { it.sourceProviderId }
+            if (ids.isEmpty()) ids.add(currentDetails.item.providerId)
+            ids.map { id ->
+                repository.registry.get(id)?.displayName ?: providerShortName(id)
+            }.distinct()
+        }
         val trailerLaunchIntent = remember(effectiveTrailerUrl, context) {
             effectiveTrailerUrl?.let { TrailerUtils.resolvePlayIntent(context, it) }
         }
@@ -557,30 +617,11 @@ fun DetailsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(providerBadgeColor(item.providerId).copy(alpha = 0.22f))
-                                    .border(1.dp, providerBadgeColor(item.providerId).copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                            ) {
-                                Text(
-                                    text = providerShortName(item.providerId),
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 11.sp,
-                                    color = Color.White,
-                                )
-                            }
-                            Text(
-                                text = "Назад на пульте — вернуться",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = AniColors.TextMuted,
-                            )
-                        }
+                        Text(
+                            text = "Назад на пульте — вернуться",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AniColors.TextMuted,
+                        )
                     }
                 }
 
@@ -835,7 +876,7 @@ fun DetailsScreen(
                                 modifier = Modifier.testTag("details_action_caption"),
                             )
 
-                            // Cross-source switcher ("Также доступно в: ...")
+                            // Aggregated stream sources status (ADR-0011: all dubbings merged into one card)
                             if (trailerFeedbackMsg != null) {
                                 Spacer(Modifier.height(10.dp))
                                 Text(
@@ -845,32 +886,30 @@ fun DetailsScreen(
                                     modifier = Modifier.testTag("details_trailer_feedback"),
                                 )
                             }
-                            if (alternativeSources.isNotEmpty()) {
-                                Spacer(Modifier.height(10.dp))
+                            if (savedState.isLoadingExtraSources || connectedSourceLabels.size > 1) {
+                                Spacer(Modifier.height(8.dp))
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.testTag("details_connected_sources"),
                                 ) {
-                                    Text(
-                                        text = "Также доступно в:",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = AniColors.TextSecondary,
-                                    )
-                                    LazyRow(
-                                        contentPadding = PaddingValues(vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        items(
-                                            items = alternativeSources,
-                                            key = { (provider, matched) -> "${provider.id}:${matched.id}" },
-                                        ) { (provider, matchedItem) ->
-                                            TvChip(
-                                                text = "Открыть в ${provider.displayName}",
-                                                selected = false,
-                                                leadingDotColor = Color(provider.accentColorHex),
-                                                onClick = { onOpenAnime(provider.id, matchedItem.id) },
-                                            )
-                                        }
+                                    if (savedState.isLoadingExtraSources) {
+                                        CircularProgressIndicator(
+                                            color = AniColors.AccentCyan,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = "Подгружаем озвучки из других источников...",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = AniColors.TextSecondary,
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "Источники озвучек: ${connectedSourceLabels.joinToString(" • ")}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = AniColors.TextSecondary,
+                                        )
                                     }
                                 }
                             }
@@ -1077,7 +1116,9 @@ fun DetailsScreen(
                 }
 
                 // Viewing Order & Related Anime
-                val relatedItems = currentDetails.relatedAnime.distinctBy { "${it.providerId}:${it.id}" }
+                val relatedItems = currentDetails.relatedAnime
+                    .ifEmpty { enrichment?.relatedAnime.orEmpty() }
+                    .distinctBy { "${it.providerId}:${it.id}" }
                 if (relatedItems.isNotEmpty()) {
                     item(key = "related_anime") {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1104,7 +1145,9 @@ fun DetailsScreen(
                 }
 
                 // Similar / Recommended Anime
-                val recommendedItems = currentDetails.recommendations.distinctBy { it.compositeKey }
+                val recommendedItems = currentDetails.recommendations
+                    .ifEmpty { enrichment?.recommendations.orEmpty() }
+                    .distinctBy { it.compositeKey }
                 if (recommendedItems.isNotEmpty()) {
                     item(key = "recommendations") {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {

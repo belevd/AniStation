@@ -7,10 +7,12 @@ import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.EpisodeProgressEntity
 import com.anistation.tv.data.local.LibraryAnimeEntity
 import com.anistation.tv.data.local.SettingsStore
+import com.anistation.tv.data.remote.AniLibriaProvider
 import com.anistation.tv.data.remote.GitHubUpdateChecker
 import com.anistation.tv.data.remote.JikanAnimeMetadata
 import com.anistation.tv.data.remote.JikanMetadataService
 import com.anistation.tv.data.remote.ReleaseUpdateInfo
+import com.anistation.tv.data.remote.ShikimoriProvider
 import com.anistation.tv.data.remote.YummyAnimeProvider
 import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeIdentityLogic
@@ -21,8 +23,10 @@ import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeMetadataEnricher
 import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.GenreOption
+import com.anistation.tv.domain.model.RelatedAnimeItem
 import com.anistation.tv.domain.model.ScheduleEntry
 import com.anistation.tv.domain.model.StreamResolution
+import com.anistation.tv.domain.model.UnifiedCatalogLogic
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.model.YummyAccount
 import com.anistation.tv.domain.provider.AnimeProvider
@@ -43,6 +47,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -50,6 +55,26 @@ data class EpisodeCheckResult(
     val checkedCount: Int,
     val updatedTitlesCount: Int,
     val failedCount: Int,
+)
+
+data class UnifiedCatalogPage(
+    val items: List<AnimeItem>,
+    val sourceProviderId: String,
+    val usedFallback: Boolean = false,
+)
+
+data class UnifiedSearchResult(
+    val unifiedItems: List<AnimeItem>,
+    val resultsByProvider: Map<AnimeProvider, List<AnimeItem>>,
+)
+
+data class AggregatedDetailsEnrichment(
+    val extraGroups: List<EpisodeGroup> = emptyList(),
+    val connectedProviderIds: List<String> = emptyList(),
+    val enrichedItem: AnimeItem? = null,
+    val trailerUrl: String? = null,
+    val relatedAnime: List<RelatedAnimeItem> = emptyList(),
+    val recommendations: List<AnimeItem> = emptyList(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -339,11 +364,92 @@ class AnimeRepository(
         }
     }
 
+    /**
+     * Loads home shelves across all enabled providers and merges them into seamless,
+     * deduplicated unified shelves prioritized by YummyAnime -> AniLibria -> Shikimori (ADR-0011).
+     */
+    suspend fun loadUnifiedHomeSections(): List<CatalogSection> {
+        val rawSections = loadHomeSections(providerFilterId = null)
+        val canonicalMap = runCatching { identityStore.getCanonicalByProviderKeyMap() }.getOrDefault(emptyMap())
+        return UnifiedCatalogLogic.buildUnifiedHomeSections(
+            rawSections = rawSections,
+            canonicalByProviderKey = canonicalMap,
+        )
+    }
+
     suspend fun loadCatalog(providerId: String, page: Int, filter: CatalogFilter): List<AnimeItem> {
         val provider = registry.get(providerId) ?: return emptyList()
         val items = provider.getCatalog(page, filter)
         registerCatalogItemsAsync(items)
         return items
+    }
+
+    /**
+     * Loads a page of the unified catalog using the stable priority order (YummyAnime -> Shikimori -> AniLibria),
+     * transparently falling back to the next enabled provider if the primary catalog is temporarily unreachable.
+     */
+    suspend fun loadUnifiedCatalog(
+        page: Int,
+        filter: CatalogFilter,
+        preferredProviderId: String? = null,
+    ): UnifiedCatalogPage {
+        val enabled = settingsStore.current().enabledProviders
+        val ordered = UnifiedCatalogLogic.catalogBrowseOrder(registry.activeProviders(enabled))
+        val candidates = if (preferredProviderId != null && page > 0) {
+            // Keep pagination consistent with the provider that served page 0
+            listOfNotNull(ordered.firstOrNull { it.id == preferredProviderId }) +
+                ordered.filterNot { it.id == preferredProviderId }
+        } else {
+            ordered
+        }
+        if (candidates.isEmpty()) {
+            return UnifiedCatalogPage(items = emptyList(), sourceProviderId = YummyAnimeProvider.ID)
+        }
+
+        val errors = mutableListOf<Pair<AnimeProvider, Throwable>>()
+        for ((index, provider) in candidates.withIndex()) {
+            val res = runCatching { provider.getCatalog(page, filter) }
+            val err = res.exceptionOrNull()
+            if (err is CancellationException) throw err
+            if (res.isSuccess) {
+                val items = res.getOrThrow()
+                registerCatalogItemsAsync(items)
+                return UnifiedCatalogPage(
+                    items = items,
+                    sourceProviderId = provider.id,
+                    usedFallback = index > 0,
+                )
+            } else if (err != null) {
+                errors.add(provider to err)
+            }
+        }
+
+        val details = errors.joinToString("\n") { (provider, err) ->
+            val msg = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+            "${provider.displayName}: $msg"
+        }
+        throw IOException(
+            "Не удалось загрузить каталог ни из одного источника.\n$details",
+            errors.firstOrNull()?.second,
+        )
+    }
+
+    suspend fun getUnifiedGenres(preferredProviderId: String? = null): Pair<String, List<GenreOption>> {
+        val enabled = settingsStore.current().enabledProviders
+        val ordered = UnifiedCatalogLogic.catalogBrowseOrder(registry.activeProviders(enabled))
+        val candidates = if (preferredProviderId != null) {
+            listOfNotNull(ordered.firstOrNull { it.id == preferredProviderId }) +
+                ordered.filterNot { it.id == preferredProviderId }
+        } else {
+            ordered
+        }
+        for (provider in candidates) {
+            val genres = runCatching { provider.getGenres() }.getOrDefault(emptyList())
+            if (genres.isNotEmpty()) {
+                return provider.id to genres
+            }
+        }
+        return (candidates.firstOrNull()?.id ?: YummyAnimeProvider.ID) to emptyList()
     }
 
     suspend fun searchAll(query: String): Map<AnimeProvider, List<AnimeItem>> {
@@ -353,11 +459,36 @@ class AnimeRepository(
         return results
     }
 
+    /**
+     * Searches across all enabled providers and deduplicates matching titles into one seamless list.
+     */
+    suspend fun searchUnified(query: String): UnifiedSearchResult {
+        val byProvider = searchAll(query)
+        val canonicalMap = runCatching { identityStore.getCanonicalByProviderKeyMap() }.getOrDefault(emptyMap())
+        val orderedItems = byProvider.entries
+            .sortedBy { UnifiedCatalogLogic.catalogPresentationRank(it.key.id) }
+            .flatMap { it.value }
+        val unified = UnifiedCatalogLogic.deduplicateAnimeItems(
+            items = orderedItems,
+            canonicalByProviderKey = canonicalMap,
+        )
+        return UnifiedSearchResult(
+            unifiedItems = unified,
+            resultsByProvider = byProvider,
+        )
+    }
+
     suspend fun loadSchedule(): Map<Int, List<ScheduleEntry>> {
         val enabled = settingsStore.current().enabledProviders
         val schedule = registry.loadMergedSchedule(enabled)
         registerCatalogItemsAsync(schedule.values.flatten().map { it.item })
-        return schedule
+        val canonicalMap = runCatching { identityStore.getCanonicalByProviderKeyMap() }.getOrDefault(emptyMap())
+        return schedule.mapValues { (_, dayEntries) ->
+            UnifiedCatalogLogic.deduplicateScheduleEntries(
+                entries = dayEntries,
+                canonicalByProviderKey = canonicalMap,
+            )
+        }
     }
 
     suspend fun getGenres(providerId: String): List<GenreOption> {
@@ -373,6 +504,90 @@ class AnimeRepository(
             }
         }
         return matches
+    }
+
+    /**
+     * Aggregates playable episode groups and missing metadata (trailer, related, similar, external IDs)
+     * from all other enabled stream providers in parallel so the user sees all dubbings in a single card.
+     */
+    suspend fun loadAggregatedStreams(details: AnimeDetails): AggregatedDetailsEnrichment = coroutineScope {
+        val primaryItem = details.item
+        val matches = findAlternativeSources(primaryItem)
+        if (matches.isEmpty()) {
+            return@coroutineScope AggregatedDetailsEnrichment(
+                connectedProviderIds = listOf(primaryItem.providerId),
+            )
+        }
+
+        // ShikimoriProvider internally delegates episodes to YummyAnime/AniLibria; only fetch Shikimori
+        // details when we still need metadata (related / recommendations / trailer).
+        val needsShikiMetadata = details.relatedAnime.isEmpty() ||
+            details.recommendations.isEmpty() ||
+            details.trailerUrl.isNullOrBlank() ||
+            primaryItem.shikimoriId == null
+
+        val fetchedDetails = matches.mapNotNull { (provider, matchedItem) ->
+            val skipShikimori = provider.id == ShikimoriProvider.ID &&
+                !needsShikiMetadata &&
+                details.episodeGroups.isNotEmpty()
+            if (skipShikimori) {
+                null
+            } else {
+                async(Dispatchers.IO) {
+                    val loaded = withTimeoutOrNull(EXTRA_SOURCE_TIMEOUT_MS) {
+                        runCatching { provider.getAnimeDetails(matchedItem.id) }.getOrNull()
+                    }
+                    provider to loaded
+                }
+            }
+        }.awaitAll()
+
+        val extraGroups = mutableListOf<EpisodeGroup>()
+        val connectedProviders = linkedSetOf(primaryItem.providerId)
+        var mergedItem = primaryItem
+        var bestTrailer = details.trailerUrl
+        var bestRelated = details.relatedAnime
+        var bestRecommendations = details.recommendations
+
+        for ((provider, matchedItem) in matches) {
+            mergedItem = UnifiedCatalogLogic.mergeAnimeItems(mergedItem, matchedItem)
+            if (provider.id == AniLibriaProvider.ID || provider.id == YummyAnimeProvider.ID) {
+                connectedProviders.add(provider.id)
+            }
+        }
+
+        for ((provider, extraDetails) in fetchedDetails) {
+            if (extraDetails == null) continue
+            runCatching { identityStore.registerItem(extraDetails.item) }
+            mergedItem = UnifiedCatalogLogic.mergeAnimeItems(mergedItem, extraDetails.item)
+            if (bestTrailer.isNullOrBlank() && !extraDetails.trailerUrl.isNullOrBlank()) {
+                bestTrailer = extraDetails.trailerUrl
+            }
+            if (bestRelated.isEmpty() && extraDetails.relatedAnime.isNotEmpty()) {
+                bestRelated = extraDetails.relatedAnime
+            }
+            if (bestRecommendations.isEmpty() && extraDetails.recommendations.isNotEmpty()) {
+                bestRecommendations = extraDetails.recommendations
+            }
+            if (extraDetails.episodeGroups.isNotEmpty()) {
+                connectedProviders.add(provider.id)
+                val tagged = UnifiedCatalogLogic.tagEpisodeGroupsWithSource(
+                    groups = extraDetails.episodeGroups,
+                    providerId = provider.id,
+                )
+                extraGroups.addAll(tagged)
+            }
+        }
+
+        val propagatedExtra = EpisodeMetadataEnricher.propagateProviderEpisodeTitles(extraGroups)
+        AggregatedDetailsEnrichment(
+            extraGroups = propagatedExtra,
+            connectedProviderIds = connectedProviders.toList(),
+            enrichedItem = mergedItem.takeIf { it != primaryItem },
+            trailerUrl = bestTrailer,
+            relatedAnime = bestRelated,
+            recommendations = bestRecommendations,
+        )
     }
 
     suspend fun getAnimeDetails(providerId: String, animeId: String): AnimeDetails {
@@ -452,7 +667,11 @@ class AnimeRepository(
             }
         }
 
-        val propagatedGroups = EpisodeMetadataEnricher.propagateProviderEpisodeTitles(details.episodeGroups)
+        val taggedGroups = UnifiedCatalogLogic.tagEpisodeGroupsWithSource(
+            groups = details.episodeGroups,
+            providerId = details.item.providerId,
+        )
+        val propagatedGroups = EpisodeMetadataEnricher.propagateProviderEpisodeTitles(taggedGroups)
         val cachedJikan = details.item.shikimoriId?.takeIf { it > 0 }?.let { malId ->
             runCatching { jikanMetadataService.getCachedIfFresh(malId, requireTrailer = false, requireEpisodes = true) }.getOrNull()
         }
@@ -675,8 +894,14 @@ class AnimeRepository(
         backupManager.importJson(rawJson, mode)
 
     suspend fun resolveStream(providerId: String, episode: EpisodeSource): StreamResolution {
-        val provider = registry.get(providerId)
-            ?: return StreamResolution.Error("Источник $providerId не найден")
+        if (episode.directStreams.isNotEmpty()) {
+            return StreamResolution.Direct(episode.directStreams, episode.iframeUrl)
+        }
+        val effectiveProviderId = episode.sourceProviderId?.takeIf { it.isNotBlank() } ?: providerId
+        val provider = registry.get(effectiveProviderId)
+            ?: registry.get(providerId)
+            ?: registry.get(YummyAnimeProvider.ID)
+            ?: return StreamResolution.Error("Источник $effectiveProviderId не найден")
         return provider.resolveStream(episode)
     }
 
@@ -1286,5 +1511,6 @@ class AnimeRepository(
 
     companion object {
         private const val EPISODE_CHECK_COOLDOWN_MS = 15L * 60L * 1000L
+        private const val EXTRA_SOURCE_TIMEOUT_MS = 5_000L
     }
 }
