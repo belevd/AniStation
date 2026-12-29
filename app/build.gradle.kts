@@ -16,8 +16,8 @@ android {
         applicationId = "com.anistation.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 25
-        versionName = "1.11.1"
+        versionCode = 26
+        versionName = "1.11.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resValue("string", "search_suggest_authority", "com.anistation.tv.search")
