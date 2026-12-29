@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FastForward
@@ -84,12 +86,22 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -107,6 +119,10 @@ import com.anistation.tv.data.remote.EndpointDiagnostic
 import com.anistation.tv.data.remote.GitHubUpdateChecker
 import com.anistation.tv.data.remote.NetworkDiagnostics
 import com.anistation.tv.data.remote.NetworkHelper
+import com.anistation.tv.data.remote.ReleaseNoteItem
+import com.anistation.tv.data.remote.ReleaseNoteSpanStyle
+import com.anistation.tv.data.remote.ReleaseNotesDocument
+import com.anistation.tv.data.remote.ReleaseNotesFormatter
 import com.anistation.tv.data.remote.ReleaseUpdateInfo
 import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.player.AudioBoostPreset
@@ -148,6 +164,7 @@ private enum class ActiveSettingsDialog {
     WIFI_UPDATER_QR,
     BACKUP_QR,
     ONGOING_TRACKER_INTERVAL_PICKER,
+    RELEASE_NOTES,
 }
 
 private val QUALITY_OPTIONS = listOf(
@@ -304,6 +321,55 @@ fun AccountSettingsScreen(
         SettingsTabSelection.entries.associateWith { FocusRequester() }
     }
     val downloadUpdateFocusRequester = remember { FocusRequester() }
+    val releaseNotesButtonFocusRequester = remember { FocusRequester() }
+
+    fun startApkDownloadAndInstall(info: ReleaseUpdateInfo) {
+        val downloadUrl = info.apkDownloadUrl?.takeIf { it.isNotBlank() } ?: return
+        if (isDownloadingUpdate) return
+        scope.launch {
+            isDownloadingUpdate = true
+            downloadProgress = 0f
+            downloadProgressLabel = "Подключение к GitHub..."
+            updateError = null
+            updateStatus = null
+
+            val downloadResult = GitHubUpdateChecker.downloadApk(
+                downloadUrl = downloadUrl,
+                cacheDir = context.cacheDir,
+                fileName = info.apkFileName ?: "AniStation-${info.latestTag}.apk",
+                expectedSizeBytes = info.apkSizeBytes,
+                onProgress = { downloaded, total ->
+                    val dlMb = downloaded / (1024.0 * 1024.0)
+                    val label = if (total > 0L) {
+                        val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                        val totMb = total / (1024.0 * 1024.0)
+                        String.format(Locale.US, "Загрузка %d%% (%.1f / %.1f МБ)", pct, dlMb, totMb)
+                    } else {
+                        String.format(Locale.US, "Загружено %.1f МБ...", dlMb)
+                    }
+                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.35f
+                    scope.launch {
+                        downloadProgress = frac
+                        downloadProgressLabel = label
+                    }
+                },
+            )
+
+            isDownloadingUpdate = false
+            downloadResult
+                .onSuccess { apkFile ->
+                    updateStatus = "APK ${info.latestTag} загружен, запускаем системный установщик..."
+                    CompanionAuthServer.launchApkInstaller(context, apkFile)
+                        .onFailure { err ->
+                            updateStatus = null
+                            updateError = "Не удалось открыть установщик: ${err.message}"
+                        }
+                }
+                .onFailure { err ->
+                    updateError = "Ошибка загрузки с GitHub: ${err.message}"
+                }
+        }
+    }
 
     LaunchedEffect(state.selectedTab, state.focusDownloadUpdateOnEnter) {
         if (state.selectedTab == SettingsTabSelection.UPDATES && state.focusDownloadUpdateOnEnter) {
@@ -913,6 +979,18 @@ fun AccountSettingsScreen(
                             val sizeMb = info.apkSizeBytes?.takeIf { it > 0L }?.let { bytes ->
                                 String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0))
                             }
+                            val releaseNotesDoc = remember(info.notes) {
+                                ReleaseNotesFormatter.parse(info.notes)
+                            }
+                            val previewItems = remember(releaseNotesDoc) {
+                                releaseNotesDoc.sections
+                                    .flatMap { section -> section.items.map { item -> section.title to item } }
+                                    .take(3)
+                            }
+                            val remainingCount = (releaseNotesDoc.totalItemCount - previewItems.size).coerceAtLeast(0)
+                            val hasTruncatedPreview = remainingCount > 0 ||
+                                previewItems.any { (_, item) -> item.plainText.length > 130 }
+
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -920,23 +998,95 @@ fun AccountSettingsScreen(
                                     .background(AniColors.BgCard)
                                     .border(1.5.dp, AniColors.AccentEmerald.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
                                     .padding(18.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text(
-                                    text = buildString {
-                                        append("Новый релиз: ${info.latestTag}")
-                                        if (sizeMb != null) append(" • $sizeMb")
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = AniColors.AccentEmerald,
-                                )
-                                if (info.notes.isNotBlank()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SystemUpdate,
+                                            contentDescription = null,
+                                            tint = AniColors.AccentEmerald,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                        Text(
+                                            text = "Доступно обновление ${info.latestTag}",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AniColors.AccentEmerald,
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(AniColors.BgSurface)
+                                            .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(999.dp))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = buildString {
+                                                append("v${BuildConfig.VERSION_NAME} → ${info.latestTag}")
+                                                if (sizeMb != null) append(" • $sizeMb")
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = AniColors.TextSecondary,
+                                        )
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("updates_release_notes_preview")
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(AniColors.BgSurface.copy(alpha = 0.72f))
+                                        .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
                                     Text(
-                                        text = info.notes.take(280),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 4,
-                                        overflow = TextOverflow.Ellipsis,
+                                        text = "Что нового",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AniColors.TextMuted,
                                     )
+                                    if (releaseNotesDoc.hasContent) {
+                                        var lastRenderedSectionTitle: String? = null
+                                        previewItems.forEach { (sectionTitle, item) ->
+                                            if (sectionTitle != null && sectionTitle != lastRenderedSectionTitle) {
+                                                lastRenderedSectionTitle = sectionTitle
+                                                ReleaseNotesSectionTag(title = sectionTitle)
+                                            }
+                                            ReleaseNoteBulletRow(
+                                                item = item,
+                                                maxLines = 2,
+                                            )
+                                        }
+                                        if (hasTruncatedPreview) {
+                                            Text(
+                                                text = if (remainingCount > 0) {
+                                                    "Ещё изменений: +$remainingCount — нажмите «Что нового» для полного списка"
+                                                } else {
+                                                    "Нажмите «Что нового», чтобы прочитать описание целиком"
+                                                },
+                                                fontSize = 12.sp,
+                                                color = AniColors.TextMuted,
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "Исправления ошибок и улучшения стабильности приложения.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = AniColors.TextSecondary,
+                                        )
+                                    }
                                 }
 
                                 if (isDownloadingUpdate) {
@@ -963,67 +1113,50 @@ fun AccountSettingsScreen(
                                         }
                                     }
                                 } else if (!info.apkDownloadUrl.isNullOrBlank()) {
-                                    TvActionButton(
-                                        text = "Скачать и установить ${info.latestTag}",
-                                        icon = Icons.Rounded.SystemUpdate,
-                                        primary = true,
-                                        modifier = Modifier
-                                            .testTag("updates_download_install_button")
-                                            .focusRequester(downloadUpdateFocusRequester),
-                                        onClick = {
-                                            if (!isDownloadingUpdate) {
-                                                scope.launch {
-                                                    isDownloadingUpdate = true
-                                                    downloadProgress = 0f
-                                                    downloadProgressLabel = "Подключение к GitHub..."
-                                                    updateError = null
-                                                    updateStatus = null
-
-                                                    val downloadResult = GitHubUpdateChecker.downloadApk(
-                                                        downloadUrl = info.apkDownloadUrl,
-                                                        cacheDir = context.cacheDir,
-                                                        fileName = info.apkFileName ?: "AniStation-${info.latestTag}.apk",
-                                                        expectedSizeBytes = info.apkSizeBytes,
-                                                        onProgress = { downloaded, total ->
-                                                            val dlMb = downloaded / (1024.0 * 1024.0)
-                                                            val label = if (total > 0L) {
-                                                                val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                                                                val totMb = total / (1024.0 * 1024.0)
-                                                                String.format(Locale.US, "Загрузка %d%% (%.1f / %.1f МБ)", pct, dlMb, totMb)
-                                                            } else {
-                                                                String.format(Locale.US, "Загружено %.1f МБ...", dlMb)
-                                                            }
-                                                            val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.35f
-                                                            scope.launch {
-                                                                downloadProgress = frac
-                                                                downloadProgressLabel = label
-                                                            }
-                                                        },
-                                                    )
-
-                                                    isDownloadingUpdate = false
-                                                    downloadResult
-                                                        .onSuccess { apkFile ->
-                                                            updateStatus = "APK ${info.latestTag} загружен, запускаем системный установщик..."
-                                                            CompanionAuthServer.launchApkInstaller(context, apkFile)
-                                                                .onFailure { err ->
-                                                                    updateStatus = null
-                                                                    updateError = "Не удалось открыть установщик: ${err.message}"
-                                                                }
-                                                        }
-                                                        .onFailure { err ->
-                                                            updateError = "Ошибка загрузки с GitHub: ${err.message}"
-                                                        }
-                                                }
-                                            }
-                                        },
-                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        TvActionButton(
+                                            text = "Скачать и установить ${info.latestTag}",
+                                            icon = Icons.Rounded.SystemUpdate,
+                                            primary = true,
+                                            modifier = Modifier
+                                                .testTag("updates_download_install_button")
+                                                .focusRequester(downloadUpdateFocusRequester),
+                                            onClick = { startApkDownloadAndInstall(info) },
+                                        )
+                                        if (releaseNotesDoc.hasContent) {
+                                            TvActionButton(
+                                                text = "Что нового",
+                                                icon = Icons.Rounded.Description,
+                                                primary = false,
+                                                modifier = Modifier
+                                                    .testTag("updates_release_notes_button")
+                                                    .focusRequester(releaseNotesButtonFocusRequester),
+                                                onClick = { activeDialog = ActiveSettingsDialog.RELEASE_NOTES },
+                                            )
+                                        }
+                                    }
                                 } else {
-                                    Text(
-                                        text = "APK-файл ещё собирается в GitHub Actions — попробуйте проверить через пару минут или установите по Wi-Fi.",
-                                        color = AniColors.TextSecondary,
-                                        fontSize = 12.sp,
-                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "APK-файл ещё собирается в GitHub Actions — попробуйте проверить через пару минут или установите по Wi-Fi.",
+                                            color = AniColors.TextSecondary,
+                                            fontSize = 12.sp,
+                                        )
+                                        if (releaseNotesDoc.hasContent) {
+                                            TvActionButton(
+                                                text = "Что нового",
+                                                icon = Icons.Rounded.Description,
+                                                primary = false,
+                                                modifier = Modifier
+                                                    .testTag("updates_release_notes_button")
+                                                    .focusRequester(releaseNotesButtonFocusRequester),
+                                                onClick = { activeDialog = ActiveSettingsDialog.RELEASE_NOTES },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1064,8 +1197,8 @@ fun AccountSettingsScreen(
 
                     item(key = "updates_auto_check") {
                         SettingsToggleRow(
-                            title = "Автопроверка обновлений при запуске",
-                            subtitle = "Тихая фоновая проверка раз в сутки с индикатором в меню",
+                            title = "Автопроверка обновлений",
+                            subtitle = "Тихая фоновая проверка при запуске и раз в час с индикатором в меню",
                             icon = Icons.Rounded.Sync,
                             enabled = settings.autoCheckUpdates,
                             modifier = Modifier.testTag("settings_auto_check_updates_toggle"),
@@ -1483,6 +1616,36 @@ fun AccountSettingsScreen(
                 },
                 onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
             )
+        }
+
+        ActiveSettingsDialog.RELEASE_NOTES -> {
+            val info = effectiveUpdateInfo
+            if (info == null) {
+                activeDialog = ActiveSettingsDialog.NONE
+            } else {
+                val parsedDoc = remember(info.notes) { ReleaseNotesFormatter.parse(info.notes) }
+                val sizeMb = info.apkSizeBytes?.takeIf { it > 0L }?.let { bytes ->
+                    String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0))
+                }
+                ReleaseNotesDialog(
+                    releaseTag = info.latestTag,
+                    currentVersion = BuildConfig.VERSION_NAME,
+                    sizeLabel = sizeMb,
+                    document = parsedDoc,
+                    canInstallNow = !info.apkDownloadUrl.isNullOrBlank() && !isDownloadingUpdate,
+                    onInstallNow = {
+                        activeDialog = ActiveSettingsDialog.NONE
+                        startApkDownloadAndInstall(info)
+                    },
+                    onDismiss = {
+                        activeDialog = ActiveSettingsDialog.NONE
+                        scope.launch {
+                            withFrameNanos {}
+                            runCatching { releaseNotesButtonFocusRequester.requestFocus() }
+                        }
+                    },
+                )
+            }
         }
     }
 }
@@ -2683,6 +2846,261 @@ private fun RemoteLoginDialog(
                     )
                     TvActionButton(
                         text = "Отмена",
+                        onClick = onDismiss,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun releaseNotesSectionAccent(title: String): Color = when (title.lowercase()) {
+    "новое" -> AniColors.AccentEmerald
+    "исправления" -> AniColors.AccentCyan
+    "улучшения" -> AniColors.AccentGold
+    "удалено", "безопасность" -> AniColors.AccentCoral
+    else -> AniColors.AccentCoral
+}
+
+private fun ReleaseNoteItem.toAnnotatedString(): AnnotatedString = buildAnnotatedString {
+    spans.forEach { span ->
+        when (span.style) {
+            ReleaseNoteSpanStyle.NORMAL -> append(span.text)
+            ReleaseNoteSpanStyle.BOLD -> withStyle(
+                SpanStyle(
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            ) {
+                append(span.text)
+            }
+            ReleaseNoteSpanStyle.CODE -> withStyle(
+                SpanStyle(
+                    color = AniColors.AccentCyan,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium,
+                ),
+            ) {
+                append(span.text)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReleaseNotesSectionTag(title: String) {
+    val accent = releaseNotesSectionAccent(title)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(accent),
+        )
+        Text(
+            text = title,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            color = accent,
+        )
+    }
+}
+
+@Composable
+private fun ReleaseNoteBulletRow(
+    item: ReleaseNoteItem,
+    maxLines: Int = Int.MAX_VALUE,
+) {
+    val annotated = remember(item) { item.toAnnotatedString() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = if (item.isSubItem) 16.dp else 0.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = if (item.isSubItem) "◦" else "•",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Bold,
+            color = if (item.isSubItem) AniColors.TextMuted else AniColors.AccentCoral,
+        )
+        Text(
+            text = annotated,
+            style = MaterialTheme.typography.bodyMedium,
+            color = AniColors.TextSecondary,
+            lineHeight = 20.sp,
+            maxLines = maxLines,
+            overflow = if (maxLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun ReleaseNotesDialog(
+    releaseTag: String,
+    currentVersion: String,
+    sizeLabel: String?,
+    document: ReleaseNotesDocument,
+    canInstallNow: Boolean,
+    onInstallNow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val listState = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        val closeFocusRequester = remember { FocusRequester() }
+
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            runCatching { closeFocusRequester.requestFocus() }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(720.dp)
+                    .heightIn(max = 540.dp)
+                    .testTag("release_notes_dialog")
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (keyEvent.key) {
+                            Key.DirectionDown -> {
+                                if (listState.canScrollForward) {
+                                    scope.launch { listState.animateScrollBy(140f) }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            Key.DirectionUp -> {
+                                if (listState.canScrollBackward) {
+                                    scope.launch { listState.animateScrollBy(-140f) }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            else -> false
+                        }
+                    }
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Description,
+                            contentDescription = null,
+                            tint = AniColors.AccentEmerald,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Что нового в $releaseTag",
+                                style = MaterialTheme.typography.headlineSmall,
+                            )
+                            Text(
+                                text = buildString {
+                                    append("v$currentVersion → $releaseTag")
+                                    if (sizeLabel != null) append(" • $sizeLabel")
+                                },
+                                fontSize = 12.sp,
+                                color = AniColors.TextSecondary,
+                            )
+                        }
+                    }
+                    if (listState.canScrollForward || listState.canScrollBackward) {
+                        Text(
+                            text = "▲ / ▼ прокрутка",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AniColors.TextMuted,
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AniColors.BgCard)
+                        .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(14.dp)),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (!document.hasContent) {
+                        item(key = "notes_empty") {
+                            Text(
+                                text = "Исправления ошибок и улучшения стабильности приложения.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AniColors.TextSecondary,
+                            )
+                        }
+                    } else {
+                        document.sections.forEachIndexed { sectionIndex, section ->
+                            if (!section.title.isNullOrBlank()) {
+                                item(key = "sec_header_$sectionIndex") {
+                                    if (sectionIndex > 0) {
+                                        Spacer(Modifier.height(4.dp))
+                                    }
+                                    ReleaseNotesSectionTag(title = section.title)
+                                }
+                            }
+                            itemsIndexed(
+                                items = section.items,
+                                key = { itemIndex, _ -> "sec_${sectionIndex}_item_$itemIndex" },
+                            ) { _, item ->
+                                ReleaseNoteBulletRow(item = item)
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (canInstallNow) {
+                        TvActionButton(
+                            text = "Скачать и установить $releaseTag",
+                            icon = Icons.Rounded.SystemUpdate,
+                            primary = true,
+                            modifier = Modifier.testTag("release_notes_dialog_install"),
+                            onClick = onInstallNow,
+                        )
+                    }
+                    TvActionButton(
+                        text = "Закрыть",
+                        primary = !canInstallNow,
+                        modifier = Modifier
+                            .testTag("release_notes_dialog_close")
+                            .focusRequester(closeFocusRequester),
                         onClick = onDismiss,
                     )
                 }

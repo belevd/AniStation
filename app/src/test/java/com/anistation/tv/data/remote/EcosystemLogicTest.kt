@@ -119,17 +119,118 @@ class EcosystemLogicTest {
     }
 
     @Test
-    fun shouldRunSilentCheck_respectsToggleAnd24HourCooldown() {
+    fun shouldRunSilentCheck_respectsToggleStartupAnd1HourCooldown() {
         val now = 1_700_000_000_000L
+        val fiveMinutesMs = 5L * 60L * 1000L
         val oneHourMs = 60L * 60L * 1000L
-        val dayMs = GitHubUpdateChecker.AUTO_CHECK_INTERVAL_MS
 
+        assertEquals(oneHourMs, GitHubUpdateChecker.AUTO_CHECK_INTERVAL_MS)
         assertFalse(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = false, lastCheckAtMs = 0L, nowMs = now))
+        assertFalse(
+            GitHubUpdateChecker.shouldRunSilentCheck(
+                autoCheckEnabled = false,
+                lastCheckAtMs = 0L,
+                nowMs = now,
+                isAppStartup = true,
+            ),
+        )
         assertTrue(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = 0L, nowMs = now))
-        assertFalse(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = now - oneHourMs, nowMs = now))
-        assertFalse(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = now - (dayMs - 1L), nowMs = now))
-        assertTrue(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = now - dayMs, nowMs = now))
+        // Fresh app startup runs immediately even if a previous session checked 5 minutes ago
+        assertTrue(
+            GitHubUpdateChecker.shouldRunSilentCheck(
+                autoCheckEnabled = true,
+                lastCheckAtMs = now - fiveMinutesMs,
+                nowMs = now,
+                isAppStartup = true,
+            ),
+        )
+        // Within the same session, checks are throttled to once per hour
+        assertFalse(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = now - fiveMinutesMs, nowMs = now))
+        assertFalse(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = now - (oneHourMs - 1L), nowMs = now))
+        assertTrue(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = now - oneHourMs, nowMs = now))
         assertTrue(GitHubUpdateChecker.shouldRunSilentCheck(autoCheckEnabled = true, lastCheckAtMs = now + 10_000L, nowMs = now))
+    }
+
+    @Test
+    fun releaseNotesFormatter_stripsGitHubFullChangelogBoilerplate() {
+        val boilerplateOnly = "**Full Changelog**: https://github.com/belevd/AniStation/compare/v1.11.2...v1.11.3"
+        val doc = ReleaseNotesFormatter.parse(boilerplateOnly)
+        assertFalse(doc.hasContent)
+        assertFalse(ReleaseNotesFormatter.hasMeaningfulNotes(boilerplateOnly))
+        assertTrue(doc.sections.isEmpty())
+    }
+
+    @Test
+    fun releaseNotesFormatter_parsesKeepAChangelogMarkdownIntoCleanRussianSections() {
+        val markdown = """
+            ## [1.11.5] - 2026-12-30 (`versionCode = 29`)
+            ### Added
+            - **Автопроверка обновлений**: тихая проверка при запуске и раз в час с настройкой `auto_check_updates` и [документацией](https://example.com/docs).
+              - Подпункт с *курсивом* и `PlayerView`
+
+            ### Fixed
+            - **Отображение списка изменений (`AccountSettingsScreen`)**: убраны сырые маркеры Markdown by @belevd in https://github.com/belevd/AniStation/pull/99
+
+            **Full Changelog**: https://github.com/belevd/AniStation/compare/v1.11.4...v1.11.5
+        """.trimIndent()
+
+        val doc = ReleaseNotesFormatter.parse(markdown)
+        assertTrue(doc.hasContent)
+        assertEquals(2, doc.sections.size)
+        assertEquals("Новое", doc.sections[0].title)
+        assertEquals(2, doc.sections[0].items.size)
+        assertFalse(doc.sections[0].items[0].isSubItem)
+        assertTrue(doc.sections[0].items[1].isSubItem)
+        assertEquals(
+            "Автопроверка обновлений: тихая проверка при запуске и раз в час с настройкой auto_check_updates и документацией.",
+            doc.sections[0].items[0].plainText,
+        )
+        assertTrue(
+            doc.sections[0].items[0].spans.any {
+                it.style == ReleaseNoteSpanStyle.BOLD && it.text == "Автопроверка обновлений"
+            },
+        )
+        assertTrue(
+            doc.sections[0].items[0].spans.any {
+                it.style == ReleaseNoteSpanStyle.CODE && it.text == "auto_check_updates"
+            },
+        )
+
+        assertEquals("Исправления", doc.sections[1].title)
+        assertEquals(1, doc.sections[1].items.size)
+        val fixedPlain = doc.sections[1].items[0].plainText
+        assertEquals("Отображение списка изменений (AccountSettingsScreen): убраны сырые маркеры Markdown", fixedPlain)
+        assertFalse(fixedPlain.contains("**"))
+        assertFalse(fixedPlain.contains("`"))
+        assertFalse(fixedPlain.contains("http"))
+    }
+
+    @Test
+    fun releaseNotesFormatter_extractsMatchingVersionSectionFromChangelogMd() {
+        val changelog = """
+            # Changelog
+
+            ## [Unreleased]
+
+            ## [1.11.4] - 2026-12-30 (`versionCode = 28`)
+            ### Fixed
+            - **Автофокус на плашке автоперехода**: исправлен фокус пульта.
+
+            ## [1.11.3] - 2026-12-29 (`versionCode = 27`)
+            ### Changed
+            - **Упрощено улучшение видео**: один лёгкий шейдер.
+        """.trimIndent()
+
+        val v1114 = ReleaseNotesFormatter.extractVersionSectionFromChangelog(changelog, "1.11.4")
+        assertNotNull(v1114)
+        assertTrue(v1114!!.contains("Автофокус на плашке автоперехода"))
+        assertFalse(v1114.contains("Упрощено улучшение видео"))
+
+        val v1113 = ReleaseNotesFormatter.extractVersionSectionFromChangelog(changelog, "v1.11.3")
+        assertNotNull(v1113)
+        assertTrue(v1113!!.contains("Упрощено улучшение видео"))
+
+        assertNull(ReleaseNotesFormatter.extractVersionSectionFromChangelog(changelog, "9.9.9"))
     }
 
     @Test
