@@ -111,3 +111,27 @@ data class JikanAnimeCacheEntity(
     val hasEpisodesData: Boolean = false,
     val fetchedAtMs: Long = 0L,
 )
+
+/**
+ * Cross-provider identity map linking provider-specific `(providerId, animeId)` pairs
+ * to a single `canonicalId` (e.g. `shiki:52991`, `libria:frieren`, or `raw:yummy:123`) (ADR-0011).
+ */
+@Entity(
+    tableName = "anime_identity_link",
+    primaryKeys = ["providerId", "animeId"],
+    indices = [
+        Index(value = ["canonicalId"]),
+        Index(value = ["shikimoriId"]),
+        Index(value = ["anilibriaAlias"]),
+    ],
+)
+data class AnimeIdentityLinkEntity(
+    val providerId: String,
+    val animeId: String,
+    val canonicalId: String,
+    val shikimoriId: Int? = null,
+    val anilibriaAlias: String? = null,
+    val normalizedTitle: String = "",
+    val year: Int? = null,
+    val updatedAtMs: Long = 0L,
+)

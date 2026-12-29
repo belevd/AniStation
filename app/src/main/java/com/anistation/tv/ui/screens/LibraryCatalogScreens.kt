@@ -85,6 +85,7 @@ fun LibraryScreen(
     val history by repository.watchHistoryFlow.collectAsState(initial = emptyList())
     val allWatchStates by repository.allWatchStatesFlow.collectAsState(initial = emptyList())
     val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
+    val canonicalMap by repository.canonicalByProviderKeyFlow.collectAsState(initial = emptyMap())
 
     var syncStatus by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
@@ -95,33 +96,35 @@ fun LibraryScreen(
         LibraryTabSelection.entries.associateWith { FocusRequester() }
     }
 
-    val watchStateByKey = remember(allWatchStates) {
-        allWatchStates.associateBy { it.compositeKey }
+    val watchStateByKey = remember(allWatchStates, canonicalMap) {
+        LibraryLogic.indexWatchStatesByCanonicalOrKey(allWatchStates, canonicalMap)
     }
-    val libraryByKey = remember(allLibrary) {
-        allLibrary.associateBy { it.compositeKey }
+    val libraryByKey = remember(allLibrary, canonicalMap) {
+        LibraryLogic.indexLibraryByCanonicalOrKey(allLibrary, canonicalMap)
     }
     val tabCounts = remember(history, allLibrary) {
         LibraryLogic.computeTabCounts(history, allLibrary)
     }
-    val newEpisodesCountInTab = remember(state.selectedTab, history, allLibrary, watchStateByKey) {
-        LibraryLogic.countWithNewEpisodes(state.selectedTab, history, allLibrary, watchStateByKey)
+    val newEpisodesCountInTab = remember(state.selectedTab, history, allLibrary, watchStateByKey, canonicalMap) {
+        LibraryLogic.countWithNewEpisodes(state.selectedTab, history, allLibrary, watchStateByKey, canonicalMap)
     }
-    val filteredHistory = remember(history, libraryByKey, state.sort, state.onlyWithNewEpisodes) {
+    val filteredHistory = remember(history, libraryByKey, state.sort, state.onlyWithNewEpisodes, canonicalMap) {
         LibraryLogic.filterAndSortHistory(
             history = history,
             libraryByKey = libraryByKey,
             sort = state.sort,
             onlyWithNewEpisodes = state.onlyWithNewEpisodes,
+            canonicalByProviderKey = canonicalMap,
         )
     }
-    val filteredLibrary = remember(state.selectedTab, allLibrary, watchStateByKey, state.sort, state.onlyWithNewEpisodes) {
+    val filteredLibrary = remember(state.selectedTab, allLibrary, watchStateByKey, state.sort, state.onlyWithNewEpisodes, canonicalMap) {
         LibraryLogic.filterAndSortLibrary(
             tab = state.selectedTab,
             allLibrary = allLibrary,
             watchStateByKey = watchStateByKey,
             sort = state.sort,
             onlyWithNewEpisodes = state.onlyWithNewEpisodes,
+            canonicalByProviderKey = canonicalMap,
         )
     }
 
@@ -346,7 +349,11 @@ fun LibraryScreen(
                         ) {
                             rowItems.forEach { entry ->
                                 val cardKey = "lib:${state.selectedTab.name}:${entry.compositeKey}"
-                                val newEps = watchStateByKey[entry.compositeKey]?.newEpisodesCount ?: 0
+                                val newEps = LibraryLogic.findWatchState(
+                                    entry = entry,
+                                    watchStateIndex = watchStateByKey,
+                                    canonicalByProviderKey = canonicalMap,
+                                )?.newEpisodesCount ?: 0
                                 AnimePosterCard(
                                     item = AnimeItem(
                                         providerId = entry.providerId,

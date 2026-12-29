@@ -69,6 +69,15 @@ interface WatchHistoryDao {
     @Query("UPDATE anime_watch_state SET isDismissedFromContinueWatching = :dismissed WHERE compositeKey = :compositeKey")
     suspend fun setDismissedFromContinueWatching(compositeKey: String, dismissed: Boolean)
 
+    @Query("UPDATE anime_watch_state SET isDismissedFromContinueWatching = :dismissed WHERE compositeKey IN (:compositeKeys)")
+    suspend fun setDismissedFromContinueWatchingByKeys(compositeKeys: List<String>, dismissed: Boolean)
+
+    @Query("SELECT * FROM anime_watch_state WHERE compositeKey IN (:compositeKeys)")
+    fun observeAnimeWatchStatesByKeys(compositeKeys: List<String>): Flow<List<AnimeWatchStateEntity>>
+
+    @Query("SELECT * FROM anime_watch_state WHERE compositeKey IN (:compositeKeys)")
+    suspend fun getAnimeWatchStatesByKeys(compositeKeys: List<String>): List<AnimeWatchStateEntity>
+
     @Query("SELECT * FROM anime_watch_state WHERE compositeKey = :compositeKey LIMIT 1")
     suspend fun getAnimeWatchState(compositeKey: String): AnimeWatchStateEntity?
 
@@ -84,6 +93,9 @@ interface WatchHistoryDao {
     @Query("DELETE FROM anime_watch_state WHERE compositeKey = :compositeKey")
     suspend fun deleteAnimeWatchState(compositeKey: String)
 
+    @Query("DELETE FROM anime_watch_state WHERE compositeKey IN (:compositeKeys)")
+    suspend fun deleteAnimeWatchStatesByKeys(compositeKeys: List<String>)
+
     @Query("DELETE FROM anime_watch_state WHERE profileId = :profileId")
     suspend fun deleteWatchStatesForProfile(profileId: String)
 
@@ -93,8 +105,14 @@ interface WatchHistoryDao {
     @Query("SELECT * FROM episode_progress WHERE compositeKey = :compositeKey")
     fun observeEpisodeProgress(compositeKey: String): Flow<List<EpisodeProgressEntity>>
 
+    @Query("SELECT * FROM episode_progress WHERE compositeKey IN (:compositeKeys)")
+    fun observeEpisodeProgressByKeys(compositeKeys: List<String>): Flow<List<EpisodeProgressEntity>>
+
     @Query("SELECT * FROM episode_progress WHERE compositeKey = :compositeKey")
     suspend fun getEpisodeProgressList(compositeKey: String): List<EpisodeProgressEntity>
+
+    @Query("SELECT * FROM episode_progress WHERE compositeKey IN (:compositeKeys)")
+    suspend fun getEpisodeProgressListByKeys(compositeKeys: List<String>): List<EpisodeProgressEntity>
 
     @Query("SELECT * FROM episode_progress ORDER BY updatedAtMs DESC")
     suspend fun getAllEpisodeProgress(): List<EpisodeProgressEntity>
@@ -110,6 +128,9 @@ interface WatchHistoryDao {
 
     @Query("DELETE FROM episode_progress WHERE compositeKey = :compositeKey")
     suspend fun deleteEpisodeProgress(compositeKey: String)
+
+    @Query("DELETE FROM episode_progress WHERE compositeKey IN (:compositeKeys)")
+    suspend fun deleteEpisodeProgressByKeys(compositeKeys: List<String>)
 
     @Query("DELETE FROM episode_progress WHERE profileId = :profileId")
     suspend fun deleteEpisodeProgressForProfile(profileId: String)
@@ -159,8 +180,14 @@ interface LibraryDao {
     @Query("SELECT * FROM library_anime WHERE compositeKey = :compositeKey LIMIT 1")
     fun observeEntry(compositeKey: String): Flow<LibraryAnimeEntity?>
 
+    @Query("SELECT * FROM library_anime WHERE compositeKey IN (:compositeKeys)")
+    fun observeEntriesByKeys(compositeKeys: List<String>): Flow<List<LibraryAnimeEntity>>
+
     @Query("SELECT * FROM library_anime WHERE compositeKey = :compositeKey LIMIT 1")
     suspend fun getEntry(compositeKey: String): LibraryAnimeEntity?
+
+    @Query("SELECT * FROM library_anime WHERE compositeKey IN (:compositeKeys)")
+    suspend fun getEntriesByKeys(compositeKeys: List<String>): List<LibraryAnimeEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entity: LibraryAnimeEntity)
@@ -170,6 +197,9 @@ interface LibraryDao {
 
     @Query("DELETE FROM library_anime WHERE compositeKey = :compositeKey")
     suspend fun delete(compositeKey: String)
+
+    @Query("DELETE FROM library_anime WHERE compositeKey IN (:compositeKeys)")
+    suspend fun deleteByKeys(compositeKeys: List<String>)
 
     @Query("DELETE FROM library_anime WHERE profileId = :profileId")
     suspend fun deleteLibraryForProfile(profileId: String)
@@ -188,4 +218,52 @@ interface JikanCacheDao {
 
     @Query("DELETE FROM jikan_anime_cache WHERE malId = :malId")
     suspend fun deleteByMalId(malId: Int)
+}
+
+@Dao
+interface AnimeIdentityDao {
+    @Query("SELECT * FROM anime_identity_link")
+    fun observeAllLinks(): Flow<List<AnimeIdentityLinkEntity>>
+
+    @Query("SELECT * FROM anime_identity_link")
+    suspend fun getAllLinks(): List<AnimeIdentityLinkEntity>
+
+    @Query("SELECT * FROM anime_identity_link WHERE providerId = :providerId AND animeId = :animeId LIMIT 1")
+    suspend fun getLink(providerId: String, animeId: String): AnimeIdentityLinkEntity?
+
+    @Query("SELECT * FROM anime_identity_link WHERE canonicalId = :canonicalId")
+    suspend fun getLinksByCanonicalId(canonicalId: String): List<AnimeIdentityLinkEntity>
+
+    @Query("SELECT * FROM anime_identity_link WHERE shikimoriId = :shikimoriId")
+    suspend fun getLinksByShikimoriId(shikimoriId: Int): List<AnimeIdentityLinkEntity>
+
+    @Query("SELECT * FROM anime_identity_link WHERE anilibriaAlias = :alias")
+    suspend fun getLinksByAnilibriaAlias(alias: String): List<AnimeIdentityLinkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: AnimeIdentityLinkEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(entities: List<AnimeIdentityLinkEntity>)
+
+    @Query(
+        """
+        UPDATE anime_identity_link
+        SET canonicalId = :newCanonicalId,
+            shikimoriId = COALESCE(shikimoriId, :shikimoriId),
+            anilibriaAlias = COALESCE(anilibriaAlias, :anilibriaAlias),
+            updatedAtMs = CASE WHEN :updatedAtMs > updatedAtMs THEN :updatedAtMs ELSE updatedAtMs END
+        WHERE canonicalId = :oldCanonicalId
+        """,
+    )
+    suspend fun relinkCanonicalId(
+        oldCanonicalId: String,
+        newCanonicalId: String,
+        shikimoriId: Int?,
+        anilibriaAlias: String?,
+        updatedAtMs: Long,
+    )
+
+    @Query("DELETE FROM anime_identity_link")
+    suspend fun deleteAll()
 }

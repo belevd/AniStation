@@ -14,14 +14,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LibraryAnimeEntity::class,
         AnimeDubbingPreferenceEntity::class,
         JikanAnimeCacheEntity::class,
+        AnimeIdentityLinkEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun watchHistoryDao(): WatchHistoryDao
     abstract fun libraryDao(): LibraryDao
     abstract fun jikanCacheDao(): JikanCacheDao
+    abstract fun animeIdentityDao(): AnimeIdentityDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -102,12 +104,73 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `anime_identity_link` (
+                        `providerId` TEXT NOT NULL,
+                        `animeId` TEXT NOT NULL,
+                        `canonicalId` TEXT NOT NULL,
+                        `shikimoriId` INTEGER,
+                        `anilibriaAlias` TEXT,
+                        `normalizedTitle` TEXT NOT NULL,
+                        `year` INTEGER,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`providerId`, `animeId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_anime_identity_link_canonicalId` ON `anime_identity_link` (`canonicalId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_anime_identity_link_shikimoriId` ON `anime_identity_link` (`shikimoriId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_anime_identity_link_anilibriaAlias` ON `anime_identity_link` (`anilibriaAlias`)",
+                )
+                // Backfill existing Shikimori records into canonical shiki:<id> links safely.
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `anime_identity_link` (
+                        `providerId`, `animeId`, `canonicalId`, `shikimoriId`,
+                        `anilibriaAlias`, `normalizedTitle`, `year`, `updatedAtMs`
+                    )
+                    SELECT `providerId`, `animeId`, 'shiki:' || `animeId`, CAST(`animeId` AS INTEGER),
+                           NULL, lower(`title`), NULL, `updatedAtMs`
+                    FROM `anime_watch_state`
+                    WHERE `providerId` = 'shikimori' AND CAST(`animeId` AS INTEGER) > 0
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `anime_identity_link` (
+                        `providerId`, `animeId`, `canonicalId`, `shikimoriId`,
+                        `anilibriaAlias`, `normalizedTitle`, `year`, `updatedAtMs`
+                    )
+                    SELECT `providerId`, `animeId`, 'shiki:' || `animeId`, CAST(`animeId` AS INTEGER),
+                           NULL, lower(`title`), `year`, `updatedAtMs`
+                    FROM `library_anime`
+                    WHERE `providerId` = 'shikimori' AND CAST(`animeId` AS INTEGER) > 0
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
             "anistation_tv.db",
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(
+                MIGRATION_1_2,
+                MIGRATION_2_3,
+                MIGRATION_3_4,
+                MIGRATION_4_5,
+                MIGRATION_5_6,
+                MIGRATION_6_7,
+            )
             .build()
     }
 }

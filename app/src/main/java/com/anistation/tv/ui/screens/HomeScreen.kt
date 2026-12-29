@@ -132,6 +132,7 @@ fun HomeScreen(
     val continueWatching by repository.continueWatchingFlow.collectAsState(initial = emptyList())
     val allWatchStates by repository.allWatchStatesFlow.collectAsState(initial = emptyList())
     val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
+    val canonicalMap by repository.canonicalByProviderKeyFlow.collectAsState(initial = emptyMap())
 
     val activeProviders = remember(settings.enabledProviders) {
         repository.registry.activeProviders(settings.enabledProviders)
@@ -151,6 +152,7 @@ fun HomeScreen(
         allWatchStates,
         allLibrary,
         state.sections,
+        canonicalMap,
     ) {
         HomeHeroLogic.buildHeroSlides(
             selectedProviderFilter = state.selectedProviderFilter,
@@ -158,6 +160,7 @@ fun HomeScreen(
             allWatchStates = allWatchStates,
             allLibrary = allLibrary,
             sections = state.sections,
+            canonicalByProviderKey = canonicalMap,
         )
     }
 

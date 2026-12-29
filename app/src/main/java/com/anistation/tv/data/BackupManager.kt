@@ -2,6 +2,7 @@ package com.anistation.tv.data
 
 import androidx.room.withTransaction
 import com.anistation.tv.data.local.AnimeDubbingPreferenceEntity
+import com.anistation.tv.data.local.AnimeIdentityLinkEntity
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.AppDatabase
 import com.anistation.tv.data.local.AppSettings
@@ -11,6 +12,7 @@ import com.anistation.tv.data.local.LocalProfile
 import com.anistation.tv.data.local.SettingsStore
 import com.anistation.tv.data.remote.DohProvider
 import com.anistation.tv.data.remote.NetworkHelper
+import com.anistation.tv.domain.model.AnimeIdentityLogic
 import com.anistation.tv.player.AudioBoostPreset
 import com.anistation.tv.player.DubbingPickerLogic
 import com.anistation.tv.player.DubbingQualityFilter
@@ -139,6 +141,18 @@ data class BackupDubbingPreference(
     val profileId: String = AppSettings.DEFAULT_PROFILE_ID,
 )
 
+@Serializable
+data class BackupIdentityLink(
+    val providerId: String,
+    val animeId: String,
+    val canonicalId: String,
+    val shikimoriId: Int? = null,
+    val anilibriaAlias: String? = null,
+    val normalizedTitle: String = "",
+    val year: Int? = null,
+    val updatedAtMs: Long = 0L,
+)
+
 /**
  * Versioned portable backup payload (#49).
  * Secret yummyani.me credentials (yummyAppToken, yummyUserToken, userId/nickname/avatar) are strictly excluded.
@@ -155,6 +169,7 @@ data class AniStationBackup(
     val episodeProgress: List<BackupEpisodeProgress> = emptyList(),
     val libraryEntries: List<BackupLibraryEntry> = emptyList(),
     val dubbingPreferences: List<BackupDubbingPreference> = emptyList(),
+    val identityLinks: List<BackupIdentityLink> = emptyList(),
 )
 
 @Serializable
@@ -200,6 +215,7 @@ class BackupManager(
         val episodeProgress = db.watchHistoryDao().getAllEpisodeProgress()
         val libraryEntries = db.libraryDao().getAllEntries()
         val dubbingPreferences = db.watchHistoryDao().getAllDubbingPreferences()
+        val identityLinks = db.animeIdentityDao().getAllLinks()
 
         return AniStationBackup(
             schemaVersion = CURRENT_BACKUP_SCHEMA_VERSION,
@@ -234,6 +250,7 @@ class BackupManager(
             episodeProgress = episodeProgress.map { it.toBackup() },
             libraryEntries = libraryEntries.map { it.toBackup() },
             dubbingPreferences = dubbingPreferences.map { it.toBackup() },
+            identityLinks = identityLinks.map { it.toBackup() },
         )
     }
 
@@ -308,10 +325,12 @@ class BackupManager(
             val importedEpisodes = backup.episodeProgress.filter { it.isValid() }.map { it.toEntity() }
             val importedLibrary = backup.libraryEntries.filter { it.isValid() }.map { it.toEntity() }
             val importedDubbings = backup.dubbingPreferences.filter { it.isValid() }.map { it.toEntity() }
+            val importedIdentityLinks = backup.identityLinks.filter { it.isValid() }.map { it.toEntity() }
 
             db.withTransaction {
                 val watchDao = db.watchHistoryDao()
                 val libraryDao = db.libraryDao()
+                val identityDao = db.animeIdentityDao()
 
                 when (mode) {
                     BackupImportMode.REPLACE -> {
@@ -319,11 +338,13 @@ class BackupManager(
                         watchDao.deleteAllEpisodeProgress()
                         watchDao.deleteAllDubbingPreferences()
                         libraryDao.deleteAllEntries()
+                        identityDao.deleteAll()
 
                         if (importedWatchStates.isNotEmpty()) watchDao.upsertWatchStates(importedWatchStates)
                         if (importedEpisodes.isNotEmpty()) watchDao.upsertEpisodeProgressList(importedEpisodes)
                         if (importedDubbings.isNotEmpty()) watchDao.upsertDubbingPreferences(importedDubbings)
                         if (importedLibrary.isNotEmpty()) libraryDao.upsertAll(importedLibrary)
+                        if (importedIdentityLinks.isNotEmpty()) identityDao.upsertAll(importedIdentityLinks)
                     }
 
                     BackupImportMode.MERGE -> {
@@ -381,6 +402,34 @@ class BackupManager(
                         }
                         if (dubToUpsert.isNotEmpty()) {
                             watchDao.upsertDubbingPreferences(dubToUpsert)
+                        }
+
+                        if (importedIdentityLinks.isNotEmpty()) {
+                            val existingLinksByKey = identityDao.getAllLinks()
+                                .associateBy { it.providerId to it.animeId }
+                            val linksToUpsert = importedIdentityLinks.mapNotNull { imported ->
+                                val local = existingLinksByKey[imported.providerId to imported.animeId]
+                                if (local == null) {
+                                    imported
+                                } else {
+                                    val bestCanonical = AnimeIdentityLogic.preferredCanonicalId(
+                                        local.canonicalId,
+                                        imported.canonicalId,
+                                    )
+                                    val merged = local.copy(
+                                        canonicalId = bestCanonical,
+                                        shikimoriId = local.shikimoriId ?: imported.shikimoriId,
+                                        anilibriaAlias = local.anilibriaAlias ?: imported.anilibriaAlias,
+                                        normalizedTitle = local.normalizedTitle.ifBlank { imported.normalizedTitle },
+                                        year = local.year ?: imported.year,
+                                        updatedAtMs = maxOf(local.updatedAtMs, imported.updatedAtMs),
+                                    )
+                                    if (merged != local) merged else null
+                                }
+                            }
+                            if (linksToUpsert.isNotEmpty()) {
+                                identityDao.upsertAll(linksToUpsert)
+                            }
                         }
                     }
                 }
@@ -467,6 +516,9 @@ private fun BackupLibraryEntry.isValid(): Boolean =
 
 private fun BackupDubbingPreference.isValid(): Boolean =
     compositeKey.isNotBlank() && providerId.isNotBlank() && animeId.isNotBlank()
+
+private fun BackupIdentityLink.isValid(): Boolean =
+    providerId.isNotBlank() && animeId.isNotBlank() && canonicalId.isNotBlank()
 
 private fun AnimeWatchStateEntity.toBackup() = BackupWatchState(
     compositeKey = compositeKey,
@@ -584,4 +636,26 @@ private fun BackupDubbingPreference.toEntity() = AnimeDubbingPreferenceEntity(
     playerName = playerName,
     updatedAtMs = updatedAtMs,
     profileId = profileId.trim().ifBlank { AppSettings.DEFAULT_PROFILE_ID },
+)
+
+private fun AnimeIdentityLinkEntity.toBackup() = BackupIdentityLink(
+    providerId = providerId,
+    animeId = animeId,
+    canonicalId = canonicalId,
+    shikimoriId = shikimoriId,
+    anilibriaAlias = anilibriaAlias,
+    normalizedTitle = normalizedTitle,
+    year = year,
+    updatedAtMs = updatedAtMs,
+)
+
+private fun BackupIdentityLink.toEntity() = AnimeIdentityLinkEntity(
+    providerId = providerId.trim(),
+    animeId = animeId.trim(),
+    canonicalId = canonicalId.trim(),
+    shikimoriId = shikimoriId?.takeIf { it > 0 },
+    anilibriaAlias = AnimeIdentityLogic.normalizeAlias(anilibriaAlias),
+    normalizedTitle = normalizedTitle.trim(),
+    year = year,
+    updatedAtMs = updatedAtMs,
 )
