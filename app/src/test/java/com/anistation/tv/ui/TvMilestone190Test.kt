@@ -28,6 +28,7 @@ import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.player.InPlayerEpisodeDrawer
+import com.anistation.tv.player.PlayerNextEpisodeCountdownCard
 import com.anistation.tv.testing.TestTvHarness
 import com.anistation.tv.ui.navigation.DetailsScreenState
 import com.anistation.tv.ui.navigation.SettingsTabSelection
@@ -407,5 +408,66 @@ class TvMilestone190Test {
                 .fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("player_episode_current_badge_2", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun playerNextEpisodeCountdownCard_autoFocusesPlayNow_andSwitchesToCancelViaDpadRight() {
+        var playNowCount = 0
+        var cancelCount = 0
+        var movedDownCount = 0
+        val nextEp = EpisodeSource("e3", 3.0, "3")
+
+        composeRule.setContent {
+            AniStationTheme {
+                PlayerNextEpisodeCountdownCard(
+                    countdownSec = 5,
+                    isSleepStopNext = false,
+                    nextEpisode = nextEp,
+                    animeTitle = "Фрирен",
+                    otherTitles = emptyList(),
+                    skipFillers = false,
+                    onMoveDown = { movedDownCount++ },
+                    onPlayNow = { playNowCount++ },
+                    onCancel = { cancelCount++ },
+                )
+            }
+        }
+
+        // Card auto-focuses "Включить сейчас" immediately on appear
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("player_countdown_play_now").fetchSemanticsNodes().isNotEmpty() &&
+                runCatching {
+                    composeRule.onNodeWithTag("player_countdown_play_now").assertIsFocused()
+                    true
+                }.getOrDefault(false)
+        }
+
+        // DPAD_RIGHT moves focus cleanly to "Отмена"
+        composeRule.onNodeWithTag("player_countdown_play_now").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_RIGHT)),
+        )
+        composeRule.onNodeWithTag("player_countdown_play_now").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_RIGHT)),
+        )
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runCatching {
+                composeRule.onNodeWithTag("player_countdown_cancel").assertIsFocused()
+                true
+            }.getOrDefault(false)
+        }
+
+        // DPAD_DOWN invokes onMoveDown so user can reach player controls if desired
+        composeRule.onNodeWithTag("player_countdown_cancel").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_DOWN)),
+        )
+        composeRule.waitForIdle()
+        assertEquals(1, movedDownCount)
+
+        // Clicking Cancel and Play Now trigger respective callbacks
+        composeRule.onNodeWithTag("player_countdown_cancel").performClick()
+        composeRule.onNodeWithTag("player_countdown_play_now").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, cancelCount)
+        assertEquals(1, playNowCount)
     }
 }
