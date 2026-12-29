@@ -47,7 +47,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -320,18 +319,6 @@ fun TvActionButton(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 14.dp,
-                        shape = ButtonShape,
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(ButtonShape)
             .then(
                 if (focused) {
@@ -430,18 +417,6 @@ fun TvIconActionButton(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 14.dp,
-                        shape = CircleShape,
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(CircleShape)
             .then(
                 if (focused) {
@@ -499,18 +474,6 @@ fun TvChip(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 12.dp,
-                        shape = ChipShape,
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(ChipShape)
             .then(
                 if (focused) {

@@ -62,7 +62,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -1229,18 +1228,6 @@ private fun HeroPagerButton(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 12.dp,
-                        shape = CircleShape,
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(CircleShape)
             .then(
                 if (focused) {

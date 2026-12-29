@@ -33,7 +33,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -224,18 +223,6 @@ private fun DubbingCompactFilterChip(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 10.dp,
-                        shape = FilterChipShape,
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(FilterChipShape)
             .then(
                 if (focused) {
@@ -317,18 +304,6 @@ fun DubbingPickerEntryRow(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 12.dp,
-                        shape = PickerRowShape,
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(PickerRowShape)
             .then(
                 if (focused) {

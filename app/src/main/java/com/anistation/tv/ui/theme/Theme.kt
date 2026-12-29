@@ -21,7 +21,6 @@ object AniColors {
     // Single-Spotlight Focus (Kinopoisk TV style) tokens
     val FocusCoralStart = Color(0xFFFF4D6D)
     val FocusCoralEnd = Color(0xFFFF758F)
-    val FocusCoralGlow = Color(0x66FF4D6D)
     val FocusCoralBrush = Brush.linearGradient(
         colors = listOf(FocusCoralStart, FocusCoralEnd),
     )
