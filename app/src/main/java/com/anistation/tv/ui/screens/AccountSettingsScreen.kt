@@ -142,7 +142,6 @@ private enum class ActiveSettingsDialog {
     SUBTITLE_SIZE_PICKER,
     SUBTITLE_BG_PICKER,
     AUDIO_BOOST_PICKER,
-    VIDEO_ENHANCE_MODE_PICKER,
     VIDEO_ENHANCE_INTENSITY_PICKER,
     VIDEO_ENHANCE_MAX_SOURCE_PICKER,
     DOH_PICKER,
@@ -644,22 +643,25 @@ fun AccountSettingsScreen(
                     }
 
                     item(key = "player_video_enhance_mode") {
-                        SettingsActionRow(
-                            title = "Улучшение видео (Апскейл)",
-                            subtitle = "GPU-шейдеры чёткости и апскейла (отключаемо; качественное видео пропускается автоматически)",
+                        SettingsToggleRow(
+                            title = "Улучшение изображения",
+                            subtitle = "Мягкое повышение чёткости (видео в хорошем качестве пропускается автоматически)",
                             icon = Icons.Rounded.AutoAwesome,
-                            valueText = VideoEnhanceMode.formatSummary(currentEnhanceMode, currentEnhanceIntensity),
-                            valueAccent = currentEnhanceMode.isEnabled,
+                            enabled = currentEnhanceMode.isEnabled,
                             modifier = Modifier.testTag("settings_video_enhance_row"),
-                            onClick = { activeDialog = ActiveSettingsDialog.VIDEO_ENHANCE_MODE_PICKER },
+                            onToggle = {
+                                scope.launch {
+                                    repository.settingsStore.setVideoEnhanceMode(currentEnhanceMode.toggle())
+                                }
+                            },
                         )
                     }
 
                     if (currentEnhanceMode.isEnabled) {
                         item(key = "player_video_enhance_intensity") {
                             SettingsActionRow(
-                                title = "Интенсивность улучшения",
-                                subtitle = "Сила работы шейдера (можно плавно регулировать прямо во время просмотра)",
+                                title = "Интенсивность эффекта",
+                                subtitle = "Сила улучшения (можно плавно регулировать прямо во время просмотра)",
                                 icon = Icons.Rounded.Tune,
                                 valueText = "$currentEnhanceIntensity%",
                                 valueAccent = true,
@@ -1284,32 +1286,11 @@ fun AccountSettingsScreen(
             )
         }
 
-        ActiveSettingsDialog.VIDEO_ENHANCE_MODE_PICKER -> {
-            val currentMode = VideoEnhanceMode.fromStored(settings.videoEnhanceMode)
-            SettingsOptionPickerDialog(
-                title = "Улучшение видео (Апскейл)",
-                icon = Icons.Rounded.AutoAwesome,
-                options = VideoEnhanceMode.entries.map { mode ->
-                    PickerOption(
-                        value = mode,
-                        title = mode.labelRu,
-                        subtitle = mode.descriptionRu,
-                    )
-                },
-                selectedValue = currentMode,
-                onSelect = { mode ->
-                    activeDialog = ActiveSettingsDialog.NONE
-                    scope.launch { repository.settingsStore.setVideoEnhanceMode(mode) }
-                },
-                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
-            )
-        }
-
         ActiveSettingsDialog.VIDEO_ENHANCE_INTENSITY_PICKER -> {
             val currentIntensity = VideoEnhanceMode.sanitizeIntensity(settings.videoEnhanceIntensity)
             val intensityValues = (VideoEnhanceMode.MIN_INTENSITY..VideoEnhanceMode.MAX_INTENSITY step VideoEnhanceMode.INTENSITY_STEP).toList()
             SettingsOptionPickerDialog(
-                title = "Интенсивность улучшения",
+                title = "Интенсивность эффекта",
                 icon = Icons.Rounded.Tune,
                 options = intensityValues.map { pct ->
                     PickerOption(
@@ -1317,9 +1298,9 @@ fun AccountSettingsScreen(
                         title = "$pct%",
                         subtitle = when {
                             pct <= 30 -> "Мягкая деликатная коррекция"
-                            pct <= 60 -> "Сбалансированный режим (рекомендуется)"
-                            pct <= 80 -> "Выраженная чёткость и контуры"
-                            else -> "Максимальная интенсивность для сжатых потоков"
+                            pct <= 60 -> "Сбалансированный уровень (рекомендуется)"
+                            pct <= 80 -> "Выраженный эффект"
+                            else -> "Максимальная интенсивность"
                         },
                     )
                 },

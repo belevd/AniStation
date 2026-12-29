@@ -178,7 +178,7 @@ object VideoEnhanceLogic {
             return RuntimeStatus(
                 state = RuntimeState.AUTO_SKIPPED_HIGH_QUALITY,
                 panelBadgeText = "Автопропуск$resSuffix — уже хорошее качество",
-                settingsRowSubtitle = "Автопропуск$resSuffix • ${config.mode.shortLabel}",
+                settingsRowSubtitle = "Автопропуск$resSuffix",
                 debugHudText = "Автопропуск$resSuffix",
             )
         }
@@ -187,27 +187,22 @@ object VideoEnhanceLogic {
             return RuntimeStatus(
                 state = RuntimeState.COMPARE_ORIGINAL,
                 panelBadgeText = "Сравнение: оригинал (без обработки)",
-                settingsRowSubtitle = "${config.mode.shortLabel} • $intensity% (сравнение)",
+                settingsRowSubtitle = "Вкл • $intensity% (сравнение)",
                 debugHudText = "Оригинал (сравнение)",
             )
         }
 
-        val scaleSuffix = if (hasMeasuredDimensions) {
-            val (outW, outH) = computeOutputDimensions(activeVideoWidth, activeVideoHeight, config)
-            if (outH > activeVideoHeight || outW > activeVideoWidth) {
-                " • ${PlayerLogic.formatResolutionLabel(activeVideoHeight)}→${PlayerLogic.formatResolutionLabel(outH)}"
-            } else {
-                " • ${PlayerLogic.formatResolutionLabel(activeVideoHeight)}"
-            }
+        val resSuffix = if (hasMeasuredDimensions) {
+            " • ${PlayerLogic.formatResolutionLabel(activeVideoHeight)}"
         } else {
             ""
         }
 
         return RuntimeStatus(
             state = RuntimeState.ACTIVE,
-            panelBadgeText = "Активно: ${config.mode.shortLabel} $intensity%$scaleSuffix",
-            settingsRowSubtitle = "${config.mode.shortLabel} • $intensity%",
-            debugHudText = "${config.mode.shortLabel} $intensity%$scaleSuffix",
+            panelBadgeText = "Включено • $intensity%$resSuffix",
+            settingsRowSubtitle = "Вкл • $intensity%",
+            debugHudText = "Вкл $intensity%$resSuffix",
         )
     }
 }

@@ -1482,21 +1482,17 @@ class TvNavigationAndScreensTest {
         }
         assertTrue(composeRule.onAllNodesWithTag("settings_video_enhance_intensity_row").fetchSemanticsNodes().isEmpty())
 
-        // Enable Anime4K Fast from global Settings -> intensity & auto-skip threshold appear
+        // Enable Image Enhancement in 1 click from global Settings -> intensity & auto-skip threshold appear
         composeRule.onNodeWithTag("settings_video_enhance_row").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
-            composeRule.onAllNodesWithText("Аниме (Anime4K Fast)").fetchSemanticsNodes().isNotEmpty()
-        }
-        composeRule.onNodeWithText("Аниме (Anime4K Fast)").performClick()
-        composeRule.waitUntil(timeoutMillis = 3_000) {
-            runBlocking { harness.settingsStore.current().videoEnhanceMode == "anime4k_fast" }
+            runBlocking { harness.settingsStore.current().videoEnhanceMode == "on" }
         }
         composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithTag("settings_video_enhance_intensity_row").fetchSemanticsNodes().isNotEmpty() &&
                 composeRule.onAllNodesWithTag("settings_video_enhance_max_source_row").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Open Player -> Settings Drawer -> Video Enhancement Live Side Panel
+        // Open Player -> Settings Drawer -> Image Enhancement Live Side Panel
         showPlayer = true
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithText("Настройки").fetchSemanticsNodes().isNotEmpty()
@@ -1520,8 +1516,8 @@ class TvNavigationAndScreensTest {
             runBlocking { harness.settingsStore.current().videoEnhanceMaxSource == "1080p" }
         }
 
-        // Turn enhancement OFF -> intensity & threshold hide immediately and setting persists
-        composeRule.onNodeWithTag("player_video_enhance_mode_off").performClick()
+        // Turn enhancement OFF via single toggle -> intensity & threshold hide immediately and setting persists
+        composeRule.onNodeWithTag("player_video_enhance_toggle").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
             runBlocking { harness.settingsStore.current().videoEnhanceMode == "off" }
         }
