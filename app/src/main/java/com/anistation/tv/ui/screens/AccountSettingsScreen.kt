@@ -75,7 +75,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -1577,18 +1576,6 @@ private fun SettingsCategoryTab(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 12.dp,
-                        shape = RoundedCornerShape(12.dp),
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(RoundedCornerShape(12.dp))
             .then(
                 if (focused) {
@@ -1692,18 +1679,6 @@ private fun SettingsActionRow(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 12.dp,
-                        shape = RoundedCornerShape(16.dp),
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(RoundedCornerShape(16.dp))
             .then(
                 if (focused) {
@@ -1830,18 +1805,6 @@ private fun SettingsToggleRow(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 12.dp,
-                        shape = RoundedCornerShape(16.dp),
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(RoundedCornerShape(16.dp))
             .then(
                 if (focused) {
@@ -1984,18 +1947,6 @@ private fun SettingsProviderRow(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 12.dp,
-                        shape = RoundedCornerShape(16.dp),
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(RoundedCornerShape(16.dp))
             .then(
                 if (focused) {
@@ -2244,18 +2195,6 @@ private fun PickerOptionRow(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 10.dp,
-                        shape = RoundedCornerShape(14.dp),
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(RoundedCornerShape(14.dp))
             .then(
                 if (focused) {

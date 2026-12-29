@@ -51,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -427,18 +426,6 @@ private fun RailProfilePill(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 12.dp,
-                        shape = RoundedCornerShape(12.dp),
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(RoundedCornerShape(12.dp))
             .then(
                 if (focused) {
@@ -530,18 +517,6 @@ private fun NavRailItem(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 12.dp,
-                        shape = RoundedCornerShape(12.dp),
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(RoundedCornerShape(12.dp))
             .then(
                 if (focused) {

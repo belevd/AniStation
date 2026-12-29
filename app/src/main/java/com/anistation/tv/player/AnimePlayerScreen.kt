@@ -91,7 +91,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -3673,18 +3672,6 @@ private fun PlayerEpisodeDrawerRow(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 10.dp,
-                        shape = RoundedCornerShape(12.dp),
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(RoundedCornerShape(12.dp))
             .then(
                 if (focused) {
@@ -4216,12 +4203,6 @@ internal fun PlayerTimelineScrubBar(
                         modifier = Modifier
                             .offset(x = thumbX)
                             .size(thumbSize)
-                            .shadow(
-                                elevation = 10.dp,
-                                shape = CircleShape,
-                                ambientColor = AniColors.FocusCoralStart,
-                                spotColor = AniColors.FocusCoralStart,
-                            )
                             .clip(CircleShape)
                             .background(Color.White)
                             .border(3.dp, AniColors.FocusCoralStart, CircleShape),
@@ -4279,18 +4260,6 @@ private fun VideoEnhanceIntensityStepper(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 10.dp,
-                        shape = RoundedCornerShape(12.dp),
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(RoundedCornerShape(12.dp))
             .then(
                 if (focused) {
@@ -4492,18 +4461,6 @@ private fun PlayerSettingsRow(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused) {
-                    Modifier.shadow(
-                        elevation = 10.dp,
-                        shape = RoundedCornerShape(12.dp),
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(RoundedCornerShape(12.dp))
             .then(
                 if (focused) {
@@ -4594,18 +4551,6 @@ private fun PlayerIconButton(
                 scaleX = s
                 scaleY = s
             }
-            .then(
-                if (focused && enabled) {
-                    Modifier.shadow(
-                        elevation = 14.dp,
-                        shape = CircleShape,
-                        ambientColor = AniColors.FocusCoralStart,
-                        spotColor = AniColors.FocusCoralStart,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .clip(CircleShape)
             .then(
                 if (focused && enabled) {
