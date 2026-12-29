@@ -507,6 +507,7 @@ fun AnimePlayerScreen(
     val subtitleMenuFocus = remember { FocusRequester() }
     val sleepMenuFocus = remember { FocusRequester() }
     val sleepTriggeredFocus = remember { FocusRequester() }
+    val countdownPlayNowFocus = remember { FocusRequester() }
     val episodeDrawerFocus = remember { FocusRequester() }
     val settingsDrawerFocus = remember { FocusRequester() }
     val settingsDubbingFocus = remember { FocusRequester() }
@@ -1446,6 +1447,12 @@ fun AnimePlayerScreen(
         }
     }
 
+    val isCountdownVisible = nextEpisodeCountdown >= 0 &&
+        hasNextEpisode &&
+        !isAnyOverlayOpen &&
+        !useWebViewFallback &&
+        errorMessage == null
+
     // Safeguard: if a floating Skip Opening / Next Episode button disappears while focused (#24),
     // restore focus immediately to the active controls or root anchor so the remote never goes dead.
     LaunchedEffect(inOpeningWindow, showControls, isAnyOverlayOpen) {
@@ -1471,8 +1478,7 @@ fun AnimePlayerScreen(
             }
             focusRestoreSeq += 1
         }
-        val countdownVisible = nextEpisodeCountdown >= 0 && hasNextEpisode && !isAnyOverlayOpen
-        if (!countdownVisible && countdownCardFocused) {
+        if (!isCountdownVisible && countdownCardFocused) {
             countdownCardFocused = false
             if (showControls && !isAnyOverlayOpen) {
                 controlsFocusTarget = ControlsFocusTarget.PLAY_PAUSE
@@ -1550,6 +1556,7 @@ fun AnimePlayerScreen(
 
     LaunchedEffect(
         showControls,
+        isCountdownVisible,
         showQualityMenu,
         showVideoEnhanceMenu,
         showAudioBoostMenu,
@@ -1630,6 +1637,14 @@ fun AnimePlayerScreen(
                 }
                 controlsFocusTarget = ControlsFocusTarget.PLAY_PAUSE
             }
+            isCountdownVisible && !showControls -> {
+                withFrameNanos {}
+                val focused = runCatching { countdownPlayNowFocus.requestFocus() }.isSuccess
+                if (!focused) {
+                    withFrameNanos {}
+                    runCatching { countdownPlayNowFocus.requestFocus() }
+                }
+            }
             else -> {
                 withFrameNanos {}
                 runCatching { rootFocus.requestFocus() }
@@ -1686,7 +1701,9 @@ fun AnimePlayerScreen(
                     !showSettingsDrawer &&
                     !sleepTimerTriggered
 
-                if (!showControls && noModalOpen && !useWebViewFallback && errorMessage == null) {
+                // When the 2-button Next Episode countdown card is visible and controls are hidden,
+                // let Left/Right/OK navigate and activate its buttons normally instead of hijacking D-pad for quick-seek.
+                if (!showControls && noModalOpen && !useWebViewFallback && errorMessage == null && !isCountdownVisible) {
                     when (code) {
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             if (event.nativeKeyEvent.repeatCount > 0 && System.currentTimeMillis() - lastSeekEventTs < 220L) {
@@ -1824,7 +1841,7 @@ fun AnimePlayerScreen(
                 .testTag("player_root_focus")
                 .focusRequester(rootFocus)
                 .focusProperties {
-                    canFocus = !showControls && !isAnyOverlayOpen && errorMessage == null
+                    canFocus = !showControls && !isAnyOverlayOpen && errorMessage == null && !isCountdownVisible
                 }
                 .focusable(),
         )
@@ -2412,9 +2429,7 @@ fun AnimePlayerScreen(
 
         // 7. Auto-Play Next Episode Overlay (above OSD scrim)
         AnimatedVisibility(
-            visible = nextEpisodeCountdown >= 0 &&
-                hasNextEpisode &&
-                !isAnyOverlayOpen,
+            visible = isCountdownVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -2431,6 +2446,14 @@ fun AnimePlayerScreen(
                 animeTitle = request.anime.title,
                 otherTitles = allAltTitles,
                 skipFillers = settings.skipFillers,
+                playNowFocusRequester = countdownPlayNowFocus,
+                onMoveDown = {
+                    if (showControls) {
+                        touchControls(ControlsFocusTarget.TIMELINE)
+                    } else {
+                        touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                    }
+                },
                 onPlayNow = { advanceToNextPlayableEpisode(markCompleted = true) },
                 onCancel = {
                     nextEpisodeCountdown = -1
@@ -3481,6 +3504,7 @@ internal fun buildManualNextEpisodeButtonLabel(
     }
 }
 
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun PlayerNextEpisodeCountdownCard(
     countdownSec: Int,
@@ -3489,15 +3513,40 @@ internal fun PlayerNextEpisodeCountdownCard(
     animeTitle: String,
     otherTitles: List<String>,
     skipFillers: Boolean,
+    playNowFocusRequester: FocusRequester = remember { FocusRequester() },
+    onMoveDown: (() -> Unit)? = null,
     onPlayNow: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val cancelFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        val focused = runCatching { playNowFocusRequester.requestFocus() }.isSuccess
+        if (!focused) {
+            withFrameNanos {}
+            runCatching { playNowFocusRequester.requestFocus() }
+        }
+    }
+
     val warningSuffix = buildNextEpisodeWarningSuffix(nextEpisode, animeTitle, otherTitles, skipFillers)
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = Color(0xEE121624),
-        border = BorderStroke(1.5.dp, AniColors.AccentCoral),
-        modifier = Modifier.testTag("player_next_episode_card"),
+        border = BorderStroke(1.5.dp, AniColors.BorderSubtle),
+        modifier = Modifier
+            .testTag("player_next_episode_card")
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                    if (onMoveDown != null) {
+                        onMoveDown()
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            },
     ) {
         Column(modifier = Modifier.padding(20.dp)) {
             Text(
@@ -3520,20 +3569,44 @@ internal fun PlayerNextEpisodeCountdownCard(
                 modifier = Modifier.testTag("player_next_episode_title"),
             )
             Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.focusProperties {
+                    up = FocusRequester.Cancel
+                    down = FocusRequester.Cancel
+                },
+            ) {
                 TvActionButton(
                     text = if (isSleepStopNext) "Остановить сейчас" else "Включить сейчас",
                     primary = true,
+                    modifier = Modifier
+                        .focusRequester(playNowFocusRequester)
+                        .focusProperties {
+                            left = FocusRequester.Cancel
+                            right = cancelFocusRequester
+                            up = FocusRequester.Cancel
+                            down = FocusRequester.Cancel
+                        }
+                        .testTag("player_countdown_play_now"),
                     onClick = onPlayNow,
                 )
                 TvActionButton(
                     text = "Отмена",
+                    modifier = Modifier
+                        .focusRequester(cancelFocusRequester)
+                        .focusProperties {
+                            left = playNowFocusRequester
+                            right = FocusRequester.Cancel
+                            up = FocusRequester.Cancel
+                            down = FocusRequester.Cancel
+                        }
+                        .testTag("player_countdown_cancel"),
                     onClick = onCancel,
                 )
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "Назад — отмена",
+                text = "◀ ▶ выбор • OK подтвердить • Назад — отмена",
                 style = MaterialTheme.typography.bodySmall,
                 color = AniColors.TextSecondary,
             )
