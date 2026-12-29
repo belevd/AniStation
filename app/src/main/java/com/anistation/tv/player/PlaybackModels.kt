@@ -111,8 +111,8 @@ enum class SleepTimerMode(val labelRu: String, val durationMinutes: Int? = null,
 }
 
 /**
- * Real-time GPU video enhancement / upscaling modes powered by Media3 [androidx.media3.effect.GlEffect].
- * Tuned for Android TV / Yandex TV Station (Mali-G52/G57) 24fps anime playback.
+ * Real-time GPU image enhancement toggle powered by Media3 [androidx.media3.effect.GlEffect].
+ * Runs a single lightweight native-resolution 5-tap shader tuned for smooth 24fps/60fps TV playback.
  */
 enum class VideoEnhanceMode(
     val storedKey: String,
@@ -124,47 +124,30 @@ enum class VideoEnhanceMode(
 ) {
     OFF(
         storedKey = "off",
-        labelRu = "Выкл (оригинал)",
+        labelRu = "Выкл",
         shortLabel = "Выкл",
-        descriptionRu = "Нативный аппаратный вывод без нагрузки на GPU",
+        descriptionRu = "Нативный аппаратный вывод без обработки",
         shaderModeId = 0,
         upscalesSub1080p = false,
     ),
-    CAS_DEBAND(
-        storedKey = "cas_deband",
-        labelRu = "Чёткость (CAS + Deband)",
-        shortLabel = "Чёткость",
-        descriptionRu = "Чистит шум заливок и повышает чёткость без ореолов (минимальная нагрузка)",
+    ON(
+        storedKey = "on",
+        labelRu = "Вкл",
+        shortLabel = "Вкл",
+        descriptionRu = "Мягкое улучшение чёткости и чистка градиентов",
         shaderModeId = 1,
         upscalesSub1080p = false,
     ),
-    ANIME4K_FAST(
-        storedKey = "anime4k_fast",
-        labelRu = "Аниме (Anime4K Fast)",
-        shortLabel = "Аниме 4K",
-        descriptionRu = "Кубический апскейл 720p → 1080p, гладкие заливки и чёткие тёмные контуры",
-        shaderModeId = 2,
-        upscalesSub1080p = true,
-    ),
-    FSR_UPSCALE(
-        storedKey = "fsr",
-        labelRu = "Апскейл (FSR)",
-        shortLabel = "FSR",
-        descriptionRu = "Кубический апскейл 720p → 1080p, сглаживание лесенок и мягкий микроконтраст",
-        shaderModeId = 3,
-        upscalesSub1080p = true,
-    ),
     ;
 
-    val isEnabled: Boolean get() = this != OFF
+    val isEnabled: Boolean get() = this == ON
+
+    fun toggle(): VideoEnhanceMode = if (this == ON) OFF else ON
 
     /**
-     * Lower-cost fallback mode used if sustained frame drops are detected on weaker TV GPUs.
+     * Fallback mode used if sustained frame drops are detected on weaker TV GPUs.
      */
-    fun stepDownMode(): VideoEnhanceMode = when (this) {
-        FSR_UPSCALE, ANIME4K_FAST -> CAS_DEBAND
-        CAS_DEBAND, OFF -> OFF
-    }
+    fun stepDownMode(): VideoEnhanceMode = OFF
 
     companion object {
         const val MIN_INTENSITY = 10
@@ -172,9 +155,13 @@ enum class VideoEnhanceMode(
         const val INTENSITY_STEP = 10
         const val DEFAULT_INTENSITY = 50
 
-        fun fromStored(key: String?): VideoEnhanceMode {
-            val normalized = key?.trim()?.lowercase().orEmpty()
-            return entries.firstOrNull { it.storedKey == normalized } ?: OFF
+        /**
+         * Parses stored mode keys, transparently migrating legacy multi-mode values
+         * (`cas_deband`, `anime4k_fast`, `fsr`) to [ON].
+         */
+        fun fromStored(key: String?): VideoEnhanceMode = when (key?.trim()?.lowercase().orEmpty()) {
+            "on", "cas_deband", "anime4k_fast", "fsr" -> ON
+            else -> OFF
         }
 
         fun sanitizeIntensity(value: Int): Int {

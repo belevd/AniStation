@@ -486,7 +486,8 @@ class BackupManagerTest {
         assertTrue(settings.autoSkipOpening)
         assertTrue(settings.skipFillers)
         assertEquals(6, settings.audioBoostDb)
-        assertEquals("anime4k_fast", settings.videoEnhanceMode)
+        // Legacy multi-mode key ("anime4k_fast") migrates cleanly to simplified "on"
+        assertEquals("on", settings.videoEnhanceMode)
         assertEquals(70, settings.videoEnhanceIntensity)
         assertEquals("1080p", settings.videoEnhanceMaxSource)
         assertFalse(settings.ongoingTrackerEnabled)

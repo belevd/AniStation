@@ -783,7 +783,7 @@ fun AnimePlayerScreen(
             if (shouldAttachEffects) {
                 videoEnhanceFailedForSession = true
                 runCatching { exoPlayer.setVideoEffects(emptyList()) }
-                showToast("Улучшение видео не поддерживается устройством")
+                showToast("Улучшение изображения не поддерживается устройством")
             }
         }
         videoEnhanceWatchdog.reset(System.currentTimeMillis())
@@ -880,7 +880,7 @@ fun AnimePlayerScreen(
                     glEffectAttached = false
                     glEffectUpscaleTarget = false
                     scope.launch { repository.settingsStore.setVideoEnhanceMode(VideoEnhanceMode.OFF) }
-                    showToast("Улучшение видео не поддерживается устройством — отключено")
+                    showToast("Улучшение изображения не поддерживается устройством — отключено")
                     val stream = selectedStream
                     if (stream != null) {
                         val pos = exoPlayer.currentPosition.coerceAtLeast(positionMs)
@@ -941,13 +941,7 @@ fun AnimePlayerScreen(
                                 val nextMode = cfg.mode.stepDownMode()
                                 videoEnhanceWatchdog.reset(now)
                                 scope.launch { repository.settingsStore.setVideoEnhanceMode(nextMode) }
-                                showToast(
-                                    if (nextMode.isEnabled) {
-                                        "Пропуски кадров: режим снижен до «${nextMode.shortLabel}»"
-                                    } else {
-                                        "Пропуски кадров: улучшение видео отключено"
-                                    },
-                                )
+                                showToast("Пропуски кадров: улучшение изображения отключено")
                             }
                         }
                     }
@@ -2809,11 +2803,8 @@ fun AnimePlayerScreen(
             }
         }
 
-        // 12a. Live Translucent Video Enhancement / Upscaler Side Panel (leaves video visible for real-time tuning)
+        // 12a. Live Translucent Image Enhancement Side Panel (leaves video visible for real-time tuning)
         if (showVideoEnhanceMenu && !sleepTimerTriggered) {
-            val selectedModeIdx = VideoEnhanceMode.entries
-                .indexOf(currentVideoEnhanceMode)
-                .coerceAtLeast(0)
             val badgeAccent = when (runtimeEnhanceStatus.state) {
                 VideoEnhanceLogic.RuntimeState.ACTIVE -> AniColors.AccentEmerald
                 VideoEnhanceLogic.RuntimeState.AUTO_SKIPPED_HIGH_QUALITY -> AniColors.AccentCyan
@@ -2839,7 +2830,7 @@ fun AnimePlayerScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Улучшение видео", style = MaterialTheme.typography.headlineSmall)
+                        Text("Улучшение изображения", style = MaterialTheme.typography.headlineSmall)
                         TvActionButton(
                             text = "Закрыть",
                             onClick = {
@@ -2875,41 +2866,37 @@ fun AnimePlayerScreen(
                         modifier = Modifier
                             .weight(1f)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = "Режим обработки",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = AniColors.TextSecondary,
+                        PlayerSettingsRow(
+                            icon = Icons.Rounded.AutoAwesome,
+                            title = "Улучшение изображения",
+                            subtitle = if (currentVideoEnhanceMode.isEnabled) {
+                                "Включено • нажмите, чтобы выключить"
+                            } else {
+                                "Выключено • нажмите, чтобы включить"
+                            },
+                            active = currentVideoEnhanceMode.isEnabled,
+                            showChevron = false,
+                            modifier = Modifier
+                                .testTag("player_video_enhance_toggle")
+                                .focusRequester(videoEnhanceMenuFocus),
+                            onClick = {
+                                val nextMode = currentVideoEnhanceMode.toggle()
+                                videoEnhanceFailedForSession = false
+                                compareOriginalActive = false
+                                scope.launch { repository.settingsStore.setVideoEnhanceMode(nextMode) }
+                                showToast(
+                                    if (nextMode.isEnabled) {
+                                        "Улучшение изображения: Вкл"
+                                    } else {
+                                        "Улучшение изображения: Выкл"
+                                    },
+                                )
+                            },
                         )
-                        VideoEnhanceMode.entries.forEachIndexed { idx, mode ->
-                            val isSelected = mode == currentVideoEnhanceMode
-                            PlayerSettingsRow(
-                                icon = Icons.Rounded.AutoAwesome,
-                                title = mode.labelRu,
-                                subtitle = mode.descriptionRu,
-                                active = isSelected && mode.isEnabled,
-                                showChevron = false,
-                                modifier = Modifier
-                                    .testTag("player_video_enhance_mode_${mode.storedKey}")
-                                    .then(if (idx == selectedModeIdx) Modifier.focusRequester(videoEnhanceMenuFocus) else Modifier),
-                                onClick = {
-                                    videoEnhanceFailedForSession = false
-                                    compareOriginalActive = false
-                                    scope.launch { repository.settingsStore.setVideoEnhanceMode(mode) }
-                                    showToast(
-                                        if (mode.isEnabled) {
-                                            "Улучшение видео: ${mode.shortLabel}"
-                                        } else {
-                                            "Улучшение видео выключено"
-                                        },
-                                    )
-                                },
-                            )
-                        }
 
                         if (currentVideoEnhanceMode.isEnabled) {
-                            Spacer(Modifier.height(4.dp))
                             VideoEnhanceIntensityStepper(
                                 intensityPercent = currentVideoEnhanceIntensity,
                                 modifier = Modifier.testTag("player_video_enhance_intensity"),
@@ -3227,7 +3214,7 @@ fun AnimePlayerScreen(
 
                             PlayerSettingsRow(
                                 icon = Icons.Rounded.AutoAwesome,
-                                title = "Улучшение видео",
+                                title = "Улучшение изображения",
                                 subtitle = runtimeEnhanceStatus.settingsRowSubtitle,
                                 active = runtimeEnhanceStatus.state == VideoEnhanceLogic.RuntimeState.ACTIVE,
                                 showChevron = true,
@@ -4282,7 +4269,7 @@ private fun VideoEnhanceIntensityStepper(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Интенсивность",
+                text = "Интенсивность эффекта",
                 color = Color.White,
                 fontSize = 14.sp,
                 fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
@@ -4346,7 +4333,7 @@ internal fun PlayerDebugHudOverlay(
         DebugHudRow("Битрейт", stats.bitrateText)
         DebugHudRow("Кадры", stats.fpsAndDropsText)
         DebugHudRow("Буфер", stats.bufferText)
-        DebugHudRow("Апскейл", stats.videoEnhanceText)
+        DebugHudRow("Улучшение", stats.videoEnhanceText)
         DebugHudRow("Плеер", stats.playerExtractorText)
         DebugHudRow("CDN", stats.cdnDomainText)
     }
