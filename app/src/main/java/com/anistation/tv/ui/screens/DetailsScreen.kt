@@ -8,8 +8,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -77,16 +81,25 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.EpisodeProgressEntity
@@ -121,6 +134,7 @@ import com.anistation.tv.ui.components.providerShortName
 import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.navigation.DetailsScreenState
 import com.anistation.tv.ui.theme.AniColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
@@ -132,6 +146,7 @@ private enum class DetailsFocusTarget {
     PRIMARY_CTA,
     LIST_BUTTON,
     QUALITY_BUTTON,
+    DESCRIPTION_BUTTON,
     DUB_BUTTON,
     RANGE_BUTTON,
     JUMP_BUTTON,
@@ -144,9 +159,9 @@ private enum class DetailsHeroAction {
     LIST,
     FAVORITE,
     QUALITY,
+    DESCRIPTION,
     TRAILER,
-    DISMISS_CONTINUE,
-    RESTORE_CONTINUE,
+    CONTINUE_WATCHING_TOGGLE,
     RESET_PROGRESS,
 }
 
@@ -194,6 +209,7 @@ fun DetailsScreen(
     var showRangeDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var showJumpDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var showResetProgressDialog by remember(providerId, animeId) { mutableStateOf(false) }
+    var showDescriptionDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var jumpInput by remember(providerId, animeId) { mutableStateOf("") }
     var currentEpisodeColumns by remember { mutableIntStateOf(5) }
     var focusRestoreCounter by remember(savedState) { mutableIntStateOf(0) }
@@ -201,9 +217,11 @@ fun DetailsScreen(
     var focusedHeroAction by remember(providerId, animeId) { mutableStateOf<DetailsHeroAction?>(null) }
     var isActionRowFocused by remember(providerId, animeId) { mutableStateOf(false) }
 
+    val retryFocusRequester = remember(savedState) { FocusRequester() }
     val primaryCtaFocusRequester = remember(savedState) { FocusRequester() }
     val listButtonFocusRequester = remember(savedState) { FocusRequester() }
     val qualityButtonFocusRequester = remember(savedState) { FocusRequester() }
+    val descriptionButtonFocusRequester = remember(savedState) { FocusRequester() }
     val dubButtonFocusRequester = remember(savedState) { FocusRequester() }
     val rangeButtonFocusRequester = remember(savedState) { FocusRequester() }
     val jumpButtonFocusRequester = remember(savedState) { FocusRequester() }
@@ -224,7 +242,8 @@ fun DetailsScreen(
             !showJumpDialog &&
             !showDubbingDialog &&
             !showRangeDialog &&
-            !showResetProgressDialog,
+            !showResetProgressDialog &&
+            !showDescriptionDialog,
         onBack = onBack,
     )
 
@@ -384,17 +403,20 @@ fun DetailsScreen(
     // and auto-focus the primary Watch CTA immediately on fresh entry so D-pad never stalls.
     LaunchedEffect(isTopLayer, savedState.details != null) {
         if (!isTopLayer || savedState.details == null) return@LaunchedEffect
-        if (showListPicker || showQualityPicker || showDubbingDialog || showRangeDialog || showJumpDialog || showResetProgressDialog) {
+        if (showListPicker || showQualityPicker || showDubbingDialog || showRangeDialog || showJumpDialog || showResetProgressDialog || showDescriptionDialog) {
             return@LaunchedEffect
         }
         val targetKey = savedState.lastFocusedEpisodeKey
         if (targetKey != null) {
             withFrameNanos {}
-            val requester = episodeFocusRequesters[targetKey]
-            val focused = requester != null && runCatching { requester.requestFocus() }.isSuccess
+            var focused = episodeFocusRequesters[targetKey]?.let { req -> runCatching { req.requestFocus() }.isSuccess } == true
             if (!focused) {
                 withFrameNanos {}
-                runCatching { episodeFocusRequesters[targetKey]?.requestFocus() }
+                focused = episodeFocusRequesters[targetKey]?.let { req -> runCatching { req.requestFocus() }.isSuccess } == true
+            }
+            if (!focused) {
+                withFrameNanos {}
+                runCatching { primaryCtaFocusRequester.requestFocus() }
             }
         } else {
             withFrameNanos {}
@@ -406,19 +428,28 @@ fun DetailsScreen(
         }
     }
 
-    // When focus enters or stays in the hero action row, ensure the top poster & title are never clipped.
-    LaunchedEffect(
-        isActionRowFocused,
-        savedState.listState.firstVisibleItemIndex,
-        savedState.listState.firstVisibleItemScrollOffset,
-    ) {
+    // Auto-focus Retry button whenever DetailsScreen shows its error/not-found state.
+    LaunchedEffect(isTopLayer, errorMsg, savedState.details == null, isLoading) {
+        if (!isTopLayer || isLoading) return@LaunchedEffect
+        if (savedState.details == null || errorMsg != null) {
+            withFrameNanos {}
+            val focused = runCatching { retryFocusRequester.requestFocus() }.isSuccess
+            if (!focused) {
+                withFrameNanos {}
+                runCatching { retryFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    // When focus enters the hero action row, ensure the top poster & title are never clipped.
+    LaunchedEffect(isActionRowFocused) {
         if (isActionRowFocused && (savedState.listState.firstVisibleItemIndex > 0 || savedState.listState.firstVisibleItemScrollOffset > 0)) {
             withFrameNanos {}
             savedState.listState.animateScrollToItem(0, 0)
         }
     }
 
-    // Restore focus cleanly after closing picker/jump/reset dialogs
+    // Restore focus cleanly after closing picker/jump/reset/description dialogs
     LaunchedEffect(pendingFocusTarget) {
         val (target, _) = pendingFocusTarget ?: return@LaunchedEffect
         withFrameNanos {}
@@ -426,24 +457,54 @@ fun DetailsScreen(
             DetailsFocusTarget.PRIMARY_CTA -> runCatching { primaryCtaFocusRequester.requestFocus() }
             DetailsFocusTarget.LIST_BUTTON -> runCatching { listButtonFocusRequester.requestFocus() }
             DetailsFocusTarget.QUALITY_BUTTON -> runCatching { qualityButtonFocusRequester.requestFocus() }
-            DetailsFocusTarget.DUB_BUTTON -> runCatching { dubButtonFocusRequester.requestFocus() }
-            DetailsFocusTarget.RANGE_BUTTON -> runCatching { rangeButtonFocusRequester.requestFocus() }
-            DetailsFocusTarget.JUMP_BUTTON -> runCatching { jumpButtonFocusRequester.requestFocus() }
+            DetailsFocusTarget.DESCRIPTION_BUTTON -> {
+                val focused = runCatching { descriptionButtonFocusRequester.requestFocus() }.isSuccess
+                if (!focused) {
+                    runCatching { primaryCtaFocusRequester.requestFocus() }
+                }
+            }
+            DetailsFocusTarget.DUB_BUTTON -> {
+                val focused = runCatching { dubButtonFocusRequester.requestFocus() }.isSuccess
+                if (!focused) {
+                    runCatching { primaryCtaFocusRequester.requestFocus() }
+                }
+            }
+            DetailsFocusTarget.RANGE_BUTTON -> {
+                val focused = runCatching { rangeButtonFocusRequester.requestFocus() }.isSuccess
+                if (!focused) {
+                    val dubFocused = runCatching { dubButtonFocusRequester.requestFocus() }.isSuccess
+                    if (!dubFocused) runCatching { primaryCtaFocusRequester.requestFocus() }
+                }
+            }
+            DetailsFocusTarget.JUMP_BUTTON -> {
+                val focused = runCatching { jumpButtonFocusRequester.requestFocus() }.isSuccess
+                if (!focused) {
+                    val dubFocused = runCatching { dubButtonFocusRequester.requestFocus() }.isSuccess
+                    if (!dubFocused) runCatching { primaryCtaFocusRequester.requestFocus() }
+                }
+            }
             DetailsFocusTarget.RESET_BUTTON -> {
                 val focused = runCatching { resetButtonFocusRequester.requestFocus() }.isSuccess
                 if (!focused) {
-                    runCatching { dubButtonFocusRequester.requestFocus() }
+                    val dubFocused = runCatching { dubButtonFocusRequester.requestFocus() }.isSuccess
+                    if (!dubFocused) {
+                        runCatching { primaryCtaFocusRequester.requestFocus() }
+                    }
                 }
             }
             DetailsFocusTarget.LAST_EPISODE -> {
                 val targetKey = savedState.lastFocusedEpisodeKey
+                var focused = false
                 if (targetKey != null) {
-                    val requester = episodeFocusRequesters[targetKey]
-                    val focused = requester != null && runCatching { requester.requestFocus() }.isSuccess
+                    focused = episodeFocusRequesters[targetKey]?.let { req -> runCatching { req.requestFocus() }.isSuccess } == true
                     if (!focused) {
                         withFrameNanos {}
-                        runCatching { episodeFocusRequesters[targetKey]?.requestFocus() }
+                        focused = episodeFocusRequesters[targetKey]?.let { req -> runCatching { req.requestFocus() }.isSuccess } == true
                     }
+                }
+                if (!focused) {
+                    withFrameNanos {}
+                    runCatching { primaryCtaFocusRequester.requestFocus() }
                 }
             }
         }
@@ -469,13 +530,28 @@ fun DetailsScreen(
         val currentDetails = savedState.details
         if (currentDetails == null || errorMsg != null) {
             Column(
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 36.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(errorMsg ?: "Аниме не найдено", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    text = errorMsg ?: "Аниме не найдено",
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 640.dp),
+                )
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    TvActionButton("Повторить", icon = Icons.Rounded.Refresh, primary = true, onClick = { loadDetails() })
+                    TvActionButton(
+                        text = "Повторить",
+                        icon = Icons.Rounded.Refresh,
+                        primary = true,
+                        modifier = Modifier.focusRequester(retryFocusRequester),
+                        onClick = { loadDetails() },
+                    )
                     TvActionButton("Назад", icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onBack)
                 }
             }
@@ -534,39 +610,55 @@ fun DetailsScreen(
         val isFav = libraryEntry?.isFavorite ?: currentDetails.isFavorite
 
         // Compute smart primary CTA ("Continue Episode N" vs "Watch Episode 1"), respecting skipFillers (fillers + recaps)
-        val resumeIndex = remember(episodes, watchState, settings.skipFillers, item.title, allOtherTitles) {
-            val savedNum = watchState?.lastEpisodeNumber ?: return@remember 0
-            val found = episodes.indexOfFirst { it.numberLabel == savedNum }
+        val savedEpIndex = remember(episodes, watchState) {
+            val savedNum = watchState?.lastEpisodeNumber ?: return@remember -1
+            episodes.indexOfFirst { it.numberLabel == savedNum }
+        }
+        val resumeIndex = remember(episodes, watchState, savedEpIndex, settings.skipFillers, item.title, allOtherTitles) {
             when {
-                found < 0 -> 0
-                watchState?.isCompleted == true && found + 1 < episodes.size -> {
+                watchState == null || savedEpIndex < 0 -> 0
+                watchState!!.isCompleted && savedEpIndex + 1 < episodes.size -> {
                     PlayerLogic.findNextPlayableEpisodeIndex(
                         episodes = episodes,
-                        currentIndex = found,
+                        currentIndex = savedEpIndex,
                         skipFillers = settings.skipFillers,
                     ) { ep ->
                         EpisodeMetadataEnricher.resolveEpisodeTag(ep, item.title, allOtherTitles).shouldSkipWhenSkipFillersEnabled
-                    } ?: (found + 1).coerceAtMost((episodes.size - 1).coerceAtLeast(0))
+                    } ?: (savedEpIndex + 1).coerceAtMost((episodes.size - 1).coerceAtLeast(0))
                 }
-                else -> found
+                watchState!!.isCompleted && savedEpIndex == episodes.lastIndex -> 0
+                else -> savedEpIndex
             }
         }
-        val ctaLabel = remember(episodes, watchState, resumeIndex) {
+        val ctaLabel = remember(episodes, watchState, resumeIndex, savedEpIndex, savedState.isLoadingExtraSources) {
             val ep = episodes.getOrNull(resumeIndex)
             when {
-                ep == null -> "Нет доступных серий"
-                watchState == null -> "Смотреть • Серия ${ep.numberLabel}"
+                ep == null -> if (savedState.isLoadingExtraSources) "Ищем серии..." else "Нет доступных серий"
+                watchState == null || savedEpIndex < 0 -> "Смотреть • Серия ${ep.numberLabel}"
+                watchState!!.isCompleted && savedEpIndex == episodes.lastIndex ->
+                    "Смотреть заново • Серия ${episodes.first().numberLabel}"
                 watchState!!.isCompleted && ep.numberLabel != watchState!!.lastEpisodeNumber ->
                     "Следующая • Серия ${ep.numberLabel}"
                 else -> "Продолжить • Серия ${ep.numberLabel} (${formatTimeMs(watchState!!.positionMs)})"
             }
         }
 
-        // Background full-bleed artwork
+        // Background full-bleed artwork (downsampled to 720p to keep TV memory & decode fast)
         val backdropUrl = item.backdropUrl ?: item.posterUrl
-        if (backdropUrl.isNotBlank()) {
+        val backdropRequest = remember(context, backdropUrl) {
+            if (backdropUrl.isBlank()) {
+                null
+            } else {
+                ImageRequest.Builder(context)
+                    .data(backdropUrl)
+                    .size(1280, 720)
+                    .precision(Precision.INEXACT)
+                    .build()
+            }
+        }
+        if (backdropRequest != null) {
             AsyncImage(
-                model = backdropUrl,
+                model = backdropRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -578,7 +670,7 @@ fun DetailsScreen(
                 .background(
                     Brush.verticalGradient(
                         colorStops = arrayOf(
-                            0.0f to Color(0xBB090B12),
+                            0.0f to Color(0xCC090B12),
                             0.45f to Color(0xE8090B12),
                             0.85f to Color(0xFF090B12),
                         ),
@@ -597,11 +689,22 @@ fun DetailsScreen(
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val episodeColumns = calculateGridColumns(
                 maxWidth = maxWidth - 72.dp,
-                minCardWidth = 136.dp,
+                minCardWidth = 172.dp,
                 spacing = 12.dp,
             )
             SideEffect {
                 currentEpisodeColumns = episodeColumns
+            }
+
+            val relatedItems = remember(currentDetails.relatedAnime, enrichment?.relatedAnime) {
+                currentDetails.relatedAnime
+                    .ifEmpty { enrichment?.relatedAnime.orEmpty() }
+                    .distinctBy { "${it.providerId}:${it.id}" }
+            }
+            val recommendedItems = remember(currentDetails.recommendations, enrichment?.recommendations) {
+                currentDetails.recommendations
+                    .ifEmpty { enrichment?.recommendations.orEmpty() }
+                    .distinctBy { it.compositeKey }
             }
 
             LazyColumn(
@@ -620,7 +723,7 @@ fun DetailsScreen(
                         Text(
                             text = "Назад на пульте — вернуться",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = AniColors.TextMuted,
+                            color = AniColors.TextSecondary,
                         )
                     }
                 }
@@ -653,29 +756,49 @@ fun DetailsScreen(
                             )
                             currentDetails.otherTitles.firstOrNull()?.let { alt ->
                                 Spacer(Modifier.height(4.dp))
-                                Text(alt, style = MaterialTheme.typography.bodyMedium, color = AniColors.TextMuted)
+                                Text(
+                                    text = alt,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AniColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
 
                             Spacer(Modifier.height(10.dp))
-                            Row(
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 item.rating?.takeIf { it > 0.0 }?.let { r ->
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    ) {
                                         Icon(Icons.Rounded.Star, null, tint = AniColors.AccentGold, modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text(String.format(Locale.US, "%.2f", r), color = AniColors.AccentGold, fontWeight = FontWeight.Bold)
                                     }
                                 }
-                                item.year?.let { Text("$it г.", color = AniColors.TextPrimary) }
-                                item.status?.takeIf { it.isNotBlank() }?.let { Text("• $it", color = AniColors.TextSecondary) }
+                                item.year?.let {
+                                    Text("$it г.", color = AniColors.TextPrimary, modifier = Modifier.align(Alignment.CenterVertically))
+                                }
+                                item.status?.takeIf { it.isNotBlank() }?.let { rawStatus ->
+                                    val normalizedStatus = rawStatus.trim().replaceFirstChar { it.titlecase() }
+                                    Text("• $normalizedStatus", color = AniColors.TextSecondary, modifier = Modifier.align(Alignment.CenterVertically))
+                                }
                                 if (episodes.isNotEmpty()) {
-                                    Text("• ${episodes.size} сер.", color = AniColors.AccentCyan, fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "• ${episodes.size} сер.",
+                                        color = AniColors.AccentCyan,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    )
                                 }
                                 currentDetails.ageRating?.let {
                                     Box(
                                         modifier = Modifier
+                                            .align(Alignment.CenterVertically)
                                             .clip(RoundedCornerShape(6.dp))
                                             .background(AniColors.BgCard)
                                             .padding(horizontal = 8.dp, vertical = 2.dp),
@@ -690,10 +813,13 @@ fun DetailsScreen(
                                 Text(
                                     text = item.genres.joinToString(" • "),
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = AniColors.AccentCoral,
+                                    color = Color(0xFFCBD5E1),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
 
+                            val hasLongDescription = item.description.trim().length > 180
                             if (item.description.isNotBlank()) {
                                 Spacer(Modifier.height(10.dp))
                                 Text(
@@ -714,6 +840,11 @@ fun DetailsScreen(
                             }
                             val listActionCaption = activeListStatus?.let { "В списке: ${it.labelRu}" } ?: "Добавить в список"
                             val favActionCaption = if (isFav) "В избранном" else "Добавить в избранное"
+                            val currentWatch = watchState
+                            val isExcludedFromContinue = currentWatch != null && (
+                                currentWatch.isDismissedFromContinueWatching ||
+                                    activeListStatus == WatchListType.DROPPED
+                                )
 
                             FlowRow(
                                 modifier = Modifier.onFocusChanged { state ->
@@ -727,8 +858,9 @@ fun DetailsScreen(
                             ) {
                                 TvActionButton(
                                     text = ctaLabel,
-                                    icon = Icons.Rounded.PlayArrow,
+                                    icon = if (episodes.isEmpty()) null else Icons.Rounded.PlayArrow,
                                     primary = true,
+                                    muted = episodes.isEmpty(),
                                     modifier = Modifier
                                         .align(Alignment.CenterVertically)
                                         .focusRequester(primaryCtaFocusRequester)
@@ -788,6 +920,17 @@ fun DetailsScreen(
                                         showQualityPicker = true
                                     },
                                 )
+                                if (hasLongDescription) {
+                                    TvIconActionButton(
+                                        icon = Icons.Rounded.Description,
+                                        contentDescription = "Полное описание",
+                                        modifier = Modifier
+                                            .focusRequester(descriptionButtonFocusRequester)
+                                            .testTag("details_description_button"),
+                                        onFocused = { focusedHeroAction = DetailsHeroAction.DESCRIPTION },
+                                        onClick = { showDescriptionDialog = true },
+                                    )
+                                }
                                 if (trailerLaunchIntent != null) {
                                     TvIconActionButton(
                                         icon = Icons.Rounded.OndemandVideo,
@@ -803,46 +946,43 @@ fun DetailsScreen(
                                         },
                                     )
                                 }
-                                if (groups.isEmpty() && hasTitleProgress) {
+                                if (currentWatch != null && !currentWatch.isSeriesCompleted) {
+                                    TvIconActionButton(
+                                        icon = if (isExcludedFromContinue) Icons.Rounded.Restore else Icons.Rounded.VisibilityOff,
+                                        contentDescription = if (isExcludedFromContinue) {
+                                            "Вернуть в продолжение"
+                                        } else {
+                                            "Убрать из продолжения"
+                                        },
+                                        modifier = Modifier.testTag(
+                                            if (isExcludedFromContinue) {
+                                                "details_restore_continue_button"
+                                            } else {
+                                                "details_dismiss_continue_button"
+                                            },
+                                        ),
+                                        onFocused = { focusedHeroAction = DetailsHeroAction.CONTINUE_WATCHING_TOGGLE },
+                                        onClick = {
+                                            scope.launch {
+                                                if (isExcludedFromContinue) {
+                                                    repository.restoreToContinueWatching(item)
+                                                } else {
+                                                    repository.setDismissedFromContinueWatching(item.providerId, item.id, true)
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
+                                if (hasTitleProgress) {
                                     TvIconActionButton(
                                         icon = Icons.Rounded.DeleteSweep,
-                                        contentDescription = "Сбросить прогресс тайтла",
+                                        contentDescription = "Сбросить прогресс",
                                         modifier = Modifier
                                             .focusRequester(resetButtonFocusRequester)
                                             .testTag("details_reset_progress_button"),
                                         onFocused = { focusedHeroAction = DetailsHeroAction.RESET_PROGRESS },
                                         onClick = { showResetProgressDialog = true },
                                     )
-                                }
-                                val currentWatch = watchState
-                                if (currentWatch != null && !currentWatch.isSeriesCompleted) {
-                                    val isExcludedFromContinue = currentWatch.isDismissedFromContinueWatching ||
-                                        activeListStatus == WatchListType.DROPPED
-                                    if (!isExcludedFromContinue) {
-                                        TvIconActionButton(
-                                            icon = Icons.Rounded.VisibilityOff,
-                                            contentDescription = "Убрать из продолжения",
-                                            modifier = Modifier.testTag("details_dismiss_continue_button"),
-                                            onFocused = { focusedHeroAction = DetailsHeroAction.DISMISS_CONTINUE },
-                                            onClick = {
-                                                scope.launch {
-                                                    repository.setDismissedFromContinueWatching(item.providerId, item.id, true)
-                                                }
-                                            },
-                                        )
-                                    } else {
-                                        TvIconActionButton(
-                                            icon = Icons.Rounded.Restore,
-                                            contentDescription = "Вернуть в продолжение",
-                                            modifier = Modifier.testTag("details_restore_continue_button"),
-                                            onFocused = { focusedHeroAction = DetailsHeroAction.RESTORE_CONTINUE },
-                                            onClick = {
-                                                scope.launch {
-                                                    repository.restoreToContinueWatching(item)
-                                                }
-                                            },
-                                        )
-                                    }
                                 }
                             }
 
@@ -861,10 +1001,14 @@ fun DetailsScreen(
                                 DetailsHeroAction.LIST -> listActionCaption
                                 DetailsHeroAction.FAVORITE -> if (isFav) "В избранном • нажмите OK, чтобы убрать" else "Добавить в избранное"
                                 DetailsHeroAction.QUALITY -> qualityButtonText
+                                DetailsHeroAction.DESCRIPTION -> "Полное описание"
                                 DetailsHeroAction.TRAILER -> "Смотреть трейлер"
-                                DetailsHeroAction.DISMISS_CONTINUE -> "Убрать из «Продолжить просмотр»"
-                                DetailsHeroAction.RESTORE_CONTINUE -> "Вернуть в «Продолжить просмотр»"
-                                DetailsHeroAction.RESET_PROGRESS -> "Сбросить прогресс тайтла"
+                                DetailsHeroAction.CONTINUE_WATCHING_TOGGLE -> if (isExcludedFromContinue) {
+                                    "Вернуть в «Продолжить просмотр»"
+                                } else {
+                                    "Убрать из «Продолжить просмотр»"
+                                }
+                                DetailsHeroAction.RESET_PROGRESS -> "Сбросить прогресс"
                                 DetailsHeroAction.PRIMARY_CTA, null -> idleStatusSummary
                             }
                             Text(
@@ -1041,16 +1185,6 @@ fun DetailsScreen(
                                         },
                                     )
                                 }
-                                if (hasTitleProgress) {
-                                    TvActionButton(
-                                        text = "Сбросить прогресс тайтла",
-                                        icon = Icons.Rounded.DeleteSweep,
-                                        modifier = Modifier
-                                            .focusRequester(resetButtonFocusRequester)
-                                            .testTag("details_reset_progress_button"),
-                                        onClick = { showResetProgressDialog = true },
-                                    )
-                                }
                             }
                         }
                     }
@@ -1069,7 +1203,9 @@ fun DetailsScreen(
                         ) {
                             rowItems.forEachIndexed { colIndex, ep ->
                                 val absoluteIndex = safeChunkIdx * EPISODE_CHUNK_SIZE + rowIndex * episodeColumns + colIndex
-                                val epTag = EpisodeMetadataEnricher.resolveEpisodeTag(ep, item.title, allOtherTitles)
+                                val epTag = remember(ep, item.title, allOtherTitles) {
+                                    EpisodeMetadataEnricher.resolveEpisodeTag(ep, item.title, allOtherTitles)
+                                }
                                 val epKey = "ep_${ep.numberLabel}"
                                 val epFocusRequester = remember(epKey, episodeFocusRequesters) {
                                     episodeFocusRequesters.getOrPut(epKey) { FocusRequester() }
@@ -1108,7 +1244,11 @@ fun DetailsScreen(
                 } else {
                     item(key = "no_episodes") {
                         Text(
-                            text = "Видео для этого аниме пока не добавлены в выбранном источнике.",
+                            text = if (savedState.isLoadingExtraSources) {
+                                "Ищем серии в подключённых источниках..."
+                            } else {
+                                "Видео для этого аниме пока не найдены в подключённых источниках."
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = AniColors.TextSecondary,
                         )
@@ -1116,9 +1256,6 @@ fun DetailsScreen(
                 }
 
                 // Viewing Order & Related Anime
-                val relatedItems = currentDetails.relatedAnime
-                    .ifEmpty { enrichment?.relatedAnime.orEmpty() }
-                    .distinctBy { "${it.providerId}:${it.id}" }
                 if (relatedItems.isNotEmpty()) {
                     item(key = "related_anime") {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1127,7 +1264,7 @@ fun DetailsScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                             )
                             LazyRow(
-                                contentPadding = PaddingValues(vertical = 8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
                                 items(
@@ -1145,9 +1282,6 @@ fun DetailsScreen(
                 }
 
                 // Similar / Recommended Anime
-                val recommendedItems = currentDetails.recommendations
-                    .ifEmpty { enrichment?.recommendations.orEmpty() }
-                    .distinctBy { it.compositeKey }
                 if (recommendedItems.isNotEmpty()) {
                     item(key = "recommendations") {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1156,7 +1290,7 @@ fun DetailsScreen(
                                 style = MaterialTheme.typography.headlineSmall,
                             )
                             LazyRow(
-                                contentPadding = PaddingValues(vertical = 8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
                                 items(
@@ -1348,12 +1482,23 @@ fun DetailsScreen(
                     savedState.lastFocusedEpisodeKey = null
                     scope.launch {
                         repository.resetAnimeProgress(item.providerId, item.id)
-                        requestFocusLater(DetailsFocusTarget.DUB_BUTTON)
+                        requestFocusLater(DetailsFocusTarget.PRIMARY_CTA)
                     }
                 },
                 onDismiss = {
                     showResetProgressDialog = false
                     requestFocusLater(DetailsFocusTarget.RESET_BUTTON)
+                },
+            )
+        }
+
+        if (showDescriptionDialog && item.description.isNotBlank()) {
+            FullDescriptionDialog(
+                title = item.title,
+                description = item.description,
+                onDismiss = {
+                    showDescriptionDialog = false
+                    requestFocusLater(DetailsFocusTarget.DESCRIPTION_BUTTON)
                 },
             )
         }
@@ -1395,9 +1540,11 @@ private fun WatchListPickerDialog(
             Column(
                 modifier = Modifier
                     .width(420.dp)
+                    .heightIn(max = 460.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(AniColors.BgSurface)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
+                    .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1483,9 +1630,11 @@ private fun QualityPickerDialog(
             Column(
                 modifier = Modifier
                     .width(400.dp)
+                    .heightIn(max = 460.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(AniColors.BgSurface)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
+                    .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -1673,7 +1822,7 @@ private fun DubbingPickerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         itemsIndexed(
@@ -1803,7 +1952,7 @@ private fun EpisodeRangePickerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     itemsIndexed(
@@ -1902,11 +2051,10 @@ private fun EpisodeRangeTile(
         else -> AniColors.GlassBorder
     }
     val titleColor = Color.White
-    val tagHint = if (fillerRecapCount > 0) " · ф/р: $fillerRecapCount" else ""
-    val statusText = when {
-        isCompleted -> "$watchedCount/$totalCount ✓$tagHint"
-        containsLastWatched -> "$watchedCount/$totalCount • тек.$tagHint"
-        else -> "$watchedCount/$totalCount$tagHint"
+    val baseStatus = when {
+        isCompleted -> "$watchedCount/$totalCount ✓"
+        containsLastWatched -> "$watchedCount/$totalCount · тек."
+        else -> "$watchedCount/$totalCount"
     }
     val statusColor = when {
         focused -> Color.White.copy(alpha = 0.90f)
@@ -1934,7 +2082,7 @@ private fun EpisodeRangeTile(
                 },
             )
             .border(1.5.dp, borderColor, RoundedCornerShape(14.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Text(
@@ -1945,14 +2093,31 @@ private fun EpisodeRangeTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        Text(
-            text = statusText,
-            fontSize = 12.sp,
-            fontWeight = if (isCompleted || containsLastWatched || focused) FontWeight.Bold else FontWeight.Medium,
-            color = statusColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = baseStatus,
+                fontSize = 11.sp,
+                fontWeight = if (isCompleted || containsLastWatched || focused) FontWeight.Bold else FontWeight.Medium,
+                color = statusColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (fillerRecapCount > 0) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "ф/р $fillerRecapCount",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (focused) Color.White.copy(alpha = 0.85f) else AniColors.AccentGold,
+                    maxLines = 1,
+                )
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1992,15 +2157,29 @@ private fun QuickJumpEpisodeOverlay(
     onDismiss: () -> Unit,
 ) {
     var pendingBulkConfirm by remember { mutableStateOf<Pair<Double, Int>?>(null) }
+    var hadBulkConfirm by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         val firstKeyFocusRequester = remember { FocusRequester() }
+        val markWatchedBeforeFocusRequester = remember { FocusRequester() }
         LaunchedEffect(Unit) {
             withFrameNanos {}
             runCatching { firstKeyFocusRequester.requestFocus() }
+        }
+        LaunchedEffect(pendingBulkConfirm) {
+            if (pendingBulkConfirm != null) {
+                hadBulkConfirm = true
+            } else if (hadBulkConfirm) {
+                hadBulkConfirm = false
+                withFrameNanos {}
+                val focused = runCatching { markWatchedBeforeFocusRequester.requestFocus() }.isSuccess
+                if (!focused) {
+                    runCatching { firstKeyFocusRequester.requestFocus() }
+                }
+            }
         }
 
         val targetNum = jumpInput.toIntOrNull()
@@ -2024,9 +2203,11 @@ private fun QuickJumpEpisodeOverlay(
         val matchedIndex = matchResult?.first ?: -1
         val isExactMatch = matchResult?.second == true
         val matchedEpisode = episodes.getOrNull(matchedIndex)
-        val matchedTag = matchedEpisode?.let {
-            EpisodeMetadataEnricher.resolveEpisodeTag(it, animeTitle, otherTitles)
-        } ?: EpisodeTag.NONE
+        val matchedTag = remember(matchedEpisode, animeTitle, otherTitles) {
+            matchedEpisode?.let {
+                EpisodeMetadataEnricher.resolveEpisodeTag(it, animeTitle, otherTitles)
+            } ?: EpisodeTag.NONE
+        }
         val matchedTagLabel = EpisodeMetadataEnricher.formatBadgeLabel(matchedTag)
 
         val episodesBefore = remember(episodes, targetNum) {
@@ -2046,18 +2227,41 @@ private fun QuickJumpEpisodeOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xCC04060C))
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown || pendingBulkConfirm != null) {
+                        return@onPreviewKeyEvent false
+                    }
+                    when (event.key) {
+                        Key.Zero, Key.NumPad0 -> { appendDigit("0"); true }
+                        Key.One, Key.NumPad1 -> { appendDigit("1"); true }
+                        Key.Two, Key.NumPad2 -> { appendDigit("2"); true }
+                        Key.Three, Key.NumPad3 -> { appendDigit("3"); true }
+                        Key.Four, Key.NumPad4 -> { appendDigit("4"); true }
+                        Key.Five, Key.NumPad5 -> { appendDigit("5"); true }
+                        Key.Six, Key.NumPad6 -> { appendDigit("6"); true }
+                        Key.Seven, Key.NumPad7 -> { appendDigit("7"); true }
+                        Key.Eight, Key.NumPad8 -> { appendDigit("8"); true }
+                        Key.Nine, Key.NumPad9 -> { appendDigit("9"); true }
+                        Key.Backspace, Key.Delete -> {
+                            if (jumpInput.isNotEmpty()) onInputChange(jumpInput.dropLast(1))
+                            true
+                        }
+                        else -> false
+                    }
+                }
                 .testTag("jump_episode_dialog"),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 modifier = Modifier
                     .width(560.dp)
-                    .heightIn(max = 516.dp)
+                    .heightIn(max = 460.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(AniColors.BgSurface)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2094,13 +2298,13 @@ private fun QuickJumpEpisodeOverlay(
                             color = if (matchedEpisode != null) AniColors.AccentCyan.copy(alpha = 0.6f) else AniColors.BorderSubtle,
                             shape = RoundedCornerShape(16.dp),
                         )
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
                         text = jumpInput.ifEmpty { "—" },
-                        fontSize = 32.sp,
+                        fontSize = 26.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = if (jumpInput.isNotEmpty()) Color.White else AniColors.TextMuted,
                         maxLines = 1,
@@ -2142,11 +2346,11 @@ private fun QuickJumpEpisodeOverlay(
                     listOf("7", "8", "9"),
                     listOf("⌫", "0", "C"),
                 )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     keypadRows.forEach { rowKeys ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             rowKeys.forEach { key ->
                                 val keyModifier = if (key == "1") {
@@ -2180,7 +2384,8 @@ private fun QuickJumpEpisodeOverlay(
                 ) {
                     if (matchedIndex >= 0 && matchedEpisode != null) {
                         TvActionButton(
-                            text = "Открыть серию ${matchedEpisode.numberLabel}",
+                            text = "Серия ${matchedEpisode.numberLabel}",
+                            icon = Icons.Rounded.PlayArrow,
                             primary = true,
                             modifier = Modifier
                                 .weight(1.15f)
@@ -2189,7 +2394,6 @@ private fun QuickJumpEpisodeOverlay(
                         )
                         TvActionButton(
                             text = "В списке",
-                            selected = true,
                             modifier = Modifier
                                 .weight(0.95f)
                                 .testTag("jump_show_in_list_button"),
@@ -2213,19 +2417,24 @@ private fun QuickJumpEpisodeOverlay(
                 }
 
                 if (targetNum != null && targetNum > 1 && episodesBefore.isNotEmpty()) {
-                    val rangeEnd = targetNum - 1
-                    val firstLabel = episodesBefore.firstOrNull()?.numberLabel ?: "1"
-                    val rangeLabel = if (firstLabel == "1" || rangeEnd >= 1) {
-                        "1…$rangeEnd"
+                    val firstLabel = episodesBefore.first().numberLabel
+                    val lastLabel = episodesBefore.last().numberLabel
+                    val rangeLabel = if (episodesBefore.size == 1) {
+                        "серию $firstLabel"
                     } else {
-                        "$firstLabel…$rangeEnd"
+                        "$firstLabel…$lastLabel"
+                    }
+                    val bulkButtonText = if (episodesBefore.size == 1) {
+                        "Отметить $rangeLabel просмотренной"
+                    } else {
+                        "Отметить $rangeLabel просмотренными"
                     }
                     TvActionButton(
-                        text = "Отметить $rangeLabel просмотренными",
+                        text = bulkButtonText,
                         icon = Icons.Rounded.CheckCircle,
-                        selected = true,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(markWatchedBeforeFocusRequester)
                             .testTag("jump_mark_watched_before_button"),
                         onClick = {
                             val targetDouble = targetNum.toDouble()
@@ -2381,6 +2590,138 @@ private fun ResetProgressConfirmDialog(
 }
 
 @Composable
+private fun FullDescriptionDialog(
+    title: String,
+    description: String,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val scrollState = rememberScrollState()
+        val scope = rememberCoroutineScope()
+        val closeFocusRequester = remember { FocusRequester() }
+        val scrollStepPx = with(LocalDensity.current) { 88.dp.toPx() }
+        var scrollJob by remember { mutableStateOf<Job?>(null) }
+
+        LaunchedEffect(Unit) {
+            withFrameNanos {}
+            runCatching { closeFocusRequester.requestFocus() }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xCC04060C))
+                .testTag("details_description_dialog"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(680.dp)
+                    .heightIn(max = 460.dp)
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        when (keyEvent.key) {
+                            Key.DirectionDown -> {
+                                if (scrollState.canScrollForward) {
+                                    scrollJob?.cancel()
+                                    scrollJob = scope.launch { scrollState.animateScrollBy(scrollStepPx) }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            Key.DirectionUp -> {
+                                if (scrollState.canScrollBackward) {
+                                    scrollJob?.cancel()
+                                    scrollJob = scope.launch { scrollState.animateScrollBy(-scrollStepPx) }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            else -> false
+                        }
+                    }
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(AniColors.BgSurface)
+                    .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
+                    .padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Description,
+                            contentDescription = null,
+                            tint = AniColors.AccentCyan,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (scrollState.canScrollForward || scrollState.canScrollBackward) {
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = "▲ / ▼ прокрутка",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AniColors.TextMuted,
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AniColors.BgCard)
+                        .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(14.dp))
+                        .verticalScroll(scrollState)
+                        .padding(16.dp),
+                ) {
+                    Text(
+                        text = description.trim(),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Color(0xFFE2E8F0),
+                        lineHeight = 24.sp,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TvActionButton(
+                        text = "Закрыть",
+                        primary = true,
+                        modifier = Modifier
+                            .focusRequester(closeFocusRequester)
+                            .testTag("details_description_dialog_close"),
+                        onClick = onDismiss,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun EpisodeGridCard(
     episode: EpisodeSource,
     progress: EpisodeProgressEntity?,
@@ -2458,51 +2799,22 @@ private fun EpisodeGridCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (badgeLabel != null || isWatched || isLastWatched) {
+            if (isWatched || isLastWatched) {
                 Spacer(Modifier.width(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (badgeLabel != null) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(
-                                    if (focused) Color(0x30FFFFFF)
-                                    else badgeColor.copy(alpha = 0.16f),
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (focused) Color(0x66FFFFFF) else badgeColor.copy(alpha = 0.55f),
-                                    shape = RoundedCornerShape(6.dp),
-                                )
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = badgeLabel,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (focused) Color.White else badgeColor,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    if (isWatched) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = "Просмотрено",
-                            tint = if (focused) Color.White else AniColors.AccentEmerald,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    } else if (isLastWatched) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Текущая серия",
-                            tint = if (focused) Color.White else AniColors.FocusCoralEnd,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
+                if (isWatched) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Просмотрено",
+                        tint = if (focused) Color.White else AniColors.AccentEmerald,
+                        modifier = Modifier.size(16.dp),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Текущая серия",
+                        tint = if (focused) Color.White else AniColors.FocusCoralEnd,
+                        modifier = Modifier.size(16.dp),
+                    )
                 }
             }
         }
@@ -2516,14 +2828,47 @@ private fun EpisodeGridCard(
             else -> episode.playerName
         }
         Spacer(Modifier.height(4.dp))
-        Text(
-            text = subtitle,
-            fontSize = 11.sp,
-            color = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary,
-            minLines = 1,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = subtitle,
+                fontSize = 11.sp,
+                color = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary,
+                minLines = 1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (badgeLabel != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            if (focused) Color(0x30FFFFFF)
+                            else badgeColor.copy(alpha = 0.16f),
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (focused) Color(0x66FFFFFF) else badgeColor.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(6.dp),
+                        )
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (focused) Color.White else badgeColor,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
 
         Spacer(Modifier.height(8.dp))
         val hasProgressBar = progress != null && progress.progressFraction > 0.02f

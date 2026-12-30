@@ -44,6 +44,30 @@ object PlayerLogic {
     const val SEEK_BURST_WINDOW_MS = 900L
 
     /**
+     * Idle timeout before auto-hiding controls in native Media3 mode while playing.
+     */
+    const val NATIVE_CONTROLS_AUTO_HIDE_MS = 5_000L
+
+    /**
+     * Idle timeout before auto-hiding top bar scrim in WebView fallback mode.
+     */
+    const val WEBVIEW_CONTROLS_AUTO_HIDE_MS = 6_000L
+
+    /**
+     * Dynamic subtitle bottom padding fraction so subtitles lift cleanly above the active HUD.
+     */
+    fun computeSubtitleBottomPaddingFraction(
+        showControls: Boolean,
+        isTimelineFocused: Boolean,
+        isQuickSeekVisible: Boolean,
+    ): Float = when {
+        showControls && isTimelineFocused -> 0.48f
+        showControls -> 0.32f
+        isQuickSeekVisible -> 0.24f
+        else -> 0.08f
+    }
+
+    /**
      * Grace window (in seconds) before [durationSec] where an ending timestamp is extended
      * through the end of the episode so the skip prompt does not flicker off in the final seconds.
      */

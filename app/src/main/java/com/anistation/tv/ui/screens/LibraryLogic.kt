@@ -34,6 +34,36 @@ object LibraryLogic {
         }
     }
 
+    private fun isPreferredWatchState(
+        candidate: AnimeWatchStateEntity,
+        existing: AnimeWatchStateEntity,
+    ): Boolean {
+        val candidateHasNew = candidate.newEpisodesCount > 0
+        val existingHasNew = existing.newEpisodesCount > 0
+        if (candidateHasNew != existingHasNew) return candidateHasNew
+        if (candidate.newEpisodesCount != existing.newEpisodesCount) {
+            return candidate.newEpisodesCount > existing.newEpisodesCount
+        }
+        if (candidate.updatedAtMs != existing.updatedAtMs) {
+            return candidate.updatedAtMs > existing.updatedAtMs
+        }
+        return candidate.compositeKey < existing.compositeKey
+    }
+
+    private fun isPreferredLibraryEntry(
+        candidate: LibraryAnimeEntity,
+        existing: LibraryAnimeEntity,
+    ): Boolean {
+        if (candidate.updatedAtMs != existing.updatedAtMs) {
+            return candidate.updatedAtMs > existing.updatedAtMs
+        }
+        if (candidate.isFavorite != existing.isFavorite) return candidate.isFavorite
+        val candRating = candidate.rating ?: -1.0
+        val existRating = existing.rating ?: -1.0
+        if (candRating != existRating) return candRating > existRating
+        return candidate.compositeKey < existing.compositeKey
+    }
+
     fun indexWatchStatesByCanonicalOrKey(
         watchStates: List<AnimeWatchStateEntity>,
         canonicalByProviderKey: Map<String, String> = emptyMap(),
@@ -46,7 +76,10 @@ object LibraryLogic {
                 canonicalByProviderKey = canonicalByProviderKey,
                 fallbackKey = ws.compositeKey,
             )
-            putIfAbsent(cid, ws)
+            val prev = get(cid)
+            if (prev == null || isPreferredWatchState(ws, prev)) {
+                put(cid, ws)
+            }
         }
     }
 
@@ -62,7 +95,10 @@ object LibraryLogic {
                 canonicalByProviderKey = canonicalByProviderKey,
                 fallbackKey = entry.compositeKey,
             )
-            putIfAbsent(cid, entry)
+            val prev = get(cid)
+            if (prev == null || isPreferredLibraryEntry(entry, prev)) {
+                put(cid, entry)
+            }
         }
     }
 

@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.anistation.tv.data.AggregatedDetailsEnrichment
+import com.anistation.tv.data.local.AnimeWatchStateEntity
+import com.anistation.tv.data.local.LibraryAnimeEntity
 import com.anistation.tv.data.remote.JikanAnimeMetadata
 import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeItem
@@ -17,6 +19,7 @@ import com.anistation.tv.domain.model.CatalogType
 import com.anistation.tv.domain.model.GenreOption
 import com.anistation.tv.domain.model.ScheduleEntry
 import com.anistation.tv.domain.provider.AnimeProvider
+import com.anistation.tv.domain.recommendation.RecommendationItem
 import com.anistation.tv.ui.screens.HeroSlide
 import java.util.Calendar
 
@@ -64,6 +67,9 @@ class HomeTabState {
     var hasLoadedOnce by mutableStateOf(false)
     var lastLoadedSignature by mutableStateOf<String?>(null)
     var lastFocusedKey by mutableStateOf<String?>(null)
+    var cachedContinueWatching by mutableStateOf<List<AnimeWatchStateEntity>>(emptyList())
+    var cachedRecommendations by mutableStateOf<List<RecommendationItem>>(emptyList())
+    var cachedProfileId by mutableStateOf<String?>(null)
     val listState = LazyListState()
     val rowStates = mutableMapOf<String, LazyListState>()
 
@@ -83,6 +89,7 @@ class CatalogTabState {
     var genresLoadedForProvider by mutableStateOf<String?>(null)
     var selectedGenre by mutableStateOf<String?>(null)
     var page by mutableIntStateOf(0)
+    var hasMore by mutableStateOf(true)
     var items by mutableStateOf<List<AnimeItem>>(emptyList())
     var isLoading by mutableStateOf(false)
     var errorMsg by mutableStateOf<String?>(null)
@@ -113,6 +120,10 @@ class LibraryTabState {
     var sort by mutableStateOf(LibrarySort.RECENT)
     var onlyWithNewEpisodes by mutableStateOf(false)
     var lastFocusedKey by mutableStateOf<String?>(null)
+    var cachedHistory by mutableStateOf<List<AnimeWatchStateEntity>>(emptyList())
+    var cachedWatchStates by mutableStateOf<List<AnimeWatchStateEntity>>(emptyList())
+    var cachedLibrary by mutableStateOf<List<LibraryAnimeEntity>>(emptyList())
+    var cachedProfileId by mutableStateOf<String?>(null)
     val listState = LazyListState()
 }
 
@@ -173,16 +184,19 @@ class NavigationStateStore {
     val library = LibraryTabState()
     val schedule = ScheduleTabState()
     val settings = SettingsTabState()
-    private val detailsCache = LinkedHashMap<String, DetailsScreenState>()
+    private val detailsCache = LinkedHashMap<String, DetailsScreenState>(32, 0.75f, true)
 
-    fun detailsStateFor(providerId: String, animeId: String): DetailsScreenState {
+    fun detailsStateFor(
+        providerId: String,
+        animeId: String,
+        protectedKeys: Set<String> = emptySet(),
+    ): DetailsScreenState {
         val key = "$providerId:$animeId"
-        return detailsCache.getOrPut(key) {
-            if (detailsCache.size >= 24) {
-                val oldestKey = detailsCache.keys.firstOrNull()
-                if (oldestKey != null) detailsCache.remove(oldestKey)
-            }
-            DetailsScreenState()
+        detailsCache[key]?.let { return it }
+        if (detailsCache.size >= 24) {
+            val evictKey = detailsCache.keys.firstOrNull { it !in protectedKeys }
+            if (evictKey != null) detailsCache.remove(evictKey)
         }
+        return DetailsScreenState().also { detailsCache[key] = it }
     }
 }

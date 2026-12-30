@@ -2,9 +2,11 @@ package com.anistation.tv.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -28,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -39,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,13 +55,16 @@ import com.anistation.tv.player.DubbingType
 import com.anistation.tv.ui.theme.AniColors
 
 private val FilterChipShape = RoundedCornerShape(999.dp)
+private val FilterCardShape = RoundedCornerShape(14.dp)
 private val PickerRowShape = RoundedCornerShape(12.dp)
 private val PillBadgeShape = RoundedCornerShape(8.dp)
+private val FocusedBadgeScrim = Color(0x4D090B12)
 
 /**
  * Compact D-pad-friendly filter bar for «Озвучка и плеер» (shared by DetailsScreen & AnimePlayerScreen).
  * Shows only rows & options relevant to the current title's available tracks.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DubbingFilterBar(
     availableFilters: DubbingAvailableFilters,
@@ -69,118 +77,130 @@ fun DubbingFilterBar(
 ) {
     if (!availableFilters.hasAnyFilterRow) return
 
-    val labelWidth = if (compact) 58.dp else 72.dp
+    val labelWidth = if (compact) 68.dp else 82.dp
     val rowSpacing = if (compact) 6.dp else 8.dp
+    val bringIntoViewSpec = rememberTvEdgeBringIntoViewSpec(leadingMargin = 12.dp, trailingMargin = 16.dp)
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(AniColors.BgObsidian.copy(alpha = 0.65f))
-            .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(14.dp))
-            .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 8.dp else 10.dp),
-        verticalArrangement = Arrangement.spacedBy(rowSpacing),
-    ) {
-        if (availableFilters.showTypeRow) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Тип",
-                    fontSize = if (compact) 11.sp else 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AniColors.TextMuted,
-                    maxLines = 1,
-                    modifier = Modifier.width(labelWidth),
-                )
-                LazyRow(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 3.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+    CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(FilterCardShape)
+                .background(AniColors.BgObsidian.copy(alpha = 0.65f))
+                .border(1.dp, AniColors.BorderSubtle, FilterCardShape)
+                .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = if (compact) 8.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(rowSpacing),
+        ) {
+            if (availableFilters.showTypeRow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    items(
-                        items = availableFilters.types,
-                        key = { it.storedKey },
-                    ) { typeOption ->
-                        DubbingCompactFilterChip(
-                            text = typeOption.labelRu,
-                            selected = filterState.type == typeOption,
-                            accentColor = AniColors.AccentCoral,
-                            compact = compact,
-                            modifier = Modifier.testTag("dub_filter_type_${typeOption.storedKey}"),
-                            onClick = { onSelectType(typeOption) },
-                        )
+                    Text(
+                        text = "Тип",
+                        fontSize = if (compact) 11.sp else 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AniColors.TextSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(labelWidth),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(
+                            items = availableFilters.types,
+                            key = { it.storedKey },
+                        ) { typeOption ->
+                            DubbingCompactFilterChip(
+                                text = typeOption.labelRu,
+                                selected = filterState.type == typeOption,
+                                accentColor = AniColors.AccentCoral,
+                                compact = compact,
+                                modifier = Modifier.testTag("dub_filter_type_${typeOption.storedKey}"),
+                                onClick = { onSelectType(typeOption) },
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        if (availableFilters.showQualityRow) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Качество",
-                    fontSize = if (compact) 11.sp else 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AniColors.TextMuted,
-                    maxLines = 1,
-                    modifier = Modifier.width(labelWidth),
-                )
-                LazyRow(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 3.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+            if (availableFilters.showQualityRow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    items(
-                        items = DubbingQualityFilter.entries,
-                        key = { it.storedKey },
-                    ) { qualityOption ->
-                        DubbingCompactFilterChip(
-                            text = qualityOption.labelRu,
-                            selected = filterState.quality == qualityOption,
-                            accentColor = AniColors.AccentEmerald,
-                            compact = compact,
-                            modifier = Modifier.testTag("dub_filter_quality_${qualityOption.storedKey}"),
-                            onClick = { onSelectQuality(qualityOption) },
-                        )
+                    Text(
+                        text = "Качество",
+                        fontSize = if (compact) 11.sp else 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AniColors.TextSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(labelWidth),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(
+                            items = DubbingQualityFilter.entries,
+                            key = { it.storedKey },
+                        ) { qualityOption ->
+                            DubbingCompactFilterChip(
+                                text = qualityOption.labelRu,
+                                selected = filterState.quality == qualityOption,
+                                accentColor = AniColors.AccentEmerald,
+                                compact = compact,
+                                modifier = Modifier.testTag("dub_filter_quality_${qualityOption.storedKey}"),
+                                onClick = { onSelectQuality(qualityOption) },
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        if (availableFilters.showPlayerRow) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Плеер",
-                    fontSize = if (compact) 11.sp else 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = AniColors.TextMuted,
-                    maxLines = 1,
-                    modifier = Modifier.width(labelWidth),
-                )
-                LazyRow(
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 3.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+            if (availableFilters.showPlayerRow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    items(
-                        items = availableFilters.players,
-                        key = { it.key },
-                    ) { playerOption ->
-                        DubbingCompactFilterChip(
-                            text = playerOption.label,
-                            selected = filterState.playerKey == playerOption.key,
-                            accentColor = AniColors.AccentCyan,
-                            compact = compact,
-                            modifier = Modifier.testTag("dub_filter_player_${playerOption.key}"),
-                            onClick = { onSelectPlayer(playerOption.key) },
-                        )
+                    Text(
+                        text = "Плеер",
+                        fontSize = if (compact) 11.sp else 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = AniColors.TextSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(labelWidth),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(
+                            items = availableFilters.players,
+                            key = { it.key },
+                        ) { playerOption ->
+                            DubbingCompactFilterChip(
+                                text = playerOption.label,
+                                selected = filterState.playerKey == playerOption.key,
+                                accentColor = AniColors.AccentCyan,
+                                compact = compact,
+                                modifier = Modifier.testTag("dub_filter_player_${playerOption.key}"),
+                                onClick = { onSelectPlayer(playerOption.key) },
+                            )
+                        }
                     }
                 }
             }
@@ -277,7 +297,7 @@ fun DubbingPickerEntryRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.025f else 1f, tween(120), label = "dubRowScale")
+    val focusProgress = animateFloatAsState(if (focused) 1f else 0f, tween(120), label = "dubRowScale")
 
     val idleBg = if (isSelected) AniColors.GlassSurfaceSelected else AniColors.GlassSurface
     val textColor = Color.White
@@ -300,9 +320,9 @@ fun DubbingPickerEntryRow(
             .then(focusModifier)
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
-                val s = scaleState.value
-                scaleX = s
-                scaleY = s
+                val p = focusProgress.value
+                scaleX = 1f + 0.012f * p
+                scaleY = 1f + 0.022f * p
             }
             .clip(PickerRowShape)
             .then(
@@ -336,7 +356,7 @@ fun DubbingPickerEntryRow(
         ) {
             entry.qualityBadge?.takeIf { it.isNotBlank() }?.let { hint ->
                 val badgeBg = when {
-                    focused -> Color(0x30FFFFFF)
+                    focused -> FocusedBadgeScrim
                     entry.isFullHd -> AniColors.AccentEmerald.copy(alpha = 0.18f)
                     else -> AniColors.BgObsidian.copy(alpha = 0.60f)
                 }
@@ -357,6 +377,8 @@ fun DubbingPickerEntryRow(
                         fontWeight = FontWeight.Bold,
                         color = badgeTextColor,
                         maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -364,7 +386,7 @@ fun DubbingPickerEntryRow(
             // Player + backup players badge (e.g. "CVH +3" or "Kodik")
             val hasBackups = entry.backupCount > 0
             val playerBadgeBg = when {
-                focused -> Color(0x30FFFFFF)
+                focused -> FocusedBadgeScrim
                 hasBackups -> AniColors.AccentGold.copy(alpha = 0.16f)
                 else -> AniColors.BgObsidian.copy(alpha = 0.60f)
             }
@@ -375,6 +397,7 @@ fun DubbingPickerEntryRow(
             }
             Box(
                 modifier = Modifier
+                    .widthIn(max = if (compact) 96.dp else 130.dp)
                     .clip(PillBadgeShape)
                     .background(playerBadgeBg)
                     .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = 3.dp),
@@ -385,6 +408,8 @@ fun DubbingPickerEntryRow(
                     fontWeight = if (hasBackups || focused) FontWeight.Bold else FontWeight.SemiBold,
                     color = playerBadgeText,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -393,7 +418,7 @@ fun DubbingPickerEntryRow(
                 modifier = Modifier
                     .clip(PillBadgeShape)
                     .background(
-                        if (focused) Color(0x30FFFFFF)
+                        if (focused) FocusedBadgeScrim
                         else AniColors.BgObsidian.copy(alpha = 0.60f),
                     )
                     .padding(horizontal = if (compact) 7.dp else 9.dp, vertical = 3.dp),
@@ -404,6 +429,8 @@ fun DubbingPickerEntryRow(
                     fontWeight = FontWeight.SemiBold,
                     color = if (focused) Color.White else AniColors.AccentCyan,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -431,9 +458,9 @@ fun DubbingPickerEmptyState(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(FilterCardShape)
             .background(AniColors.BgCard.copy(alpha = 0.7f))
-            .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(14.dp))
+            .border(1.dp, AniColors.BorderSubtle, FilterCardShape)
             .padding(horizontal = 20.dp, vertical = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -442,11 +469,13 @@ fun DubbingPickerEmptyState(
             text = "Нет озвучек по выбранным фильтрам",
             style = MaterialTheme.typography.titleMedium,
             color = AniColors.TextPrimary,
+            textAlign = TextAlign.Center,
         )
         Text(
             text = "Попробуйте изменить тип перевода, качество или выбрать «Авто (лучший)»",
             style = MaterialTheme.typography.bodyMedium,
             color = AniColors.TextSecondary,
+            textAlign = TextAlign.Center,
         )
         TvActionButton(
             text = "Сбросить фильтры",

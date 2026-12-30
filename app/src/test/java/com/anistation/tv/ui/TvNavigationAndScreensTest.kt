@@ -123,6 +123,8 @@ class TvNavigationAndScreensTest {
     @After
     fun tearDown() {
         runCatching { composeRule.activityRule.scenario.moveToState(Lifecycle.State.DESTROYED) }
+        runCatching { InstrumentationRegistry.getInstrumentation().waitForIdleSync() }
+        Thread.sleep(60)
         harness.close()
     }
 
@@ -910,6 +912,7 @@ class TvNavigationAndScreensTest {
 
         // User can toggle off automatic update checks in Settings -> Updates
         val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+            .and(SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey))
         composeRule.onNode(verticalList).performScrollToKey("updates_auto_check")
         composeRule.onNodeWithTag("settings_auto_check_updates_toggle").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
@@ -1661,5 +1664,134 @@ class TvNavigationAndScreensTest {
         composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithTag("player_video_enhance_intensity").fetchSemanticsNodes().isEmpty()
         }
+    }
+
+    @Test
+    fun uiAudit_schedulePluralizationShortTitleDedupAndDetailsLruProtectedKeys() {
+        // 1. Schedule Russian pluralization
+        assertEquals("1 релиз", com.anistation.tv.ui.screens.formatReleasesCount(1))
+        assertEquals("2 релиза", com.anistation.tv.ui.screens.formatReleasesCount(2))
+        assertEquals("5 релизов", com.anistation.tv.ui.screens.formatReleasesCount(5))
+        assertEquals("11 релизов", com.anistation.tv.ui.screens.formatReleasesCount(11))
+        assertEquals("21 релиз", com.anistation.tv.ui.screens.formatReleasesCount(21))
+        assertEquals("31 релиз", com.anistation.tv.ui.screens.formatReleasesCount(31))
+
+        // 2. Duplicate compositeKey on short titles (<3 chars) must not survive dedup (prevents LazyRow crash)
+        val duplicateShort = listOf(
+            AnimeItem(id = "86", providerId = "yummy", title = "86", posterUrl = ""),
+            AnimeItem(id = "86", providerId = "yummy", title = "86", posterUrl = ""),
+            AnimeItem(id = "k", providerId = "anilibria", title = "K", posterUrl = ""),
+            AnimeItem(id = "k", providerId = "anilibria", title = "K", posterUrl = ""),
+        )
+        val deduped = com.anistation.tv.domain.model.UnifiedCatalogLogic.deduplicateAnimeItems(duplicateShort)
+        assertEquals(2, deduped.size)
+        assertEquals(setOf("yummy:86", "anilibria:k"), deduped.map { it.compositeKey }.toSet())
+
+        // 3. NavigationStateStore LRU cache preserves protected back-stack keys even past 24 entries
+        val store = com.anistation.tv.ui.navigation.NavigationStateStore()
+        val protectedKey = "yummy:root-anime"
+        val rootState = store.detailsStateFor("yummy", "root-anime")
+        rootState.selectedGroupIndex = 7
+        repeat(28) { idx ->
+            store.detailsStateFor(
+                providerId = "yummy",
+                animeId = "other-$idx",
+                protectedKeys = setOf(protectedKey),
+            )
+        }
+        val restoredRoot = store.detailsStateFor("yummy", "root-anime", protectedKeys = setOf(protectedKey))
+        assertEquals(7, restoredRoot.selectedGroupIndex)
+    }
+
+    @Test
+    fun uiAudit_searchConsumesInitialQueryOnce() {
+        val state = SearchTabState()
+        var consumedCount = 0
+
+        composeRule.setContent {
+            AniStationTheme {
+                SearchScreen(
+                    repository = harness.repository,
+                    state = state,
+                    initialQuery = "One Piece",
+                    onConsumeInitialQuery = { consumedCount += 1 },
+                    onOpenAnime = { _, _ -> },
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            consumedCount == 1 && state.query == "One Piece"
+        }
+        assertEquals(1, consumedCount)
+    }
+
+    @Test
+    fun uiAudit_detailsErrorStateDisplaysAndAutoFocusesRetry() {
+        val freshState = DetailsScreenState()
+        composeRule.setContent {
+            AniStationTheme {
+                DetailsScreen(
+                    providerId = "yummy",
+                    animeId = "missing-network-anime",
+                    repository = harness.repository,
+                    onBack = {},
+                    onPlay = {},
+                    onOpenAnime = { _, _ -> },
+                    savedState = freshState,
+                    isTopLayer = true,
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithText("Повторить").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Повторить").assertIsDisplayed()
+        composeRule.onNodeWithText("Повторить").assertIsFocused()
+    }
+
+    @Test
+    fun uiAudit_searchInputEscapesViaDpadRightUpAndDown() {
+        val state = SearchTabState()
+        composeRule.setContent {
+            AniStationTheme {
+                SearchScreen(
+                    repository = harness.repository,
+                    state = state,
+                    onOpenAnime = { _, _ -> },
+                )
+            }
+        }
+
+        // DPAD_RIGHT from search_input moves focus to search_submit_button
+        composeRule.onNodeWithTag("search_input").requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("search_input").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_RIGHT)),
+        )
+        composeRule.onNodeWithTag("search_submit_button").assertIsFocused()
+
+        // DPAD_UP from search_input moves focus to search_qr_button
+        composeRule.onNodeWithTag("search_input").requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("search_input").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_UP)),
+        )
+        composeRule.onNodeWithTag("search_qr_button").assertIsFocused()
+
+        // DPAD_DOWN from search_input escapes down to quick query chips (no longer focused on search_input)
+        composeRule.onNodeWithTag("search_input").requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("search_input").performKeyPress(
+            KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_DOWN, AndroidKeyEvent.KEYCODE_DPAD_DOWN)),
+        )
+        composeRule.waitForIdle()
+        assertFalse(
+            runCatching {
+                composeRule.onNodeWithTag("search_input").assertIsFocused()
+                true
+            }.getOrDefault(false),
+        )
     }
 }

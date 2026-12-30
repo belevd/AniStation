@@ -1,12 +1,15 @@
 package com.anistation.tv.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -23,12 +26,17 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.automirrored.rounded.Logout
@@ -47,6 +55,7 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -63,12 +72,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -93,12 +105,14 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -135,10 +149,12 @@ import com.anistation.tv.player.VideoEnhanceMaxSource
 import com.anistation.tv.player.VideoEnhanceMode
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
+import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.navigation.SettingsTabSelection
 import com.anistation.tv.ui.navigation.SettingsTabState
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -203,6 +219,25 @@ fun AccountSettingsScreen(
     val activeProfile = settings.activeProfile
 
     var activeDialog by remember { mutableStateOf(ActiveSettingsDialog.NONE) }
+    var lastDialogTriggerKey by remember { mutableStateOf<String?>(null) }
+    var pendingRowFocusKey by remember { mutableStateOf<String?>(null) }
+    var pendingRowFocusSeq by remember { mutableIntStateOf(0) }
+
+    val rowFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    fun rowRequester(key: String): FocusRequester =
+        rowFocusRequesters.getOrPut(key) { FocusRequester() }
+
+    fun openDialog(dialog: ActiveSettingsDialog, triggerKey: String? = null) {
+        if (triggerKey != null) {
+            lastDialogTriggerKey = triggerKey
+        }
+        activeDialog = dialog
+    }
+
+    fun requestRowFocus(key: String) {
+        pendingRowFocusKey = key
+        pendingRowFocusSeq += 1
+    }
 
     // Auth & profile transient feedback
     var authStatus by remember { mutableStateOf<String?>(null) }
@@ -249,9 +284,11 @@ fun AccountSettingsScreen(
                 scope.launch {
                     authStatus = "Аккаунт ${acc.nickname} подключён и синхронизирован!"
                     authError = null
+                    lastDialogTriggerKey = "yummy_sync_row"
                     if (activeDialog == ActiveSettingsDialog.QR_AUTH) {
                         activeDialog = ActiveSettingsDialog.NONE
                     }
+                    requestRowFocus("yummy_sync_row")
                 }
             },
             apkCacheDir = context.cacheDir,
@@ -309,27 +346,79 @@ fun AccountSettingsScreen(
         onDispose { companionServer.stop() }
     }
 
-    val qrBitmap = remember(serverState.url) {
-        if (serverState.url.isNotBlank()) CompanionAuthServer.generateQrBitmap(serverState.url, 400) else null
+    val activeQrUrl = remember(activeDialog, serverState.url) {
+        if (serverState.url.isBlank()) {
+            ""
+        } else {
+            when (activeDialog) {
+                ActiveSettingsDialog.QR_AUTH -> serverState.url
+                ActiveSettingsDialog.WIFI_UPDATER_QR -> "${serverState.url}/#update"
+                ActiveSettingsDialog.BACKUP_QR -> "${serverState.url}/#backup"
+                else -> ""
+            }
+        }
     }
-    val updaterUrl = remember(serverState.url) {
-        if (serverState.url.isNotBlank()) "${serverState.url}/#update" else ""
-    }
-    val updaterQrBitmap = remember(updaterUrl) {
-        if (updaterUrl.isNotBlank()) CompanionAuthServer.generateQrBitmap(updaterUrl, 400) else null
-    }
-    val backupUrl = remember(serverState.url) {
-        if (serverState.url.isNotBlank()) "${serverState.url}/#backup" else ""
-    }
-    val backupQrBitmap = remember(backupUrl) {
-        if (backupUrl.isNotBlank()) CompanionAuthServer.generateQrBitmap(backupUrl, 400) else null
+    val activeQrBitmap by produceState<android.graphics.Bitmap?>(
+        initialValue = null,
+        key1 = activeDialog,
+        key2 = activeQrUrl,
+    ) {
+        value = if (activeQrUrl.isNotBlank()) {
+            withContext(Dispatchers.Default) {
+                CompanionAuthServer.generateQrBitmap(activeQrUrl, 400)
+            }
+        } else {
+            null
+        }
     }
 
     val tabRequesters = remember {
         SettingsTabSelection.entries.associateWith { FocusRequester() }
     }
     val downloadUpdateFocusRequester = remember { FocusRequester() }
-    val releaseNotesButtonFocusRequester = remember { FocusRequester() }
+
+    // Restore focus cleanly to the triggering row whenever any dialog closes
+    var previousDialog by remember { mutableStateOf(ActiveSettingsDialog.NONE) }
+    LaunchedEffect(activeDialog) {
+        val wasOpen = previousDialog != ActiveSettingsDialog.NONE
+        previousDialog = activeDialog
+        if (wasOpen && activeDialog == ActiveSettingsDialog.NONE) {
+            val targetKey = lastDialogTriggerKey
+            withFrameNanos {}
+            var focused = targetKey != null &&
+                rowFocusRequesters[targetKey]?.let { req -> runCatching { req.requestFocus() }.isSuccess } == true
+            if (!focused && targetKey != null) {
+                withFrameNanos {}
+                focused = rowFocusRequesters[targetKey]?.let { req -> runCatching { req.requestFocus() }.isSuccess } == true
+            }
+            if (!focused) {
+                val waitingForAuthFlip = (targetKey == "yummy_sync_row" && !account.isLoggedIn) ||
+                    (targetKey == "yummy_qr_login_row" && account.isLoggedIn)
+                if (!waitingForAuthFlip) {
+                    runCatching { tabRequesters[state.selectedTab]?.requestFocus() }
+                }
+            }
+        }
+    }
+
+    // Restore focus after disappearing rows (login, logout, starting OTA download)
+    LaunchedEffect(pendingRowFocusSeq, account.isLoggedIn, isDownloadingUpdate) {
+        val targetKey = pendingRowFocusKey ?: return@LaunchedEffect
+        if (activeDialog != ActiveSettingsDialog.NONE) return@LaunchedEffect
+        val waitingForAuthFlip = (targetKey == "yummy_sync_row" && !account.isLoggedIn) ||
+            (targetKey == "yummy_qr_login_row" && account.isLoggedIn)
+        if (waitingForAuthFlip) return@LaunchedEffect
+        withFrameNanos {}
+        var focused = rowFocusRequesters[targetKey]?.let { req -> runCatching { req.requestFocus() }.isSuccess } == true
+        if (!focused) {
+            withFrameNanos {}
+            focused = rowFocusRequesters[targetKey]?.let { req -> runCatching { req.requestFocus() }.isSuccess } == true
+        }
+        if (!focused) {
+            runCatching { tabRequesters[state.selectedTab]?.requestFocus() }
+        }
+        pendingRowFocusKey = null
+    }
 
     fun startApkDownloadAndInstall(info: ReleaseUpdateInfo) {
         val downloadUrl = info.apkDownloadUrl?.takeIf { it.isNotBlank() } ?: return
@@ -340,6 +429,11 @@ fun AccountSettingsScreen(
             downloadProgressLabel = "Подключение к GitHub..."
             updateError = null
             updateStatus = null
+            lastDialogTriggerKey = "updates_check_github"
+            requestRowFocus("updates_check_github")
+
+            var lastProgressPct = -1
+            var lastProgressEmitMs = 0L
 
             val downloadResult = GitHubUpdateChecker.downloadApk(
                 downloadUrl = downloadUrl,
@@ -347,18 +441,26 @@ fun AccountSettingsScreen(
                 fileName = info.apkFileName ?: "AniStation-${info.latestTag}.apk",
                 expectedSizeBytes = info.apkSizeBytes,
                 onProgress = { downloaded, total ->
-                    val dlMb = downloaded / (1024.0 * 1024.0)
-                    val label = if (total > 0L) {
-                        val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                        val totMb = total / (1024.0 * 1024.0)
-                        String.format(Locale.US, "Загрузка %d%% (%.1f / %.1f МБ)", pct, dlMb, totMb)
-                    } else {
-                        String.format(Locale.US, "Загружено %.1f МБ...", dlMb)
-                    }
-                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.35f
-                    scope.launch {
-                        downloadProgress = frac
-                        downloadProgressLabel = label
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else -1
+                    val shouldEmit = (pct >= 0 && pct != lastProgressPct) ||
+                        (nowMs - lastProgressEmitMs >= 150L) ||
+                        (total > 0L && downloaded >= total)
+                    if (shouldEmit) {
+                        lastProgressPct = pct
+                        lastProgressEmitMs = nowMs
+                        val dlMb = downloaded / (1024.0 * 1024.0)
+                        val label = if (total > 0L) {
+                            val totMb = total / (1024.0 * 1024.0)
+                            String.format(Locale.US, "Загрузка %d%% (%.1f / %.1f МБ)", pct, dlMb, totMb)
+                        } else {
+                            String.format(Locale.US, "Загружено %.1f МБ...", dlMb)
+                        }
+                        val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.35f
+                        scope.launch {
+                            downloadProgress = frac
+                            downloadProgressLabel = label
+                        }
                     }
                 },
             )
@@ -415,7 +517,11 @@ fun AccountSettingsScreen(
                     }
                 }
                 exit = { direction ->
-                    if (direction == FocusDirection.Down) {
+                    if (
+                        direction == FocusDirection.Down ||
+                        direction == FocusDirection.Up ||
+                        direction == FocusDirection.Right
+                    ) {
                         FocusRequester.Cancel
                     } else {
                         FocusRequester.Default
@@ -458,33 +564,43 @@ fun AccountSettingsScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusProperties {
-                        enter = { direction ->
-                            if (direction == FocusDirection.Up) {
-                                tabRequesters[state.selectedTab] ?: FocusRequester.Default
-                            } else {
-                                FocusRequester.Default
+            @OptIn(ExperimentalFoundationApi::class)
+            val tabsBringIntoViewSpec = rememberTvEdgeBringIntoViewSpec(
+                leadingMargin = 16.dp,
+                trailingMargin = 16.dp,
+            )
+            @OptIn(ExperimentalFoundationApi::class)
+            CompositionLocalProvider(LocalBringIntoViewSpec provides tabsBringIntoViewSpec) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusProperties {
+                            enter = { direction ->
+                                if (direction == FocusDirection.Up) {
+                                    tabRequesters[state.selectedTab] ?: FocusRequester.Default
+                                } else {
+                                    FocusRequester.Default
+                                }
                             }
                         }
+                        .focusGroup(),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(
+                        items = SettingsTabSelection.entries,
+                        key = { it.name },
+                    ) { tab ->
+                        SettingsCategoryTab(
+                            title = tab.label,
+                            icon = tab.icon(),
+                            selected = state.selectedTab == tab,
+                            showBadge = tab == SettingsTabSelection.UPDATES && hasUpdateBadge,
+                            badgeTag = if (tab == SettingsTabSelection.UPDATES) "settings_updates_tab_badge" else null,
+                            modifier = Modifier.focusRequester(tabRequesters.getValue(tab)),
+                            onClick = { state.selectedTab = tab },
+                        )
                     }
-                    .focusGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SettingsTabSelection.entries.forEach { tab ->
-                    SettingsCategoryTab(
-                        title = tab.label,
-                        icon = tab.icon(),
-                        selected = state.selectedTab == tab,
-                        showBadge = tab == SettingsTabSelection.UPDATES && hasUpdateBadge,
-                        badgeTag = if (tab == SettingsTabSelection.UPDATES) "settings_updates_tab_badge" else null,
-                        modifier = Modifier
-                            .weight(1f)
-                            .focusRequester(tabRequesters.getValue(tab)),
-                        onClick = { state.selectedTab = tab },
-                    )
                 }
             }
         }
@@ -498,6 +614,42 @@ fun AccountSettingsScreen(
 
         // Active Tab Content (compact single-focus rows, minimal or zero scrolling)
         val tabListState = state.listStateFor(state.selectedTab)
+
+        LaunchedEffect(diagnosticsResults) {
+            if (state.selectedTab == SettingsTabSelection.NETWORK && diagnosticsResults.isNotEmpty()) {
+                withFrameNanos {}
+                val lastIdx = tabListState.layoutInfo.totalItemsCount - 1
+                if (lastIdx >= 0) {
+                    tabListState.animateScrollToItem(lastIdx)
+                }
+            }
+        }
+        LaunchedEffect(ongoingStatus) {
+            if (state.selectedTab == SettingsTabSelection.UPDATES && ongoingStatus != null) {
+                withFrameNanos {}
+                val lastIdx = tabListState.layoutInfo.totalItemsCount - 1
+                if (lastIdx >= 0) {
+                    tabListState.animateScrollToItem(lastIdx)
+                }
+            }
+        }
+        LaunchedEffect(backupStatus, backupError) {
+            if (state.selectedTab == SettingsTabSelection.ACCOUNT && (backupStatus != null || backupError != null)) {
+                withFrameNanos {}
+                val lastIdx = tabListState.layoutInfo.totalItemsCount - 1
+                if (lastIdx >= 0) {
+                    tabListState.animateScrollToItem(lastIdx)
+                }
+            }
+        }
+
+        @OptIn(ExperimentalFoundationApi::class)
+        val verticalBringIntoViewSpec = rememberTvEdgeBringIntoViewSpec(
+            leadingMargin = 20.dp,
+            trailingMargin = 36.dp,
+        )
+        @OptIn(ExperimentalFoundationApi::class)
+        CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
         LazyColumn(
             state = tabListState,
             modifier = Modifier
@@ -517,7 +669,8 @@ fun AccountSettingsScreen(
                             subtitle = "Своя история просмотров, отметки серий и личная библиотека",
                             icon = Icons.Rounded.Group,
                             valueText = "${activeProfile.name} (${settings.profiles.size})",
-                            onClick = { activeDialog = ActiveSettingsDialog.PROFILE_MANAGER },
+                            modifier = Modifier.focusRequester(rowRequester("active_profile_row")),
+                            onClick = { openDialog(ActiveSettingsDialog.PROFILE_MANAGER, "active_profile_row") },
                         )
                     }
                     profileStatus?.let { status ->
@@ -569,12 +722,21 @@ fun AccountSettingsScreen(
                                         )
                                     }
                                 }
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Text(account.nickname, style = MaterialTheme.typography.titleMedium)
+                                        Text(
+                                            text = account.nickname,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircle,
                                             contentDescription = null,
@@ -585,6 +747,8 @@ fun AccountSettingsScreen(
                                     Text(
                                         text = "ID: ${account.userId} • Облачная синхронизация серий и списков активна",
                                         style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -597,6 +761,7 @@ fun AccountSettingsScreen(
                                 icon = Icons.Rounded.Sync,
                                 valueText = if (isSyncBusy) "Синхронизация..." else "Обновить",
                                 valueAccent = true,
+                                modifier = Modifier.focusRequester(rowRequester("yummy_sync_row")),
                                 onClick = {
                                     if (!isSyncBusy) {
                                         scope.launch {
@@ -618,11 +783,13 @@ fun AccountSettingsScreen(
                                 subtitle = "Отключить облачную синхронизацию на этом ТВ",
                                 icon = Icons.AutoMirrored.Rounded.Logout,
                                 valueText = "Выйти",
+                                modifier = Modifier.focusRequester(rowRequester("yummy_logout_row")),
                                 onClick = {
                                     scope.launch {
                                         repository.logoutYummy()
                                         authError = null
                                         authStatus = "Вы вышли из аккаунта YummyAnime"
+                                        requestRowFocus("yummy_qr_login_row")
                                     }
                                 },
                             )
@@ -635,9 +802,10 @@ fun AccountSettingsScreen(
                                 icon = Icons.Rounded.QrCode2,
                                 valueText = "Открыть QR",
                                 valueAccent = true,
+                                modifier = Modifier.focusRequester(rowRequester("yummy_qr_login_row")),
                                 onClick = {
                                     authError = null
-                                    activeDialog = ActiveSettingsDialog.QR_AUTH
+                                    openDialog(ActiveSettingsDialog.QR_AUTH, "yummy_qr_login_row")
                                 },
                             )
                         }
@@ -648,9 +816,10 @@ fun AccountSettingsScreen(
                                 subtitle = "Ручной ввод логина и пароля, Bearer или X-Application токена",
                                 icon = Icons.AutoMirrored.Rounded.Login,
                                 valueText = "Открыть",
+                                modifier = Modifier.focusRequester(rowRequester("yummy_remote_login_row")),
                                 onClick = {
                                     authError = null
-                                    activeDialog = ActiveSettingsDialog.REMOTE_LOGIN
+                                    openDialog(ActiveSettingsDialog.REMOTE_LOGIN, "yummy_remote_login_row")
                                 },
                             )
                         }
@@ -678,10 +847,12 @@ fun AccountSettingsScreen(
                             icon = Icons.Rounded.QrCode2,
                             valueText = "Открыть QR",
                             valueAccent = true,
-                            modifier = Modifier.testTag("settings_backup_qr_row"),
+                            modifier = Modifier
+                                .focusRequester(rowRequester("account_backup_qr_row"))
+                                .testTag("settings_backup_qr_row"),
                             onClick = {
                                 backupError = null
-                                activeDialog = ActiveSettingsDialog.BACKUP_QR
+                                openDialog(ActiveSettingsDialog.BACKUP_QR, "account_backup_qr_row")
                             },
                         )
                     }
@@ -712,7 +883,8 @@ fun AccountSettingsScreen(
                             subtitle = "Предпочитаемое разрешение при старте серии",
                             icon = Icons.Rounded.HighQuality,
                             valueText = qualityLabel(settings.preferredQuality),
-                            onClick = { activeDialog = ActiveSettingsDialog.QUALITY_PICKER },
+                            modifier = Modifier.focusRequester(rowRequester("player_quality")),
+                            onClick = { openDialog(ActiveSettingsDialog.QUALITY_PICKER, "player_quality") },
                         )
                     }
 
@@ -739,8 +911,15 @@ fun AccountSettingsScreen(
                                 icon = Icons.Rounded.Tune,
                                 valueText = "$currentEnhanceIntensity%",
                                 valueAccent = true,
-                                modifier = Modifier.testTag("settings_video_enhance_intensity_row"),
-                                onClick = { activeDialog = ActiveSettingsDialog.VIDEO_ENHANCE_INTENSITY_PICKER },
+                                modifier = Modifier
+                                    .focusRequester(rowRequester("player_video_enhance_intensity"))
+                                    .testTag("settings_video_enhance_intensity_row"),
+                                onClick = {
+                                    openDialog(
+                                        ActiveSettingsDialog.VIDEO_ENHANCE_INTENSITY_PICKER,
+                                        "player_video_enhance_intensity",
+                                    )
+                                },
                             )
                         }
 
@@ -751,8 +930,15 @@ fun AccountSettingsScreen(
                                 icon = Icons.Rounded.HighQuality,
                                 valueText = currentEnhanceMaxSource.shortLabel,
                                 valueAccent = true,
-                                modifier = Modifier.testTag("settings_video_enhance_max_source_row"),
-                                onClick = { activeDialog = ActiveSettingsDialog.VIDEO_ENHANCE_MAX_SOURCE_PICKER },
+                                modifier = Modifier
+                                    .focusRequester(rowRequester("player_video_enhance_max_source"))
+                                    .testTag("settings_video_enhance_max_source_row"),
+                                onClick = {
+                                    openDialog(
+                                        ActiveSettingsDialog.VIDEO_ENHANCE_MAX_SOURCE_PICKER,
+                                        "player_video_enhance_max_source",
+                                    )
+                                },
                             )
                         }
                     }
@@ -763,7 +949,8 @@ fun AccountSettingsScreen(
                             subtitle = "Масштабирование видео (удобно для классических 4:3 серий)",
                             icon = Icons.Rounded.AspectRatio,
                             valueText = currentAspect.labelRu,
-                            onClick = { activeDialog = ActiveSettingsDialog.ASPECT_PICKER },
+                            modifier = Modifier.focusRequester(rowRequester("player_aspect")),
+                            onClick = { openDialog(ActiveSettingsDialog.ASPECT_PICKER, "player_aspect") },
                         )
                     }
 
@@ -816,7 +1003,8 @@ fun AccountSettingsScreen(
                             title = "Размер субтитров",
                             icon = Icons.Rounded.Subtitles,
                             valueText = currentSubSize.labelRu,
-                            onClick = { activeDialog = ActiveSettingsDialog.SUBTITLE_SIZE_PICKER },
+                            modifier = Modifier.focusRequester(rowRequester("player_sub_size")),
+                            onClick = { openDialog(ActiveSettingsDialog.SUBTITLE_SIZE_PICKER, "player_sub_size") },
                         )
                     }
 
@@ -825,7 +1013,8 @@ fun AccountSettingsScreen(
                             title = "Фон субтитров",
                             icon = Icons.Rounded.Subtitles,
                             valueText = currentSubBg.labelRu,
-                            onClick = { activeDialog = ActiveSettingsDialog.SUBTITLE_BG_PICKER },
+                            modifier = Modifier.focusRequester(rowRequester("player_sub_bg")),
+                            onClick = { openDialog(ActiveSettingsDialog.SUBTITLE_BG_PICKER, "player_sub_bg") },
                         )
                     }
 
@@ -836,8 +1025,10 @@ fun AccountSettingsScreen(
                             icon = Icons.AutoMirrored.Rounded.VolumeUp,
                             valueText = currentAudioBoost.labelRu,
                             valueAccent = currentAudioBoost != AudioBoostPreset.OFF,
-                            modifier = Modifier.testTag("settings_audio_boost_row"),
-                            onClick = { activeDialog = ActiveSettingsDialog.AUDIO_BOOST_PICKER },
+                            modifier = Modifier
+                                .focusRequester(rowRequester("player_audio_boost"))
+                                .testTag("settings_audio_boost_row"),
+                            onClick = { openDialog(ActiveSettingsDialog.AUDIO_BOOST_PICKER, "player_audio_boost") },
                         )
                     }
 
@@ -895,7 +1086,8 @@ fun AccountSettingsScreen(
                             icon = Icons.Rounded.Dns,
                             valueText = currentDoh.labelRu,
                             valueAccent = currentDoh != DohProvider.OFF,
-                            onClick = { activeDialog = ActiveSettingsDialog.DOH_PICKER },
+                            modifier = Modifier.focusRequester(rowRequester("network_doh")),
+                            onClick = { openDialog(ActiveSettingsDialog.DOH_PICKER, "network_doh") },
                         )
                     }
 
@@ -1014,6 +1206,7 @@ fun AccountSettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Row(
+                                        modifier = Modifier.weight(1f),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
@@ -1028,8 +1221,11 @@ fun AccountSettingsScreen(
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = AniColors.AccentEmerald,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
+                                    Spacer(Modifier.width(10.dp))
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(999.dp))
@@ -1045,6 +1241,7 @@ fun AccountSettingsScreen(
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = AniColors.TextSecondary,
+                                            maxLines = 1,
                                         )
                                     }
                                 }
@@ -1141,8 +1338,13 @@ fun AccountSettingsScreen(
                                                 primary = false,
                                                 modifier = Modifier
                                                     .testTag("updates_release_notes_button")
-                                                    .focusRequester(releaseNotesButtonFocusRequester),
-                                                onClick = { activeDialog = ActiveSettingsDialog.RELEASE_NOTES },
+                                                    .focusRequester(rowRequester("updates_release_notes_button")),
+                                                onClick = {
+                                                    openDialog(
+                                                        ActiveSettingsDialog.RELEASE_NOTES,
+                                                        "updates_release_notes_button",
+                                                    )
+                                                },
                                             )
                                         }
                                     }
@@ -1160,8 +1362,13 @@ fun AccountSettingsScreen(
                                                 primary = false,
                                                 modifier = Modifier
                                                     .testTag("updates_release_notes_button")
-                                                    .focusRequester(releaseNotesButtonFocusRequester),
-                                                onClick = { activeDialog = ActiveSettingsDialog.RELEASE_NOTES },
+                                                    .focusRequester(rowRequester("updates_release_notes_button")),
+                                                onClick = {
+                                                    openDialog(
+                                                        ActiveSettingsDialog.RELEASE_NOTES,
+                                                        "updates_release_notes_button",
+                                                    )
+                                                },
                                             )
                                         }
                                     }
@@ -1177,6 +1384,7 @@ fun AccountSettingsScreen(
                             icon = Icons.Rounded.CloudDownload,
                             valueText = if (isCheckingUpdate) "Проверка..." else "Проверить",
                             valueAccent = true,
+                            modifier = Modifier.focusRequester(rowRequester("updates_check_github")),
                             onClick = {
                                 if (!isCheckingUpdate && !isDownloadingUpdate) {
                                     scope.launch {
@@ -1266,7 +1474,8 @@ fun AccountSettingsScreen(
                             subtitle = "Отправка APK с телефона или компьютера без флешек и ADB",
                             icon = Icons.Rounded.QrCode2,
                             valueText = "Открыть QR",
-                            onClick = { activeDialog = ActiveSettingsDialog.WIFI_UPDATER_QR },
+                            modifier = Modifier.focusRequester(rowRequester("updates_wifi_qr")),
+                            onClick = { openDialog(ActiveSettingsDialog.WIFI_UPDATER_QR, "updates_wifi_qr") },
                         )
                     }
 
@@ -1319,11 +1528,18 @@ fun AccountSettingsScreen(
                             valueText = if (settings.ongoingTrackerEnabled) {
                                 "Раз в ${settings.ongoingTrackerIntervalHours} ч"
                             } else {
-                                "Выкл"
+                                "Выкл (${settings.ongoingTrackerIntervalHours} ч)"
                             },
                             valueAccent = settings.ongoingTrackerEnabled,
-                            modifier = Modifier.testTag("settings_ongoing_tracker_interval"),
-                            onClick = { activeDialog = ActiveSettingsDialog.ONGOING_TRACKER_INTERVAL_PICKER },
+                            modifier = Modifier
+                                .focusRequester(rowRequester("updates_ongoing_tracker_interval"))
+                                .testTag("settings_ongoing_tracker_interval"),
+                            onClick = {
+                                openDialog(
+                                    ActiveSettingsDialog.ONGOING_TRACKER_INTERVAL_PICKER,
+                                    "updates_ongoing_tracker_interval",
+                                )
+                            },
                         )
                     }
 
@@ -1359,6 +1575,7 @@ fun AccountSettingsScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -1581,9 +1798,9 @@ fun AccountSettingsScreen(
         ActiveSettingsDialog.QR_AUTH -> {
             QrCompanionDialog(
                 title = "Быстрый вход с телефона",
-                description = "Наведите камеру телефона на QR-код (в той же Wi-Fi сети) и введите логин или Bearer токен с телефона.",
-                qrBitmap = qrBitmap,
-                url = serverState.url,
+                description = "Откройте страницу по QR-коду на телефоне и введите логин, пароль или Bearer токен YummyAnime.",
+                qrBitmap = activeQrBitmap,
+                url = activeQrUrl,
                 statusMessage = serverState.statusMessage,
                 errorMessage = serverState.error,
                 onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
@@ -1593,9 +1810,9 @@ fun AccountSettingsScreen(
         ActiveSettingsDialog.WIFI_UPDATER_QR -> {
             QrCompanionDialog(
                 title = "Загрузка APK по Wi-Fi",
-                description = "Отсканируйте QR-код или откройте адрес ниже в браузере в той же Wi-Fi сети и выберите .apk файл — установщик откроется автоматически.",
-                qrBitmap = updaterQrBitmap,
-                url = updaterUrl,
+                description = "Откройте адрес по QR-коду или вручную в браузере и выберите .apk файл — установщик откроется автоматически.",
+                qrBitmap = activeQrBitmap,
+                url = activeQrUrl,
                 statusMessage = serverState.statusMessage,
                 errorMessage = serverState.error,
                 onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
@@ -1605,9 +1822,9 @@ fun AccountSettingsScreen(
         ActiveSettingsDialog.BACKUP_QR -> {
             QrCompanionDialog(
                 title = "Резервная копия по Wi-Fi",
-                description = "Отсканируйте QR-код телефоном в той же Wi-Fi сети, чтобы скачать JSON-бэкап или перенести профили, историю, прогресс, библиотеку и настройки с другого ТВ.",
-                qrBitmap = backupQrBitmap,
-                url = backupUrl,
+                description = "Откройте адрес по QR-коду, чтобы скачать JSON-бэкап или перенести профили, историю, прогресс, библиотеку и настройки с другого ТВ.",
+                qrBitmap = activeQrBitmap,
+                url = activeQrUrl,
                 statusMessage = serverState.statusMessage,
                 errorMessage = serverState.error,
                 onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
@@ -1660,7 +1877,9 @@ fun AccountSettingsScreen(
                     res.onSuccess { acc ->
                         authError = null
                         authStatus = "Добро пожаловать, ${acc.nickname}!"
+                        lastDialogTriggerKey = "yummy_sync_row"
                         activeDialog = ActiveSettingsDialog.NONE
+                        requestRowFocus("yummy_sync_row")
                     }
                     res.exceptionOrNull()?.message
                 },
@@ -1671,7 +1890,9 @@ fun AccountSettingsScreen(
         ActiveSettingsDialog.RELEASE_NOTES -> {
             val info = effectiveUpdateInfo
             if (info == null) {
-                activeDialog = ActiveSettingsDialog.NONE
+                LaunchedEffect(Unit) {
+                    activeDialog = ActiveSettingsDialog.NONE
+                }
             } else {
                 val parsedDoc = remember(info.notes) { ReleaseNotesFormatter.parse(info.notes) }
                 val sizeMb = info.apkSizeBytes?.takeIf { it > 0L }?.let { bytes ->
@@ -1684,15 +1905,12 @@ fun AccountSettingsScreen(
                     document = parsedDoc,
                     canInstallNow = !info.apkDownloadUrl.isNullOrBlank() && !isDownloadingUpdate,
                     onInstallNow = {
+                        lastDialogTriggerKey = "updates_check_github"
                         activeDialog = ActiveSettingsDialog.NONE
                         startApkDownloadAndInstall(info)
                     },
                     onDismiss = {
                         activeDialog = ActiveSettingsDialog.NONE
-                        scope.launch {
-                            withFrameNanos {}
-                            runCatching { releaseNotesButtonFocusRequester.requestFocus() }
-                        }
                     },
                 )
             }
@@ -1707,6 +1925,7 @@ private fun HeaderStatusBadge(
 ) {
     Row(
         modifier = Modifier
+            .widthIn(max = 260.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(AniColors.BgSurface)
             .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(999.dp))
@@ -1779,7 +1998,7 @@ private fun SettingsCategoryTab(
                 },
             )
             .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -1796,6 +2015,7 @@ private fun SettingsCategoryTab(
             fontWeight = if (selected || focused) FontWeight.Bold else FontWeight.Medium,
             color = textColor,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
         if (showBadge) {
@@ -1862,7 +2082,7 @@ private fun SettingsActionRow(
     val borderColor = if (focused) Color.White.copy(alpha = 0.28f) else AniColors.GlassBorder
     val titleColor = Color.White
     val subtitleColor = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary
-    val iconTint = if (focused) Color.White else AniColors.FocusCoralEnd
+    val iconTint = if (focused) Color.White else Color(0xFFCBD5E1)
 
     Row(
         modifier = modifier
@@ -1937,6 +2157,7 @@ private fun SettingsActionRow(
             if (!valueText.isNullOrBlank()) {
                 Box(
                     modifier = Modifier
+                        .widthIn(max = 220.dp)
                         .clip(RoundedCornerShape(9.dp))
                         .background(
                             when {
@@ -1957,6 +2178,7 @@ private fun SettingsActionRow(
                             else -> AniColors.TextPrimary
                         },
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1988,7 +2210,7 @@ private fun SettingsToggleRow(
     val borderColor = if (focused) Color.White.copy(alpha = 0.28f) else AniColors.GlassBorder
     val titleColor = Color.White
     val subtitleColor = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary
-    val iconTint = if (focused) Color.White else AniColors.FocusCoralEnd
+    val iconTint = if (focused) Color.White else Color(0xFFCBD5E1)
 
     Row(
         modifier = modifier
@@ -2071,20 +2293,24 @@ private fun ToggleStatePill(
     focused: Boolean,
     enabledLabel: String = "Вкл",
     disabledLabel: String = "Выкл",
+    locked: Boolean = false,
 ) {
     val pillBg = when {
         focused -> Color(0x30FFFFFF)
+        locked -> AniColors.BgCard
         enabled -> AniColors.AccentEmerald.copy(alpha = 0.16f)
         else -> AniColors.BgCard
     }
     val dotColor = when {
         enabled && focused -> Color.White
+        locked -> AniColors.TextMuted
         enabled -> AniColors.AccentEmerald
         focused -> Color.White.copy(alpha = 0.55f)
         else -> AniColors.TextMuted
     }
     val textColor = when {
         focused -> Color.White
+        locked -> AniColors.TextSecondary
         enabled -> AniColors.AccentEmerald
         else -> AniColors.TextSecondary
     }
@@ -2097,12 +2323,21 @@ private fun ToggleStatePill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(dotColor),
-        )
+        if (locked) {
+            Icon(
+                imageVector = Icons.Rounded.Lock,
+                contentDescription = "Нельзя отключить последний источник",
+                tint = dotColor,
+                modifier = Modifier.size(13.dp),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+        }
         Text(
             text = if (enabled) enabledLabel else disabledLabel,
             fontSize = 13.sp,
@@ -2199,6 +2434,7 @@ private fun SettingsProviderRow(
             focused = focused,
             enabledLabel = "Включён",
             disabledLabel = "Выключен",
+            locked = isLastEnabled,
         )
     }
 }
@@ -2208,12 +2444,19 @@ private fun DiagnosticResultCard(
     diag: EndpointDiagnostic,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
     val statusColor = if (diag.reachable) AniColors.AccentEmerald else AniColors.AccentCoral
     Column(
         modifier = modifier
+            .clickable(interactionSource = interactionSource, indication = null, onClick = {})
             .clip(RoundedCornerShape(14.dp))
-            .background(AniColors.BgSurface)
-            .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .background(if (focused) AniColors.BgCard else AniColors.BgSurface)
+            .border(
+                width = 1.5.dp,
+                color = if (focused) AniColors.FocusCoralStart else statusColor.copy(alpha = 0.45f),
+                shape = RoundedCornerShape(14.dp),
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -2336,7 +2579,7 @@ private fun <T> SettingsOptionPickerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     itemsIndexed(
@@ -2352,6 +2595,12 @@ private fun <T> SettingsOptionPickerDialog(
                         )
                     }
                 }
+
+                Text(
+                    text = "Назад — закрыть",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AniColors.TextMuted,
+                )
             }
         }
     }
@@ -2505,7 +2754,7 @@ private fun ProfileManagerDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     itemsIndexed(
@@ -2626,7 +2875,7 @@ private fun CreateProfileDialog(
 
                 OutlinedTextField(
                     value = customName,
-                    onValueChange = { customName = it },
+                    onValueChange = { customName = it.take(24) },
                     label = { Text("Своё имя профиля") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -2637,6 +2886,7 @@ private fun CreateProfileDialog(
                     TvActionButton(
                         text = "Создать",
                         primary = true,
+                        muted = customName.isBlank(),
                         onClick = {
                             val trimmed = customName.trim()
                             if (trimmed.isNotBlank()) {
@@ -2791,6 +3041,12 @@ private fun RemoteLoginDialog(
     var appToken by remember(initialAppToken) { mutableStateOf(initialAppToken) }
     var isBusy by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
+    val initialFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        runCatching { initialFocusRequester.requestFocus() }
+    }
 
     val tvFieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = AniColors.AccentCoral,
@@ -2814,9 +3070,11 @@ private fun RemoteLoginDialog(
             Column(
                 modifier = Modifier
                     .width(560.dp)
+                    .heightIn(max = 460.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(AniColors.BgSurface)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
+                    .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -2829,7 +3087,12 @@ private fun RemoteLoginDialog(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TvChip("Логин и пароль", selected = !useTokenMode, onClick = { useTokenMode = false })
+                    TvChip(
+                        text = "Логин и пароль",
+                        selected = !useTokenMode,
+                        modifier = Modifier.focusRequester(initialFocusRequester),
+                        onClick = { useTokenMode = false },
+                    )
                     TvChip("Bearer токен", selected = useTokenMode, onClick = { useTokenMode = true })
                 }
 
@@ -2839,6 +3102,7 @@ private fun RemoteLoginDialog(
                         onValueChange = { login = it },
                         label = { Text("Логин или Email") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         modifier = Modifier.fillMaxWidth(),
                         colors = tvFieldColors,
                     )
@@ -2848,6 +3112,7 @@ private fun RemoteLoginDialog(
                         label = { Text("Пароль") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         modifier = Modifier.fillMaxWidth(),
                         colors = tvFieldColors,
                     )
@@ -2857,6 +3122,7 @@ private fun RemoteLoginDialog(
                         onValueChange = { bearer = it },
                         label = { Text("Bearer токен пользователя") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         modifier = Modifier.fillMaxWidth(),
                         colors = tvFieldColors,
                     )
@@ -2867,6 +3133,7 @@ private fun RemoteLoginDialog(
                     onValueChange = { appToken = it },
                     label = { Text("X-Application токен (опционально)") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     modifier = Modifier.fillMaxWidth(),
                     colors = tvFieldColors,
                 )
@@ -3007,6 +3274,8 @@ private fun ReleaseNotesDialog(
         val listState = rememberLazyListState()
         val scope = rememberCoroutineScope()
         val closeFocusRequester = remember { FocusRequester() }
+        val scrollStepPx = with(LocalDensity.current) { 88.dp.toPx() }
+        var scrollJob by remember { mutableStateOf<Job?>(null) }
 
         LaunchedEffect(Unit) {
             withFrameNanos {}
@@ -3022,14 +3291,15 @@ private fun ReleaseNotesDialog(
             Column(
                 modifier = Modifier
                     .width(720.dp)
-                    .heightIn(max = 540.dp)
+                    .heightIn(max = 460.dp)
                     .testTag("release_notes_dialog")
                     .onPreviewKeyEvent { keyEvent ->
                         if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         when (keyEvent.key) {
                             Key.DirectionDown -> {
                                 if (listState.canScrollForward) {
-                                    scope.launch { listState.animateScrollBy(140f) }
+                                    scrollJob?.cancel()
+                                    scrollJob = scope.launch { listState.animateScrollBy(scrollStepPx) }
                                     true
                                 } else {
                                     false
@@ -3037,7 +3307,8 @@ private fun ReleaseNotesDialog(
                             }
                             Key.DirectionUp -> {
                                 if (listState.canScrollBackward) {
-                                    scope.launch { listState.animateScrollBy(-140f) }
+                                    scrollJob?.cancel()
+                                    scrollJob = scope.launch { listState.animateScrollBy(-scrollStepPx) }
                                     true
                                 } else {
                                     false

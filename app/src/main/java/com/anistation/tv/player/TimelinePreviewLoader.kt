@@ -5,11 +5,20 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import com.anistation.tv.data.remote.NetworkHelper
 import com.anistation.tv.domain.model.TimelinePreviewTiles
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
 
 data class TimelinePreviewFrame(
     val frameIndex: Int,
@@ -18,14 +27,17 @@ data class TimelinePreviewFrame(
 
 /**
  * Loads, caches, and crops sprite-sheet preview frames for timeline scrubbing.
- * Deduplicates concurrent fetches per sprite sheet so rapid D-pad scrubbing never causes
- * uncontrolled network requests or UI stalls.
+ * Deduplicates concurrent fetches per sprite sheet, bounds memory in KB using RGB_565 decoding,
+ * and cancels in-flight HTTP calls cleanly on coroutine cancellation.
  */
 class TimelinePreviewLoader(
     private val tiles: TimelinePreviewTiles,
-    maxCachedSheets: Int = 8,
+    maxCacheKb: Int = DEFAULT_MAX_CACHE_KB,
 ) {
-    private val sheetCache = object : LruCache<Int, Bitmap>(maxCachedSheets.coerceAtLeast(2)) {}
+    private val sheetCache = object : LruCache<Int, Bitmap>(maxCacheKb.coerceAtLeast(1024)) {
+        override fun sizeOf(key: Int, value: Bitmap): Int =
+            (value.byteCount / 1024).coerceAtLeast(1)
+    }
     private val inFlight = ConcurrentHashMap<Int, CompletableDeferred<Bitmap?>>()
 
     suspend fun loadFrame(coordinate: PreviewTileCoordinate): TimelinePreviewFrame? {
@@ -37,39 +49,82 @@ class TimelinePreviewLoader(
     }
 
     private suspend fun getOrFetchSheet(sheetIndex: Int, sheetUrl: String): Bitmap? {
-        sheetCache.get(sheetIndex)?.takeIf { !it.isRecycled }?.let { return it }
+        repeat(2) {
+            sheetCache.get(sheetIndex)?.takeIf { !it.isRecycled }?.let { return it }
 
-        val newDeferred = CompletableDeferred<Bitmap?>()
-        val existing = inFlight.putIfAbsent(sheetIndex, newDeferred)
-        if (existing != null) {
-            return existing.await()
-        }
-
-        val fetched = try {
-            withContext(Dispatchers.IO) {
-                val reqBuilder = Request.Builder()
-                    .url(sheetUrl)
-                    .get()
-                    .header("User-Agent", NetworkHelper.DEFAULT_USER_AGENT)
-                tiles.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
-                NetworkHelper.okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext null
-                    val bytes = resp.body?.bytes() ?: return@withContext null
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            val newDeferred = CompletableDeferred<Bitmap?>()
+            val existing = inFlight.putIfAbsent(sheetIndex, newDeferred)
+            if (existing != null) {
+                try {
+                    return existing.await()
+                } catch (ce: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    return@repeat
                 }
             }
-        } catch (_: Throwable) {
-            null
-        } finally {
-            inFlight.remove(sheetIndex, newDeferred)
-        }
 
-        if (fetched != null && !fetched.isRecycled) {
-            sheetCache.put(sheetIndex, fetched)
+            try {
+                val fetched = fetchSheetBitmap(sheetUrl)
+                if (fetched != null && !fetched.isRecycled) {
+                    sheetCache.put(sheetIndex, fetched)
+                }
+                newDeferred.complete(fetched)
+                return fetched
+            } catch (ce: CancellationException) {
+                newDeferred.cancel(ce)
+                throw ce
+            } catch (_: Throwable) {
+                newDeferred.complete(null)
+                return null
+            } finally {
+                inFlight.remove(sheetIndex, newDeferred)
+            }
         }
-        newDeferred.complete(fetched)
-        return fetched
+        return null
     }
+
+    private suspend fun fetchSheetBitmap(sheetUrl: String): Bitmap? {
+        val bytes = fetchSheetBytes(sheetUrl) ?: return null
+        return withContext(Dispatchers.Default) {
+            val options = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        }
+    }
+
+    private suspend fun fetchSheetBytes(sheetUrl: String): ByteArray? =
+        suspendCancellableCoroutine { cont ->
+            val reqBuilder = Request.Builder()
+                .url(sheetUrl)
+                .get()
+                .header("User-Agent", NetworkHelper.DEFAULT_USER_AGENT)
+            tiles.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+            val call = NetworkHelper.okHttpClient.newCall(reqBuilder.build())
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(
+                object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (cont.isActive) {
+                            cont.resume(null)
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        val bytes = try {
+                            response.use { resp ->
+                                if (!resp.isSuccessful) null else resp.body?.bytes()
+                            }
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (cont.isActive) {
+                            cont.resume(bytes)
+                        }
+                    }
+                },
+            )
+        }
 
     private fun cropTile(sheet: Bitmap, col: Int, row: Int): Bitmap? {
         if (sheet.isRecycled || tiles.columns <= 0 || tiles.rows <= 0) return null
@@ -88,5 +143,9 @@ class TimelinePreviewLoader(
         sheetCache.evictAll()
         inFlight.values.forEach { it.cancel() }
         inFlight.clear()
+    }
+
+    companion object {
+        const val DEFAULT_MAX_CACHE_KB: Int = 16 * 1024
     }
 }
