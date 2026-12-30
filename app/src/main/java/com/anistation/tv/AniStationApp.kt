@@ -9,6 +9,7 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import com.anistation.tv.background.CfModelSyncScheduler
 import com.anistation.tv.background.OngoingEpisodeTrackerScheduler
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppDatabase
@@ -51,6 +52,7 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
                     intervalHours = settings.ongoingTrackerIntervalHours,
                     policy = ExistingPeriodicWorkPolicy.UPDATE,
                 )
+                CfModelSyncScheduler.ensureScheduled(context = this@AniStationApp)
             }
         }
 

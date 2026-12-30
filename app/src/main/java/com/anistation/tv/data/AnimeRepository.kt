@@ -8,7 +8,9 @@ import com.anistation.tv.data.local.EpisodeProgressEntity
 import com.anistation.tv.data.local.LibraryAnimeEntity
 import com.anistation.tv.data.local.SettingsStore
 import com.anistation.tv.data.recommendation.CfIndexHeader
+import com.anistation.tv.data.recommendation.CfLocalMeta
 import com.anistation.tv.data.recommendation.CfModelStore
+import com.anistation.tv.data.recommendation.CfSyncResult
 import com.anistation.tv.data.recommendation.RecommendationEngine
 import com.anistation.tv.data.remote.AniLibriaProvider
 import com.anistation.tv.data.remote.GitHubUpdateChecker
@@ -222,11 +224,46 @@ class AnimeRepository(
 
     suspend fun refreshRecommendations(force: Boolean = false): List<RecommendationItem> {
         val settings = settingsStore.current()
+        // Opportunistic silent CF-index check (24h cooldown, non-blocking) so fresh models arrive without APK updates
+        syncScope.launch {
+            runCatching {
+                val sync = cfModelStore.checkAndSyncIfNeeded(force = false).getOrNull()
+                if (sync is CfSyncResult.Updated) {
+                    recommendationEngine.refreshForProfile(
+                        profileId = settings.activeProfileId,
+                        enabledProviders = settings.enabledProviders,
+                        force = true,
+                    )
+                }
+            }
+        }
         return recommendationEngine.refreshForProfile(
             profileId = settings.activeProfileId,
             enabledProviders = settings.enabledProviders,
             force = force,
         )
+    }
+
+    suspend fun getCfModelMeta(): CfLocalMeta? = cfModelStore.getLocalMeta()
+
+    suspend fun syncCfModelIfNeeded(
+        force: Boolean = false,
+        manifestUrl: String = CfModelStore.DEFAULT_MANIFEST_URL,
+    ): Result<CfSyncResult> {
+        val result = cfModelStore.checkAndSyncIfNeeded(force = force, manifestUrl = manifestUrl)
+        if (result.getOrNull() is CfSyncResult.Updated) {
+            syncScope.launch {
+                runCatching {
+                    val settings = settingsStore.current()
+                    recommendationEngine.refreshForProfile(
+                        profileId = settings.activeProfileId,
+                        enabledProviders = settings.enabledProviders,
+                        force = true,
+                    )
+                }
+            }
+        }
+        return result
     }
 
     suspend fun dismissRecommendation(item: RecommendationItem) {

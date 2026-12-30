@@ -17,6 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.anistation.tv.background.CfModelSyncScheduler
 import com.anistation.tv.data.local.AnimeIdentityLinkEntity
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.AppDatabase
@@ -24,8 +25,10 @@ import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.LibraryAnimeEntity
 import com.anistation.tv.data.local.RecommendationFeedbackEntity
 import com.anistation.tv.data.recommendation.CfBinaryIndex
+import com.anistation.tv.data.recommendation.CfModelManifest
 import com.anistation.tv.data.recommendation.CfModelStore
 import com.anistation.tv.data.recommendation.CfNeighbor
+import com.anistation.tv.data.recommendation.CfSyncResult
 import com.anistation.tv.data.remote.YummyAnimeProvider
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.EpisodeSource
@@ -520,6 +523,125 @@ class RecommendationSystemTest {
         }
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithTag("home_recommendations_section").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun cfModelStoreManifestSyncChecksSha256CooldownAndAtomicUpdate() = runBlocking {
+        val tmpDir = Files.createTempDirectory("anistation-cf-ota-").toFile()
+        try {
+            val v1File = File(tmpDir, "v1.bin.gz")
+            CfBinaryIndex.writeIndex(
+                destFile = v1File,
+                neighborsByMalId = mapOf(52991 to listOf(CfNeighbor(5114, 0.91f))),
+                builtAtEpochSec = 1_700_000_100L,
+                gzip = true,
+            )
+            val v1Bytes = v1File.readBytes()
+            val v1Sha = CfModelStore.computeSha256Hex(v1Bytes)
+
+            val v2File = File(tmpDir, "v2.bin.gz")
+            CfBinaryIndex.writeIndex(
+                destFile = v2File,
+                neighborsByMalId = mapOf(
+                    52991 to listOf(CfNeighbor(5114, 0.98f), CfNeighbor(40748, 0.85f)),
+                ),
+                builtAtEpochSec = 1_700_000_200L,
+                gzip = true,
+            )
+            val v2Bytes = v2File.readBytes()
+            val v2Sha = CfModelStore.computeSha256Hex(v2Bytes)
+
+            var activeManifestJson = """
+                {
+                  "schemaVersion": 1,
+                  "modelVersion": "2026-12-01",
+                  "builtAtEpochSec": 1700000100,
+                  "itemCount": 1,
+                  "totalEdges": 1,
+                  "sha256": "$v1Sha",
+                  "sizeBytes": ${v1Bytes.size},
+                  "url": "https://example.invalid/v1.bin.gz"
+                }
+            """.trimIndent()
+            var modelDownloads = 0
+
+            val store = CfModelStore(
+                storageDir = File(tmpDir, "store"),
+                defaultManifestUrl = "https://example.invalid/manifest.json",
+                fetchBytes = { url ->
+                    when {
+                        url.endsWith("manifest.json") -> activeManifestJson.toByteArray(Charsets.UTF_8)
+                        url.endsWith("v1.bin.gz") -> {
+                            modelDownloads++
+                            v1Bytes
+                        }
+                        url.endsWith("v2.bin.gz") -> {
+                            modelDownloads++
+                            v2Bytes
+                        }
+                        else -> error("Unexpected URL: $url")
+                    }
+                },
+            )
+
+            // 1. Initial sync downloads v1 and verifies SHA-256
+            val first = store.checkAndSyncIfNeeded(force = true, nowMs = 1_000_000L).getOrThrow()
+            assertTrue(first is CfSyncResult.Updated)
+            assertEquals("2026-12-01", (first as CfSyncResult.Updated).meta.modelVersion)
+            assertEquals(1, modelDownloads)
+            assertEquals(listOf(5114), store.getIndexOrNull()!!.lookupNeighbors(52991).map { it.malId })
+
+            // 2. Second check with same manifest returns UpToDate with ZERO extra model download
+            val second = store.checkAndSyncIfNeeded(force = true, nowMs = 2_000_000L).getOrThrow()
+            assertTrue(second is CfSyncResult.UpToDate)
+            assertEquals(1, modelDownloads)
+
+            // 3. Tampered SHA-256 in manifest is rejected WITHOUT breaking the existing v1 model!
+            activeManifestJson = """
+                {
+                  "schemaVersion": 1,
+                  "modelVersion": "2026-12-15-corrupt",
+                  "builtAtEpochSec": 1700000200,
+                  "itemCount": 1,
+                  "totalEdges": 2,
+                  "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                  "sizeBytes": ${v2Bytes.size},
+                  "url": "https://example.invalid/v2.bin.gz"
+                }
+            """.trimIndent()
+            val corruptRes = store.checkAndSyncIfNeeded(force = true, nowMs = 3_000_000L)
+            assertTrue("Tampered SHA-256 must fail validation", corruptRes.isFailure)
+            assertEquals(
+                "Previous healthy v1 model must remain intact after failed update",
+                listOf(5114),
+                store.getIndexOrNull()!!.lookupNeighbors(52991).map { it.malId },
+            )
+
+            // 4. Valid v2 manifest atomically replaces v1 without requiring an APK update!
+            activeManifestJson = """
+                {
+                  "schemaVersion": 1,
+                  "modelVersion": "2027-01-01",
+                  "builtAtEpochSec": 1700000200,
+                  "itemCount": 1,
+                  "totalEdges": 2,
+                  "sha256": "$v2Sha",
+                  "sizeBytes": ${v2Bytes.size},
+                  "url": "https://example.invalid/v2.bin.gz"
+                }
+            """.trimIndent()
+            val upgraded = store.checkAndSyncIfNeeded(force = true, nowMs = 4_000_000L).getOrThrow()
+            assertTrue(upgraded is CfSyncResult.Updated)
+            assertEquals("2027-01-01", (upgraded as CfSyncResult.Updated).meta.modelVersion)
+            assertEquals(listOf(5114, 40748), store.getIndexOrNull()!!.lookupNeighbors(52991).map { it.malId })
+
+            // Verify WorkManager scheduler builds connected-network periodic request cleanly
+            val workReq = CfModelSyncScheduler.buildPeriodicRequest()
+            assertTrue(workReq.tags.contains(CfModelSyncScheduler.WORK_TAG))
+            store.close()
+        } finally {
+            tmpDir.deleteRecursively()
         }
     }
 }

@@ -38,8 +38,13 @@ import sys
 import tempfile
 import time
 from collections import defaultdict
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
+
+DEFAULT_DATA_CHANNEL_URL = (
+    "https://github.com/belevd/AniStation/releases/download/cf-model-latest/rec-cf-v1.bin.gz"
+)
 
 MAGIC = b"ANCF"
 FORMAT_VERSION = 1
@@ -303,8 +308,36 @@ def compute_item_neighbors_sparse(
     return neighbors
 
 
+def write_manifest(
+    manifest_path: Path,
+    model_path: Path,
+    item_count: int,
+    total_edges: int,
+    built_at_sec: int,
+    model_version: str | None = None,
+    download_url: str = DEFAULT_DATA_CHANNEL_URL,
+) -> Dict[str, object]:
+    """Generate rec-cf-manifest.json with SHA-256 checksum for OTA verification without APK updates."""
+    raw = model_path.read_bytes()
+    sha256_hex = hashlib.sha256(raw).hexdigest()
+    ver = model_version or datetime.fromtimestamp(built_at_sec, tz=timezone.utc).strftime("%Y-%m-%d")
+    payload: Dict[str, object] = {
+        "schemaVersion": FORMAT_VERSION,
+        "modelVersion": ver,
+        "builtAtEpochSec": int(built_at_sec),
+        "itemCount": int(item_count),
+        "totalEdges": int(total_edges),
+        "sha256": sha256_hex,
+        "sizeBytes": len(raw),
+        "url": download_url,
+    }
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return payload
+
+
 def run_self_test() -> None:
-    """Verify binary writer/reader round-trip without external datasets."""
+    """Verify binary writer/reader and manifest round-trip without external datasets."""
     sample = {
         21: [(16498, 0.92), (5114, 0.85)],
         52991: [(5114, 0.97), (40748, 0.78), (21, 0.55)],
@@ -313,13 +346,19 @@ def run_self_test() -> None:
     hashes = {21: hash16("one-piece"), 52991: hash16("frieren"), 5114: hash16("fma")}
     with tempfile.TemporaryDirectory() as tmp:
         out_gz = Path(tmp) / "rec-cf-v1.bin.gz"
+        manifest_path = Path(tmp) / "rec-cf-manifest.json"
         items_cnt, edges_cnt = write_ancf_v1(out_gz, sample, hashes, built_at_sec=1735555555)
+        manifest = write_manifest(manifest_path, out_gz, items_cnt, edges_cnt, built_at_sec=1735555555)
         assert items_cnt == 3 and edges_cnt == 7, (items_cnt, edges_cnt)
+        assert manifest["schemaVersion"] == 1 and len(str(manifest["sha256"])) == 64
         (r_items, r_edges, r_ts), parsed = read_ancf_v1(out_gz)
         assert (r_items, r_edges, r_ts) == (3, 7, 1735555555)
         assert sorted(parsed.keys()) == [21, 5114, 52991]
         assert abs(parsed[52991][0][1] - 0.97) < 0.001
-        print(f"SELF-TEST OK: {out_gz.name} ({out_gz.stat().st_size} bytes, {r_items} items, {r_edges} edges)")
+        print(
+            f"SELF-TEST OK: {out_gz.name} ({out_gz.stat().st_size} bytes, "
+            f"{r_items} items, {r_edges} edges, sha256={str(manifest['sha256'])[:12]}...)"
+        )
 
 
 def main() -> int:
@@ -327,6 +366,14 @@ def main() -> int:
     parser.add_argument("--interactions", type=Path, help="Path to MAL interactions CSV")
     parser.add_argument("--offline-db", type=Path, default=None, help="Optional anime-offline-database.json")
     parser.add_argument("--output", type=Path, default=Path("rec-cf-v1.bin.gz"), help="Output .bin or .bin.gz path")
+    parser.add_argument(
+        "--manifest-output",
+        type=Path,
+        default=None,
+        help="Output manifest JSON path (defaults to rec-cf-manifest.json next to --output)",
+    )
+    parser.add_argument("--model-version", type=str, default=None, help="Optional model version string (default YYYY-MM-DD)")
+    parser.add_argument("--download-url", type=str, default=DEFAULT_DATA_CHANNEL_URL, help="Download URL stored in manifest")
     parser.add_argument("--algorithm", choices=["bm25", "tfidf", "cosine"], default="bm25")
     parser.add_argument("--top-k", type=int, default=40)
     parser.add_argument("--min-rating", type=float, default=7.0)
@@ -352,11 +399,23 @@ def main() -> int:
         min_item_users=args.min_item_users,
     )
     franchise_hashes = load_franchise_hashes(args.offline_db)
-    n_items, n_edges = write_ancf_v1(args.output, neighbors, franchise_hashes)
+    built_at_sec = int(time.time())
+    n_items, n_edges = write_ancf_v1(args.output, neighbors, franchise_hashes, built_at_sec=built_at_sec)
+    manifest_path = args.manifest_output or (args.output.parent / "rec-cf-manifest.json")
+    manifest = write_manifest(
+        manifest_path=manifest_path,
+        model_path=args.output,
+        item_count=n_items,
+        total_edges=n_edges,
+        built_at_sec=built_at_sec,
+        model_version=args.model_version,
+        download_url=args.download_url,
+    )
     size_kb = args.output.stat().st_size / 1024.0
     print(
         f"Done in {time.time() - t0:.1f}s -> {args.output} "
-        f"({n_items} items, {n_edges} edges, {size_kb:.1f} KiB)"
+        f"({n_items} items, {n_edges} edges, {size_kb:.1f} KiB) + {manifest_path} "
+        f"(sha256={str(manifest['sha256'])[:12]}...)"
     )
     return 0
 

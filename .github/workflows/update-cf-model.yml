@@ -1,0 +1,112 @@
+name: Update Recommendation CF Index
+
+on:
+  schedule:
+    # Rebuild & publish the CF binary index on the 1st day of every month at 03:00 UTC
+    - cron: '0 3 1 * *'
+  workflow_dispatch:
+    inputs:
+      algorithm:
+        description: 'Similarity algorithm (bm25, tfidf, cosine)'
+        required: false
+        default: 'bm25'
+      top_k:
+        description: 'Top-K neighbors per anime'
+        required: false
+        default: '40'
+      kaggle_dataset:
+        description: 'Kaggle dataset slug (used when KAGGLE_USERNAME & KAGGLE_KEY secrets are set)'
+        required: false
+        default: 'dbdmobile/myanimelist-dataset'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-publish-cf:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r scripts/recommendations/requirements.txt kaggle
+
+      - name: Verify ANCF v1 format self-test
+        run: python3 scripts/recommendations/build_model.py --self-test
+
+      - name: Download Anime Offline Database (franchise metadata)
+        run: |
+          mkdir -p /tmp/cf-data
+          curl -fsSL \
+            "https://github.com/manami-project/anime-offline-database/releases/latest/download/anime-offline-database-minified.json" \
+            -o /tmp/cf-data/anime-offline-database.json || true
+
+      - name: Fetch MAL interactions dataset
+        env:
+          CF_INTERACTIONS_URL: ${{ secrets.CF_INTERACTIONS_URL }}
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          mkdir -p /tmp/cf-data
+          if [ -n "$CF_INTERACTIONS_URL" ]; then
+            echo "Downloading interactions from CF_INTERACTIONS_URL..."
+            curl -fsSL "$CF_INTERACTIONS_URL" -o /tmp/cf-data/interactions.csv
+          elif [ -n "$KAGGLE_USERNAME" ] && [ -n "$KAGGLE_KEY" ]; then
+            echo "Downloading interactions from Kaggle (${{ inputs.kaggle_dataset || 'dbdmobile/myanimelist-dataset' }})..."
+            kaggle datasets download -d "${{ inputs.kaggle_dataset || 'dbdmobile/myanimelist-dataset' }}" -p /tmp/cf-data --unzip
+            CSV_FILE=$(find /tmp/cf-data -maxdepth 2 -type f \( -name "*score*.csv" -o -name "rating_complete.csv" -o -name "animelist.csv" \) | head -n 1)
+            if [ -z "$CSV_FILE" ]; then
+              echo "No interactions CSV found in downloaded dataset"
+              exit 1
+            fi
+            cp "$CSV_FILE" /tmp/cf-data/interactions.csv
+          else
+            echo "::error::Configure either CF_INTERACTIONS_URL or KAGGLE_USERNAME + KAGGLE_KEY repository secrets to rebuild the CF index."
+            exit 1
+          fi
+
+      - name: Build ANCF v1 binary index and manifest
+        run: |
+          mkdir -p /tmp/cf-out
+          OFFLINE_ARG=""
+          if [ -s /tmp/cf-data/anime-offline-database.json ]; then
+            OFFLINE_ARG="--offline-db /tmp/cf-data/anime-offline-database.json"
+          fi
+          python3 scripts/recommendations/build_model.py \
+            --interactions /tmp/cf-data/interactions.csv \
+            $OFFLINE_ARG \
+            --algorithm "${{ inputs.algorithm || 'bm25' }}" \
+            --top-k "${{ inputs.top_k || '40' }}" \
+            --output /tmp/cf-out/rec-cf-v1.bin.gz \
+            --manifest-output /tmp/cf-out/rec-cf-manifest.json
+          cat /tmp/cf-out/rec-cf-manifest.json
+
+      - name: Publish to dedicated cf-model-latest release (does NOT affect APK latest release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="cf-model-latest"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              /tmp/cf-out/rec-cf-v1.bin.gz \
+              /tmp/cf-out/rec-cf-manifest.json \
+              --clobber
+            gh release edit "$TAG" \
+              --prerelease \
+              --notes "Автоматически обновляемый бинарный CF-индекс рекомендаций AniStation TV (`ANCF v1`). Обновлено: $(date -u +'%Y-%m-%d %H:%M UTC'). Приложение загружает обновления автоматически без обновления APK."
+          else
+            gh release create "$TAG" \
+              /tmp/cf-out/rec-cf-v1.bin.gz \
+              /tmp/cf-out/rec-cf-manifest.json \
+              --prerelease \
+              --title "Recommendation CF Model (Auto-Updated Data Channel)" \
+              --notes "Автоматически обновляемый бинарный CF-индекс рекомендаций AniStation TV (`ANCF v1`). Обновлено: $(date -u +'%Y-%m-%d %H:%M UTC'). Приложение загружает обновления автоматически без обновления APK."
+          fi

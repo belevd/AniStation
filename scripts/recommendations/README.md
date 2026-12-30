@@ -30,6 +30,15 @@ python3 build_model.py \
   --output rec-cf-v1.bin.gz
 ```
 
-## Публикация модели
-Прикрепите готовый `rec-cf-v1.bin.gz` как Release Asset к последнему релизу GitHub (`belevd/AniStation`).
-Приложение автоматически скачивает и валидирует его по URL `https://github.com/belevd/AniStation/releases/latest/download/rec-cf-v1.bin.gz` через `CfModelStore`. При отсутствии файла приложение полноценно работает на живом Слое A (`YummyAnime /recommendations` + `Shikimori /similar`).
+## Автообновление модели без обновления APK (`cf-model-latest`)
+Модель распространяется через **выделенный постоянный prerelease-тег `cf-model-latest`** (он не затрагивает `releases/latest` для OTA-обновлений APK):
+- `rec-cf-manifest.json` — лёгкий манифест (~300 байт) с `schemaVersion`, `modelVersion`, `builtAtEpochSec`, `itemCount`, `totalEdges`, `sha256`, `sizeBytes`, `url`.
+- `rec-cf-v1.bin.gz` — сжатый бинарный индекс `ANCF v1`.
+
+В репозитории настроен GitHub Actions workflow [`.github/workflows/update-cf-model.yml`](../../.github/workflows/update-cf-model.yml), который:
+1. Автоматически запускается 1-го числа каждого месяца (`cron: '0 3 1 * *'`) или вручную через `workflow_dispatch`.
+2. Берёт датасет через секреты репозитория `CF_INTERACTIONS_URL` либо `KAGGLE_USERNAME` + `KAGGLE_KEY`, и свежую `anime-offline-database-minified.json`.
+3. Собирает `rec-cf-v1.bin.gz` + `rec-cf-manifest.json` и обновляет ассеты в теге `cf-model-latest`.
+
+Приложение на ТВ проверяет `rec-cf-manifest.json` через периодический `WorkManager` (`CfModelSyncWorker`, раз в 7 дней) и тихо при обновлении рекомендаций (cooldown 24ч), сверяет `SHA-256` и обновляет локальный файл **без переустановки APK** (также доступна ручная кнопка в Настройках → «Обновления» → «База рекомендаций (CF)»).
+
