@@ -269,9 +269,9 @@ class TvNavigationAndScreensTest {
         composeRule.waitUntil(timeoutMillis = 10_000) {
             state.sections.isNotEmpty() &&
                 !state.isLoading &&
-                state.listState.layoutInfo.visibleItemsInfo.any { it.key == "yummy-popular" }
+                state.listState.layoutInfo.visibleItemsInfo.any { it.key == "unified_popular" }
         }
-        composeRule.onNode(verticalList).performScrollToKey("yummy-popular")
+        composeRule.onNode(verticalList).performScrollToKey("unified_popular")
         composeRule.onNodeWithText("Популярное сейчас").assertIsDisplayed()
     }
 

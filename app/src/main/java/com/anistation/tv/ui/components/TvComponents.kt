@@ -82,6 +82,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 
 fun providerBadgeColor(providerId: String): Color = when (providerId) {
+    "unified" -> AniColors.AccentCoral
     "yummy" -> AniColors.AccentCoral
     "anilibria" -> AniColors.AccentEmerald
     "shikimori" -> Color(0xFF8B5CF6)
@@ -524,6 +525,9 @@ fun AnimePosterCard(
     modifier: Modifier = Modifier,
     cardWidth: Dp? = 156.dp,
     newEpisodesCount: Int = 0,
+    showProviderBadge: Boolean = false,
+    reasonCaption: String? = null,
+    onLongClick: (() -> Unit)? = null,
     onFocused: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
 ) {
@@ -553,7 +557,17 @@ fun AnimePosterCard(
         modifier = modifier
             .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.tvLongClickable(
+                        interactionSource = interactionSource,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                    )
+                } else {
+                    Modifier.clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+                },
+            )
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
@@ -591,21 +605,23 @@ fun AnimePosterCard(
                     .background(PosterVignetteGradient),
             )
 
-            // Source badge top-left
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .clip(BadgeShape)
-                    .background(providerBadgeColor(item.providerId).copy(alpha = 0.9f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = providerShortName(item.providerId),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                )
+            // Source badge top-left (hidden in unified catalog mode for clean cinema look)
+            if (showProviderBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(BadgeShape)
+                        .background(providerBadgeColor(item.providerId).copy(alpha = 0.9f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = providerShortName(item.providerId),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                    )
+                }
             }
 
             // Rating pill top-right
@@ -680,6 +696,18 @@ fun AnimePosterCard(
             overflow = TextOverflow.Ellipsis,
             lineHeight = 17.sp,
         )
+        if (!reasonCaption.isNullOrBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = reasonCaption,
+                fontSize = 11.sp,
+                color = if (focused) AniColors.FocusCoralEnd else AniColors.TextMuted,
+                minLines = 1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 14.sp,
+            )
+        }
     }
 }
 
@@ -860,6 +888,7 @@ fun ContinueWatchingCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     cardWidth: Dp? = 276.dp,
+    showProviderBadge: Boolean = false,
     focusRequester: FocusRequester? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
@@ -914,20 +943,22 @@ fun ContinueWatchingCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(providerBadgeColor(entry.providerId))
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-            ) {
-                Text(
-                    text = providerShortName(entry.providerId),
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+            if (showProviderBadge) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(providerBadgeColor(entry.providerId))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = providerShortName(entry.providerId),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
 
             Row(

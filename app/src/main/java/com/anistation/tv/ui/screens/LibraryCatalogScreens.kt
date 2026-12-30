@@ -85,6 +85,7 @@ fun LibraryScreen(
     val history by repository.watchHistoryFlow.collectAsState(initial = emptyList())
     val allWatchStates by repository.allWatchStatesFlow.collectAsState(initial = emptyList())
     val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
+    val canonicalMap by repository.canonicalByProviderKeyFlow.collectAsState(initial = emptyMap())
 
     var syncStatus by remember { mutableStateOf<String?>(null) }
     var isSyncing by remember { mutableStateOf(false) }
@@ -95,33 +96,35 @@ fun LibraryScreen(
         LibraryTabSelection.entries.associateWith { FocusRequester() }
     }
 
-    val watchStateByKey = remember(allWatchStates) {
-        allWatchStates.associateBy { it.compositeKey }
+    val watchStateByKey = remember(allWatchStates, canonicalMap) {
+        LibraryLogic.indexWatchStatesByCanonicalOrKey(allWatchStates, canonicalMap)
     }
-    val libraryByKey = remember(allLibrary) {
-        allLibrary.associateBy { it.compositeKey }
+    val libraryByKey = remember(allLibrary, canonicalMap) {
+        LibraryLogic.indexLibraryByCanonicalOrKey(allLibrary, canonicalMap)
     }
     val tabCounts = remember(history, allLibrary) {
         LibraryLogic.computeTabCounts(history, allLibrary)
     }
-    val newEpisodesCountInTab = remember(state.selectedTab, history, allLibrary, watchStateByKey) {
-        LibraryLogic.countWithNewEpisodes(state.selectedTab, history, allLibrary, watchStateByKey)
+    val newEpisodesCountInTab = remember(state.selectedTab, history, allLibrary, watchStateByKey, canonicalMap) {
+        LibraryLogic.countWithNewEpisodes(state.selectedTab, history, allLibrary, watchStateByKey, canonicalMap)
     }
-    val filteredHistory = remember(history, libraryByKey, state.sort, state.onlyWithNewEpisodes) {
+    val filteredHistory = remember(history, libraryByKey, state.sort, state.onlyWithNewEpisodes, canonicalMap) {
         LibraryLogic.filterAndSortHistory(
             history = history,
             libraryByKey = libraryByKey,
             sort = state.sort,
             onlyWithNewEpisodes = state.onlyWithNewEpisodes,
+            canonicalByProviderKey = canonicalMap,
         )
     }
-    val filteredLibrary = remember(state.selectedTab, allLibrary, watchStateByKey, state.sort, state.onlyWithNewEpisodes) {
+    val filteredLibrary = remember(state.selectedTab, allLibrary, watchStateByKey, state.sort, state.onlyWithNewEpisodes, canonicalMap) {
         LibraryLogic.filterAndSortLibrary(
             tab = state.selectedTab,
             allLibrary = allLibrary,
             watchStateByKey = watchStateByKey,
             sort = state.sort,
             onlyWithNewEpisodes = state.onlyWithNewEpisodes,
+            canonicalByProviderKey = canonicalMap,
         )
     }
 
@@ -346,7 +349,11 @@ fun LibraryScreen(
                         ) {
                             rowItems.forEach { entry ->
                                 val cardKey = "lib:${state.selectedTab.name}:${entry.compositeKey}"
-                                val newEps = watchStateByKey[entry.compositeKey]?.newEpisodesCount ?: 0
+                                val newEps = LibraryLogic.findWatchState(
+                                    entry = entry,
+                                    watchStateIndex = watchStateByKey,
+                                    canonicalByProviderKey = canonicalMap,
+                                )?.newEpisodesCount ?: 0
                                 AnimePosterCard(
                                     item = AnimeItem(
                                         providerId = entry.providerId,
@@ -409,8 +416,8 @@ fun CatalogScreen(
 ) {
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
-    val providers = remember(settings.enabledProviders) {
-        repository.registry.activeProviders(settings.enabledProviders)
+    val enabledSignature = remember(settings.enabledProviders) {
+        settings.enabledProviders.sorted().joinToString(",")
     }
 
     var loadJob by remember { mutableStateOf<Job?>(null) }
@@ -418,12 +425,6 @@ fun CatalogScreen(
 
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
-
-    LaunchedEffect(providers) {
-        if (providers.isNotEmpty() && providers.none { it.id == state.selectedProviderId }) {
-            state.selectedProviderId = providers.first().id
-        }
-    }
 
     fun buildFilter(): CatalogFilter {
         val yearRange = state.selectedYearPreset.range
@@ -438,7 +439,7 @@ fun CatalogScreen(
     }
 
     val filterSignature = buildString {
-        append(state.selectedProviderId).append('|')
+        append(enabledSignature).append('|')
         append(state.sort.name).append('|')
         append(state.status.name).append('|')
         append(state.selectedType.name).append('|')
@@ -452,7 +453,6 @@ fun CatalogScreen(
         }
         loadJob?.cancel()
         val seq = ++requestSeq
-        val providerSnapshot = state.selectedProviderId
         val filterSnapshot = buildFilter()
         val sigSnapshot = filterSignature
 
@@ -464,9 +464,14 @@ fun CatalogScreen(
 
         loadJob = scope.launch {
             try {
-                val loaded = repository.loadCatalog(providerSnapshot, 0, filterSnapshot)
+                val pageResult = repository.loadUnifiedCatalog(
+                    page = 0,
+                    filter = filterSnapshot,
+                )
                 if (seq != requestSeq) return@launch
-                state.items = loaded.distinctBy { it.compositeKey }
+                state.selectedProviderId = pageResult.sourceProviderId
+                state.usedFallback = pageResult.usedFallback
+                state.items = pageResult.items.distinctBy { it.compositeKey }
                 state.page = 0
                 state.lastFilterSignature = sigSnapshot
             } catch (e: CancellationException) {
@@ -495,12 +500,16 @@ fun CatalogScreen(
 
         loadJob = scope.launch {
             try {
-                val loaded = repository.loadCatalog(providerSnapshot, nextPage, filterSnapshot)
+                val pageResult = repository.loadUnifiedCatalog(
+                    page = nextPage,
+                    filter = filterSnapshot,
+                    preferredProviderId = providerSnapshot,
+                )
                 if (seq != requestSeq) return@launch
-                if (state.selectedProviderId == providerSnapshot) {
-                    state.items = (state.items + loaded).distinctBy { it.compositeKey }
-                    state.page = nextPage
-                }
+                state.selectedProviderId = pageResult.sourceProviderId
+                state.usedFallback = pageResult.usedFallback
+                state.items = (state.items + pageResult.items).distinctBy { it.compositeKey }
+                state.page = nextPage
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
@@ -514,15 +523,18 @@ fun CatalogScreen(
         }
     }
 
-    LaunchedEffect(state.selectedProviderId) {
-        if (state.genresLoadedForProvider != state.selectedProviderId) {
-            val providerId = state.selectedProviderId
-            state.selectedGenre = null
-            state.genres = emptyList()
-            val loadedGenres = runCatching { repository.getGenres(providerId) }.getOrDefault(emptyList())
-            if (state.selectedProviderId == providerId) {
+    LaunchedEffect(enabledSignature, state.selectedProviderId) {
+        val genresKey = "$enabledSignature|${state.selectedProviderId}"
+        if (state.genresLoadedForProvider != genresKey) {
+            val (genreProviderId, loadedGenres) = runCatching {
+                repository.getUnifiedGenres(preferredProviderId = state.selectedProviderId)
+            }.getOrDefault(state.selectedProviderId to emptyList())
+            if (loadedGenres.isNotEmpty() || state.genres.isEmpty()) {
+                if (state.selectedGenre != null && loadedGenres.none { it.id == state.selectedGenre }) {
+                    state.selectedGenre = null
+                }
                 state.genres = loadedGenres
-                state.genresLoadedForProvider = providerId
+                state.genresLoadedForProvider = "$enabledSignature|$genreProviderId"
             }
         }
     }
@@ -558,27 +570,7 @@ fun CatalogScreen(
         ) {
             item(key = "cat_header") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Каталоги и фильтры", style = MaterialTheme.typography.headlineMedium)
-
-                    // Provider selector
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(providers, key = { it.id }) { provider ->
-                            TvChip(
-                                text = provider.displayName,
-                                selected = provider.id == state.selectedProviderId,
-                                accentColor = Color(provider.accentColorHex),
-                                onClick = {
-                                    if (state.selectedProviderId != provider.id) {
-                                        loadJob?.cancel()
-                                        state.selectedProviderId = provider.id
-                                        state.selectedGenre = null
-                                        state.genres = emptyList()
-                                        state.genresLoadedForProvider = null
-                                    }
-                                },
-                            )
-                        }
-                    }
+                    Text("Каталог аниме", style = MaterialTheme.typography.headlineMedium)
 
                     // Sort & status filters
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

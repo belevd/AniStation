@@ -114,6 +114,8 @@ import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.BackupImportMode
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.LocalProfile
+import com.anistation.tv.data.recommendation.CfLocalMeta
+import com.anistation.tv.data.recommendation.CfSyncResult
 import com.anistation.tv.data.remote.DohProvider
 import com.anistation.tv.data.remote.EndpointDiagnostic
 import com.anistation.tv.data.remote.GitHubUpdateChecker
@@ -216,6 +218,12 @@ fun AccountSettingsScreen(
     var updateInfo by remember { mutableStateOf<ReleaseUpdateInfo?>(initialAvailableUpdate) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
     var updateError by remember { mutableStateOf<String?>(null) }
+    var cfModelMeta by remember { mutableStateOf<CfLocalMeta?>(null) }
+    var isSyncingCfModel by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        cfModelMeta = runCatching { repository.getCfModelMeta() }.getOrNull()
+    }
 
     val cachedAvailableUpdate = remember(settings.cachedUpdateJson) {
         settings.cachedAvailableUpdate(BuildConfig.VERSION_NAME)
@@ -852,7 +860,7 @@ fun AccountSettingsScreen(
                 SettingsTabSelection.PROVIDERS -> {
                     item(key = "providers_hint") {
                         Text(
-                            text = "Включённые каталоги объединяются в Главной, Поиске и Истории просмотров. Минимум один источник остаётся активным.",
+                            text = "Включённые источники автоматически объединяются в единый каталог, а все их озвучки и потоки собираются внутри карточки каждого аниме. Минимум один источник остаётся активным.",
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(bottom = 4.dp),
                         )
@@ -1205,6 +1213,48 @@ fun AccountSettingsScreen(
                             onToggle = {
                                 scope.launch {
                                     repository.settingsStore.setAutoCheckUpdates(!settings.autoCheckUpdates)
+                                }
+                            },
+                        )
+                    }
+
+                    item(key = "updates_cf_model_sync") {
+                        val cfSubtitle = cfModelMeta?.let { meta ->
+                            "Версия ${meta.modelVersion} • ${meta.itemCount} тайтлов • обновляется автоматически без обновления APK"
+                        } ?: "Не загружена (работает живой режим) • скачивается и обновляется отдельно от APK"
+                        SettingsActionRow(
+                            title = "База рекомендаций (CF)",
+                            subtitle = cfSubtitle,
+                            icon = Icons.Rounded.Sync,
+                            valueText = if (isSyncingCfModel) "Обновление..." else "Обновить",
+                            valueAccent = cfModelMeta == null,
+                            modifier = Modifier.testTag("settings_cf_model_sync_row"),
+                            onClick = {
+                                if (!isSyncingCfModel) {
+                                    scope.launch {
+                                        isSyncingCfModel = true
+                                        updateError = null
+                                        updateStatus = null
+                                        repository.syncCfModelIfNeeded(force = true)
+                                            .onSuccess { syncRes ->
+                                                when (syncRes) {
+                                                    is CfSyncResult.Updated -> {
+                                                        cfModelMeta = syncRes.meta
+                                                        updateStatus = "База рекомендаций обновлена (${syncRes.meta.modelVersion} • ${syncRes.meta.itemCount} тайтлов)"
+                                                    }
+                                                    is CfSyncResult.UpToDate -> {
+                                                        cfModelMeta = syncRes.meta ?: cfModelMeta
+                                                        updateStatus = syncRes.meta?.let {
+                                                            "База рекомендаций актуальна (${it.modelVersion})"
+                                                        } ?: "База рекомендаций проверена"
+                                                    }
+                                                }
+                                            }
+                                            .onFailure { err ->
+                                                updateError = "База рекомендаций: ${err.message ?: "не удалось загрузить (работает живой режим)"}"
+                                            }
+                                        isSyncingCfModel = false
+                                    }
                                 }
                             },
                         )

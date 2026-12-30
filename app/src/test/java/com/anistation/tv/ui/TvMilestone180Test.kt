@@ -219,13 +219,8 @@ class TvMilestone180Test {
             composeRule.onAllNodesWithTag("home_hero_new_episode_badge").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // #34: Source filter row renders ABOVE the fixed-220dp hero banner
-        val filterBounds = composeRule.onNodeWithTag("home_source_filter_row").getUnclippedBoundsInRoot()
+        // Unified Home renders fixed-220dp HeroBanner at the very top without provider switcher clutter
         val heroBounds = composeRule.onNodeWithTag("home_hero_banner").getUnclippedBoundsInRoot()
-        assertTrue(
-            "Source filter (${filterBounds.bottom}) must sit above hero banner (${heroBounds.top})",
-            filterBounds.bottom <= heroBounds.top,
-        )
         assertTrue(
             "Hero banner height (${heroBounds.height}) must match 220.dp",
             abs(heroBounds.height.value - HomeHeroLogic.HERO_HEIGHT_DP.toFloat()) <= 2f,
@@ -282,13 +277,11 @@ class TvMilestone180Test {
         composeRule.waitUntil(timeoutMillis = 3_000) { playedRequest != null }
         assertEquals("12", playedRequest!!.episodes[playedRequest!!.startIndex].numberLabel)
 
-        // Source filter chip switches hero pool to AniLibria only
-        composeRule.onNodeWithTag("home_filter_anilibria").performClick()
-        composeRule.waitUntil(timeoutMillis = 3_000) {
-            homeState.selectedProviderFilter == "anilibria" &&
-                composeRule.onAllNodesWithText("Поднятие уровня в одиночку").fetchSemanticsNodes().isNotEmpty()
-        }
-        assertTrue(homeState.heroSlides.all { it.item.providerId == "anilibria" })
+        // Unified home merges standard "Популярное" shelves into unified_popular and keeps custom shelves deduplicated
+        assertTrue(homeState.sections.any { it.id == "unified_popular" })
+        val allHomeItemIds = homeState.sections.flatMap { it.items }.map { it.id }
+        assertTrue(allHomeItemIds.contains("solo-1"))
+        assertTrue(allHomeItemIds.contains("jjk"))
     }
 
     @Test

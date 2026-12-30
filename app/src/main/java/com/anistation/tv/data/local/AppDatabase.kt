@@ -14,14 +14,19 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         LibraryAnimeEntity::class,
         AnimeDubbingPreferenceEntity::class,
         JikanAnimeCacheEntity::class,
+        AnimeIdentityLinkEntity::class,
+        RecommendationFeedbackEntity::class,
+        RecommendationCacheEntity::class,
     ],
-    version = 6,
+    version = 8,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun watchHistoryDao(): WatchHistoryDao
     abstract fun libraryDao(): LibraryDao
     abstract fun jikanCacheDao(): JikanCacheDao
+    abstract fun animeIdentityDao(): AnimeIdentityDao
+    abstract fun recommendationDao(): RecommendationDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -102,12 +107,123 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `anime_identity_link` (
+                        `providerId` TEXT NOT NULL,
+                        `animeId` TEXT NOT NULL,
+                        `canonicalId` TEXT NOT NULL,
+                        `shikimoriId` INTEGER,
+                        `anilibriaAlias` TEXT,
+                        `normalizedTitle` TEXT NOT NULL,
+                        `year` INTEGER,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`providerId`, `animeId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_anime_identity_link_canonicalId` ON `anime_identity_link` (`canonicalId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_anime_identity_link_shikimoriId` ON `anime_identity_link` (`shikimoriId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_anime_identity_link_anilibriaAlias` ON `anime_identity_link` (`anilibriaAlias`)",
+                )
+                // Backfill existing Shikimori records into canonical shiki:<id> links safely.
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `anime_identity_link` (
+                        `providerId`, `animeId`, `canonicalId`, `shikimoriId`,
+                        `anilibriaAlias`, `normalizedTitle`, `year`, `updatedAtMs`
+                    )
+                    SELECT `providerId`, `animeId`, 'shiki:' || `animeId`, CAST(`animeId` AS INTEGER),
+                           NULL, lower(`title`), NULL, `updatedAtMs`
+                    FROM `anime_watch_state`
+                    WHERE `providerId` = 'shikimori' AND CAST(`animeId` AS INTEGER) > 0
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO `anime_identity_link` (
+                        `providerId`, `animeId`, `canonicalId`, `shikimoriId`,
+                        `anilibriaAlias`, `normalizedTitle`, `year`, `updatedAtMs`
+                    )
+                    SELECT `providerId`, `animeId`, 'shiki:' || `animeId`, CAST(`animeId` AS INTEGER),
+                           NULL, lower(`title`), `year`, `updatedAtMs`
+                    FROM `library_anime`
+                    WHERE `providerId` = 'shikimori' AND CAST(`animeId` AS INTEGER) > 0
+                    """.trimIndent(),
+                )
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `recommendation_feedback` (
+                        `profileId` TEXT NOT NULL,
+                        `canonicalId` TEXT NOT NULL,
+                        `action` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`profileId`, `canonicalId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_recommendation_feedback_profileId` ON `recommendation_feedback` (`profileId`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `recommendation_cache` (
+                        `profileId` TEXT NOT NULL,
+                        `canonicalId` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `animeId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `originalTitle` TEXT,
+                        `posterUrl` TEXT NOT NULL,
+                        `backdropUrl` TEXT,
+                        `year` INTEGER,
+                        `rating` REAL,
+                        `status` TEXT,
+                        `shikimoriId` INTEGER,
+                        `anilibriaAlias` TEXT,
+                        `score` REAL NOT NULL,
+                        `reasonType` TEXT NOT NULL,
+                        `reasonArg` TEXT NOT NULL,
+                        `rankOrder` INTEGER NOT NULL,
+                        `computedAtMs` INTEGER NOT NULL,
+                        `modelVersion` TEXT NOT NULL,
+                        PRIMARY KEY(`profileId`, `canonicalId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_recommendation_cache_profileId_rankOrder` ON `recommendation_cache` (`profileId`, `rankOrder`)",
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
             "anistation_tv.db",
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(
+                MIGRATION_1_2,
+                MIGRATION_2_3,
+                MIGRATION_3_4,
+                MIGRATION_4_5,
+                MIGRATION_5_6,
+                MIGRATION_6_7,
+                MIGRATION_7_8,
+            )
             .build()
     }
 }

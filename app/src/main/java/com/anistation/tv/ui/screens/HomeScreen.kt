@@ -83,6 +83,7 @@ import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.WatchListType
+import com.anistation.tv.domain.recommendation.RecommendationItem
 import com.anistation.tv.player.DubbingPickerLogic
 import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.player.PlayerLogic
@@ -132,12 +133,11 @@ fun HomeScreen(
     val continueWatching by repository.continueWatchingFlow.collectAsState(initial = emptyList())
     val allWatchStates by repository.allWatchStatesFlow.collectAsState(initial = emptyList())
     val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
+    val canonicalMap by repository.canonicalByProviderKeyFlow.collectAsState(initial = emptyMap())
+    val recommendations by repository.recommendationsFlow.collectAsState(initial = emptyList())
 
-    val activeProviders = remember(settings.enabledProviders) {
-        repository.registry.activeProviders(settings.enabledProviders)
-    }
-    val libraryByKey = remember(allLibrary) {
-        allLibrary.associateBy { it.compositeKey }
+    val libraryByKey = remember(allLibrary, canonicalMap) {
+        LibraryLogic.indexLibraryByCanonicalOrKey(allLibrary, canonicalMap)
     }
 
     val visibleContinue = remember(continueWatching, state.selectedProviderFilter) {
@@ -151,6 +151,8 @@ fun HomeScreen(
         allWatchStates,
         allLibrary,
         state.sections,
+        canonicalMap,
+        recommendations,
     ) {
         HomeHeroLogic.buildHeroSlides(
             selectedProviderFilter = state.selectedProviderFilter,
@@ -158,6 +160,8 @@ fun HomeScreen(
             allWatchStates = allWatchStates,
             allLibrary = allLibrary,
             sections = state.sections,
+            canonicalByProviderKey = canonicalMap,
+            personalRecommendations = recommendations.map { it.item },
         )
     }
 
@@ -181,31 +185,30 @@ fun HomeScreen(
 
     var reloadJob by remember { mutableStateOf<Job?>(null) }
     var requestSeq by remember { mutableIntStateOf(0) }
-    var sourceFilterHasFocus by remember { mutableStateOf(false) }
     var heroHasFocus by remember { mutableStateOf(false) }
     var isLaunchingHeroEpisode by remember { mutableStateOf(false) }
     var cwActionEntry by remember { mutableStateOf<AnimeWatchStateEntity?>(null) }
+    var recActionItem by remember { mutableStateOf<RecommendationItem?>(null) }
     var pendingFocusKeyAfterDialog by remember { mutableStateOf<String?>(null) }
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
 
-    LaunchedEffect(pendingFocusKeyAfterDialog, cwActionEntry) {
+    LaunchedEffect(pendingFocusKeyAfterDialog, cwActionEntry, recActionItem) {
         val targetKey = pendingFocusKeyAfterDialog ?: return@LaunchedEffect
-        if (cwActionEntry != null) return@LaunchedEffect
+        if (cwActionEntry != null || recActionItem != null) return@LaunchedEffect
         withFrameNanos {}
         withFrameNanos {}
         val focused = runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
         if (!focused) {
-            runCatching { focusRequesters["filter_all"]?.requestFocus() }
+            runCatching { focusRequesters["hero:watch"]?.requestFocus() }
         }
         pendingFocusKeyAfterDialog = null
     }
 
-    // #34: Whenever D-pad focus enters the top area (source chips or HeroBanner) from below,
-    // scroll smoothly to (0, 0) so both filter chips and the full banner are visible at once.
-    val topAreaHasFocus = sourceFilterHasFocus || heroHasFocus
-    LaunchedEffect(topAreaHasFocus) {
-        if (topAreaHasFocus) {
+    // #34: Whenever D-pad focus enters HeroBanner from below, scroll smoothly to (0, 0)
+    // so the full banner is visible immediately on the first Up press.
+    LaunchedEffect(heroHasFocus) {
+        if (heroHasFocus) {
             withFrameNanos {}
             if (state.listState.firstVisibleItemIndex > 0 || state.listState.firstVisibleItemScrollOffset > 0) {
                 state.listState.animateScrollToItem(index = 0, scrollOffset = 0)
@@ -229,7 +232,7 @@ fun HomeScreen(
         heroHasFocus = heroHasFocus,
         isTopLayer = isTopLayer,
         isBannerVisible = isBannerVisible,
-        hasOpenDialog = cwActionEntry != null,
+        hasOpenDialog = cwActionEntry != null || recActionItem != null,
     )
 
     LaunchedEffect(shouldAutoRotate, state.heroSlideIndex, computedSlides.size) {
@@ -258,13 +261,12 @@ fun HomeScreen(
 
         reloadJob = scope.launch {
             try {
-                val rawLoaded = repository.loadHomeSections(filterSnapshot)
-                if (seq != requestSeq) return@launch
                 val loaded = if (filterSnapshot != null) {
-                    rawLoaded.filter { it.providerId == filterSnapshot }
+                    repository.loadHomeSections(filterSnapshot).filter { it.providerId == filterSnapshot }
                 } else {
-                    rawLoaded
+                    repository.loadUnifiedHomeSections()
                 }
+                if (seq != requestSeq) return@launch
                 Snapshot.withMutableSnapshot {
                     state.sections = loaded
                     state.hasLoadedOnce = true
@@ -361,6 +363,17 @@ fun HomeScreen(
         runCatching { repository.checkForNewEpisodes() }
     }
 
+    LaunchedEffect(
+        settings.activeProfileId,
+        allWatchStates.size,
+        allLibrary.size,
+        settings.enabledProviders,
+    ) {
+        if (allWatchStates.isNotEmpty() || allLibrary.isNotEmpty()) {
+            runCatching { repository.refreshRecommendations(force = false) }
+        }
+    }
+
     LaunchedEffect(state.selectedProviderFilter, settings.enabledProviders) {
         reload(force = false)
     }
@@ -401,69 +414,24 @@ fun HomeScreen(
             contentPadding = PaddingValues(top = 18.dp, bottom = 48.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            // 1. Source Filter Bar ABOVE Hero Banner (#34)
-            item(key = "source_filter", contentType = "source_filter") {
-                CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
-                    LazyRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_source_filter_row")
-                            .onFocusChanged { sourceFilterHasFocus = it.hasFocus },
-                        contentPadding = PaddingValues(horizontal = 32.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        item(key = "filter_all") {
-                            TvChip(
-                                text = "Все источники",
-                                selected = state.selectedProviderFilter == null,
-                                modifier = Modifier
-                                    .focusRequester(requesterFor("filter_all"))
-                                    .testTag("home_filter_all"),
-                                onClick = {
-                                    if (state.selectedProviderFilter != null) {
-                                        state.selectedProviderFilter = null
-                                        state.heroSlideIndex = 0
-                                    }
-                                },
-                            )
-                        }
-                        items(activeProviders, key = { "filter_${it.id}" }) { provider ->
-                            TvChip(
-                                text = provider.displayName,
-                                selected = state.selectedProviderFilter == provider.id,
-                                accentColor = Color(provider.accentColorHex),
-                                modifier = Modifier.testTag("home_filter_${provider.id}"),
-                                onClick = {
-                                    if (state.selectedProviderFilter != provider.id) {
-                                        state.selectedProviderFilter = provider.id
-                                        state.heroSlideIndex = 0
-                                    }
-                                },
-                            )
-                        }
-                        item(key = "filter_refresh") {
-                            TvChip(
-                                text = if (isLoading) "Обновление..." else "Обновить",
-                                selected = false,
-                                modifier = Modifier.testTag("home_filter_refresh"),
-                                onClick = { reload(force = true) },
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. Cinematic Hero Banner Carousel (fixed 220.dp height -> first shelf visible right below)
+            // 1. Cinematic Hero Banner Carousel (unified catalog — no provider switcher clutter)
             item(key = "hero", contentType = "hero") {
+                val activePlanned = activeSlide?.let { slide ->
+                    val item = slide.item
+                    val cid = com.anistation.tv.domain.model.AnimeIdentityLogic.lookupCanonicalId(
+                        providerId = item.providerId,
+                        animeId = item.id,
+                        canonicalByProviderKey = canonicalMap,
+                        fallbackKey = item.compositeKey,
+                    )
+                    (libraryByKey[item.compositeKey] ?: libraryByKey[cid])?.listType == WatchListType.PLANNED.name
+                } ?: false
                 HeroBanner(
                     slide = activeSlide,
                     slideCount = computedSlides.size,
                     activeIndex = safeHeroIndex,
                     isLoading = isLoading && computedSlides.isEmpty(),
-                    isPlanned = activeSlide?.let {
-                        libraryByKey[it.item.compositeKey]?.listType == WatchListType.PLANNED.name
-                    } ?: false,
+                    isPlanned = activePlanned,
                     isLaunchingEpisode = isLaunchingHeroEpisode,
                     primaryFocusRequester = requesterFor("hero:watch"),
                     onFocusAreaChanged = { hasFocus -> heroHasFocus = hasFocus },
@@ -555,6 +523,63 @@ fun HomeScreen(
                                         },
                                         onLongClick = {
                                             cwActionEntry = entry
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Personal Recommendations Row (ADR-0012 — hidden on cold-start empty profile)
+            if (recommendations.isNotEmpty() && state.selectedProviderFilter == null) {
+                item(key = "personal_recommendations", contentType = "recommendations_row") {
+                    Column(modifier = Modifier.testTag("home_recommendations_section")) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 32.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(4.dp)
+                                    .height(22.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(AniColors.AccentCyan),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text("Рекомендуем вам", style = MaterialTheme.typography.headlineSmall)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = "• Удерживайте OK — «Не интересует»",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AniColors.TextMuted,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+                            LazyRow(
+                                state = state.rowStateFor("personal_recommendations"),
+                                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                items(
+                                    items = recommendations,
+                                    key = { "rec:${it.canonicalId}" },
+                                    contentType = { "rec_poster_card" },
+                                ) { rec ->
+                                    val cardKey = "rec:${rec.canonicalId}"
+                                    AnimePosterCard(
+                                        item = rec.item,
+                                        reasonCaption = rec.reason.labelRu(),
+                                        focusRequester = requesterFor(cardKey),
+                                        modifier = Modifier.testTag("home_rec_${rec.canonicalId}"),
+                                        onClick = {
+                                            state.lastFocusedKey = cardKey
+                                            onOpenAnime(rec.item.providerId, rec.item.id)
+                                        },
+                                        onLongClick = {
+                                            recActionItem = rec
                                         },
                                     )
                                 }
@@ -719,7 +744,7 @@ fun HomeScreen(
         val nextFocusKeyAfterRemoval = remember(entry.compositeKey, visibleContinue) {
             val idx = visibleContinue.indexOfFirst { it.compositeKey == entry.compositeKey }
             val neighbor = visibleContinue.getOrNull(idx + 1) ?: visibleContinue.getOrNull(idx - 1)
-            neighbor?.let { "cw:${it.compositeKey}" } ?: "filter_all"
+            neighbor?.let { "cw:${it.compositeKey}" } ?: "hero:watch"
         }
         ContinueWatchingActionDialog(
             entry = entry,
@@ -743,6 +768,124 @@ fun HomeScreen(
                 pendingFocusKeyAfterDialog = "cw:${entry.compositeKey}"
             },
         )
+    }
+
+    recActionItem?.let { rec ->
+        val nextRecFocusKey = remember(rec.canonicalId, recommendations) {
+            val idx = recommendations.indexOfFirst { it.canonicalId == rec.canonicalId }
+            val neighbor = recommendations.getOrNull(idx + 1) ?: recommendations.getOrNull(idx - 1)
+            neighbor?.let { "rec:${it.canonicalId}" } ?: "hero:watch"
+        }
+        RecommendationActionDialog(
+            recommendation = rec,
+            onOpen = {
+                recActionItem = null
+                state.lastFocusedKey = "rec:${rec.canonicalId}"
+                onOpenAnime(rec.item.providerId, rec.item.id)
+            },
+            onAddToPlanned = {
+                recActionItem = null
+                pendingFocusKeyAfterDialog = nextRecFocusKey
+                scope.launch {
+                    repository.setAnimeListStatus(rec.item, WatchListType.PLANNED)
+                    repository.refreshRecommendations(force = true)
+                }
+            },
+            onDismissNotInterested = {
+                recActionItem = null
+                pendingFocusKeyAfterDialog = nextRecFocusKey
+                scope.launch {
+                    repository.dismissRecommendation(rec)
+                }
+            },
+            onCancel = {
+                recActionItem = null
+                pendingFocusKeyAfterDialog = "rec:${rec.canonicalId}"
+            },
+        )
+    }
+}
+
+@Composable
+internal fun RecommendationActionDialog(
+    recommendation: RecommendationItem,
+    onOpen: () -> Unit,
+    onAddToPlanned: () -> Unit,
+    onDismissNotInterested: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val primaryFocus = remember(recommendation.canonicalId) { FocusRequester() }
+    LaunchedEffect(recommendation.canonicalId) {
+        withFrameNanos {}
+        runCatching { primaryFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .width(460.dp)
+                .consumeStaleSelectKeyEvents()
+                .testTag("rec_action_dialog"),
+            shape = RoundedCornerShape(20.dp),
+            color = AniColors.BgSurface,
+            border = BorderStroke(1.5.dp, AniColors.BorderSubtle),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = recommendation.item.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = recommendation.reason.labelRu(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AniColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                TvActionButton(
+                    text = "Открыть страницу аниме",
+                    icon = Icons.Rounded.PlayArrow,
+                    primary = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(primaryFocus)
+                        .testTag("rec_action_open"),
+                    onClick = onOpen,
+                )
+                TvActionButton(
+                    text = "Добавить в «В планах»",
+                    icon = Icons.Rounded.Bookmark,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rec_action_planned"),
+                    onClick = onAddToPlanned,
+                )
+                TvActionButton(
+                    text = "Не интересует",
+                    icon = Icons.Rounded.VisibilityOff,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rec_action_dismiss"),
+                    onClick = onDismissNotInterested,
+                )
+                TvActionButton(
+                    text = "Отмена",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rec_action_cancel"),
+                    onClick = onCancel,
+                )
+            }
+        }
     }
 }
 
@@ -934,21 +1077,6 @@ private fun HeroBanner(
                                             maxLines = 1,
                                         )
                                     }
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(providerBadgeColor(item.providerId))
-                                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        text = providerShortName(item.providerId),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                    )
                                 }
                                 item.rating?.takeIf { it > 0.0 }?.let { r ->
                                     Row(verticalAlignment = Alignment.CenterVertically) {

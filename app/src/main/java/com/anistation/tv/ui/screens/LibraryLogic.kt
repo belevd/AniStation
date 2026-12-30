@@ -2,6 +2,7 @@ package com.anistation.tv.ui.screens
 
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.LibraryAnimeEntity
+import com.anistation.tv.domain.model.AnimeIdentityLogic
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.ui.navigation.LibrarySort
 import com.anistation.tv.ui.navigation.LibraryTabSelection
@@ -33,16 +34,78 @@ object LibraryLogic {
         }
     }
 
+    fun indexWatchStatesByCanonicalOrKey(
+        watchStates: List<AnimeWatchStateEntity>,
+        canonicalByProviderKey: Map<String, String> = emptyMap(),
+    ): Map<String, AnimeWatchStateEntity> = buildMap {
+        for (ws in watchStates) {
+            put(ws.compositeKey, ws)
+            val cid = AnimeIdentityLogic.lookupCanonicalId(
+                providerId = ws.providerId,
+                animeId = ws.animeId,
+                canonicalByProviderKey = canonicalByProviderKey,
+                fallbackKey = ws.compositeKey,
+            )
+            putIfAbsent(cid, ws)
+        }
+    }
+
+    fun indexLibraryByCanonicalOrKey(
+        library: List<LibraryAnimeEntity>,
+        canonicalByProviderKey: Map<String, String> = emptyMap(),
+    ): Map<String, LibraryAnimeEntity> = buildMap {
+        for (entry in library) {
+            put(entry.compositeKey, entry)
+            val cid = AnimeIdentityLogic.lookupCanonicalId(
+                providerId = entry.providerId,
+                animeId = entry.animeId,
+                canonicalByProviderKey = canonicalByProviderKey,
+                fallbackKey = entry.compositeKey,
+            )
+            putIfAbsent(cid, entry)
+        }
+    }
+
+    fun findWatchState(
+        entry: LibraryAnimeEntity,
+        watchStateIndex: Map<String, AnimeWatchStateEntity>,
+        canonicalByProviderKey: Map<String, String> = emptyMap(),
+    ): AnimeWatchStateEntity? = watchStateIndex[entry.compositeKey]
+        ?: watchStateIndex[
+            AnimeIdentityLogic.lookupCanonicalId(
+                providerId = entry.providerId,
+                animeId = entry.animeId,
+                canonicalByProviderKey = canonicalByProviderKey,
+                fallbackKey = entry.compositeKey,
+            ),
+        ]
+
+    fun findLibraryEntry(
+        state: AnimeWatchStateEntity,
+        libraryIndex: Map<String, LibraryAnimeEntity>,
+        canonicalByProviderKey: Map<String, String> = emptyMap(),
+    ): LibraryAnimeEntity? = libraryIndex[state.compositeKey]
+        ?: libraryIndex[
+            AnimeIdentityLogic.lookupCanonicalId(
+                providerId = state.providerId,
+                animeId = state.animeId,
+                canonicalByProviderKey = canonicalByProviderKey,
+                fallbackKey = state.compositeKey,
+            ),
+        ]
+
     fun countWithNewEpisodes(
         tab: LibraryTabSelection,
         history: List<AnimeWatchStateEntity>,
         allLibrary: List<LibraryAnimeEntity>,
         watchStateByKey: Map<String, AnimeWatchStateEntity>,
+        canonicalByProviderKey: Map<String, String> = emptyMap(),
     ): Int = if (tab == LibraryTabSelection.HISTORY) {
         history.count { it.newEpisodesCount > 0 }
     } else {
         allLibrary.count { entry ->
-            matchesTab(entry, tab) && (watchStateByKey[entry.compositeKey]?.newEpisodesCount ?: 0) > 0
+            matchesTab(entry, tab) &&
+                (findWatchState(entry, watchStateByKey, canonicalByProviderKey)?.newEpisodesCount ?: 0) > 0
         }
     }
 
@@ -51,6 +114,7 @@ object LibraryLogic {
         libraryByKey: Map<String, LibraryAnimeEntity>,
         sort: LibrarySort,
         onlyWithNewEpisodes: Boolean,
+        canonicalByProviderKey: Map<String, String> = emptyMap(),
     ): List<AnimeWatchStateEntity> {
         val filtered = if (onlyWithNewEpisodes) {
             history.filter { it.newEpisodesCount > 0 }
@@ -61,7 +125,8 @@ object LibraryLogic {
             LibrarySort.RECENT -> filtered.sortedByDescending { it.updatedAtMs }
             LibrarySort.RATING -> filtered.sortedWith(
                 compareByDescending<AnimeWatchStateEntity> {
-                    libraryByKey[it.compositeKey]?.rating?.takeIf { r -> r > 0.0 } ?: Double.NEGATIVE_INFINITY
+                    findLibraryEntry(it, libraryByKey, canonicalByProviderKey)?.rating
+                        ?.takeIf { r -> r > 0.0 } ?: Double.NEGATIVE_INFINITY
                 }.thenByDescending { it.updatedAtMs },
             )
             LibrarySort.TITLE -> filtered.sortedWith(
@@ -77,12 +142,13 @@ object LibraryLogic {
         watchStateByKey: Map<String, AnimeWatchStateEntity>,
         sort: LibrarySort,
         onlyWithNewEpisodes: Boolean,
+        canonicalByProviderKey: Map<String, String> = emptyMap(),
     ): List<LibraryAnimeEntity> {
         if (tab == LibraryTabSelection.HISTORY) return emptyList()
         val filtered = allLibrary.filter { entry ->
             matchesTab(entry, tab) && (
                 !onlyWithNewEpisodes ||
-                    (watchStateByKey[entry.compositeKey]?.newEpisodesCount ?: 0) > 0
+                    (findWatchState(entry, watchStateByKey, canonicalByProviderKey)?.newEpisodesCount ?: 0) > 0
                 )
         }
         return when (sort) {

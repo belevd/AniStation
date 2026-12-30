@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.anistation.tv.data.AggregatedDetailsEnrichment
 import com.anistation.tv.data.remote.JikanAnimeMetadata
 import com.anistation.tv.domain.model.AnimeDetails
 import com.anistation.tv.domain.model.AnimeItem
@@ -73,6 +74,7 @@ class HomeTabState {
 @Stable
 class CatalogTabState {
     var selectedProviderId by mutableStateOf("yummy")
+    var usedFallback by mutableStateOf(false)
     var sort by mutableStateOf(CatalogSort.POPULAR)
     var status by mutableStateOf(CatalogStatus.ALL)
     var selectedType by mutableStateOf(CatalogType.ALL)
@@ -93,6 +95,7 @@ class CatalogTabState {
 class SearchTabState {
     var query by mutableStateOf("")
     var isSearching by mutableStateOf(false)
+    var unifiedResults by mutableStateOf<List<AnimeItem>>(emptyList())
     var resultsByProvider by mutableStateOf<Map<AnimeProvider, List<AnimeItem>>>(emptyMap())
     var errorMsg by mutableStateOf<String?>(null)
     var hasSearched by mutableStateOf(false)
@@ -141,6 +144,9 @@ class ScheduleTabState {
 class DetailsScreenState {
     var details by mutableStateOf<AnimeDetails?>(null)
     var jikanMetadata by mutableStateOf<JikanAnimeMetadata?>(null)
+    var aggregatedEnrichment by mutableStateOf<AggregatedDetailsEnrichment?>(null)
+    var isLoadingExtraSources by mutableStateOf(false)
+    var aggregatedForKey by mutableStateOf<String?>(null)
     var selectedGroupIndex by mutableIntStateOf(0)
     var selectedChunkIndex by mutableIntStateOf(0)
     var restoredFromWatchState by mutableStateOf(false)

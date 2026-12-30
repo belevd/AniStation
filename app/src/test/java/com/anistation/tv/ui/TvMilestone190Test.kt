@@ -290,10 +290,10 @@ class TvMilestone190Test {
         }
 
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("YummyAnime (1)").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithText("Найдено (1)").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Поиск по всем каталогам").assertIsDisplayed()
-        composeRule.onNodeWithText("YummyAnime (1)").assertIsDisplayed()
+        composeRule.onNodeWithText("Поиск аниме").assertIsDisplayed()
+        composeRule.onNodeWithText("Найдено (1)").assertIsDisplayed()
         composeRule.onAllNodesWithText("Провожающая в последний путь Фрирен").onFirst().assertIsDisplayed()
         composeRule.onNodeWithTag("search_history_chip_Фрирен").assertIsDisplayed()
         assertFalse(searchQueryFlow.value != null)
