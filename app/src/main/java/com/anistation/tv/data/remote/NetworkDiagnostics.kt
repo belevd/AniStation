@@ -52,6 +52,18 @@ object NetworkDiagnostics {
             url = "https://kodikplayer.com/",
             allow4xx = true,
         ),
+        DiagnosticTarget(
+            name = "AnimeGO / Aniboom",
+            host = "animego.me",
+            url = "https://animego.me/",
+            allow4xx = true,
+        ),
+        DiagnosticTarget(
+            name = "SameBand (StudioBand)",
+            host = "sameband.studio",
+            url = "https://sameband.studio/",
+            allow4xx = true,
+        ),
     )
 
     suspend fun runDiagnostics(): List<EndpointDiagnostic> = withContext(Dispatchers.IO) {

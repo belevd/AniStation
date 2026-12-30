@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.List
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -674,6 +675,8 @@ internal fun PlayerSettingsDrawer(
     onToggleDebugHud: () -> Unit,
     onOpenSleep: () -> Unit,
     onTogglePlayerMode: () -> Unit,
+    episodesCount: Int = 0,
+    onOpenEpisodes: (() -> Unit)? = null,
     onExitPlayer: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -840,6 +843,17 @@ internal fun PlayerSettingsDrawer(
                         ),
                     onClick = onOpenSleep,
                 )
+
+                if (episodesCount > 1 && onOpenEpisodes != null) {
+                    PlayerSettingsRow(
+                        icon = Icons.AutoMirrored.Rounded.List,
+                        title = "Список серий",
+                        subtitle = "$episodesCount сер. • или ▼ с панели",
+                        showChevron = true,
+                        modifier = Modifier.testTag("player_settings_episodes_row"),
+                        onClick = onOpenEpisodes,
+                    )
+                }
 
                 if (hasFallbackIframe) {
                     PlayerSettingsRow(

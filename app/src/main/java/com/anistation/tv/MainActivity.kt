@@ -335,7 +335,7 @@ internal fun AniStationRoot(
                 ) {
                     Crossfade(
                         targetState = activeNav,
-                        animationSpec = tween(170),
+                        animationSpec = tween(95),
                         label = "navSectionCrossfade",
                     ) { tab ->
                         val isCurrentTab = tab == activeNav

@@ -115,6 +115,8 @@ object DubbingPickerLogic {
     const val PLAYER_AUTO = "auto"
     const val PLAYER_ANILIBRIA = "anilibria"
     const val PLAYER_CVH = "cvh"
+    const val PLAYER_ANIBOOM = "aniboom"
+    const val PLAYER_SAMEBAND = "sameband"
     const val PLAYER_AKSOR = "aksor"
     const val PLAYER_ALLOHA = "alloha"
     const val PLAYER_KODIK = "kodik"
@@ -124,6 +126,8 @@ object DubbingPickerLogic {
     private val KNOWN_PLAYER_ORDER = listOf(
         PLAYER_ANILIBRIA,
         PLAYER_CVH,
+        PLAYER_ANIBOOM,
+        PLAYER_SAMEBAND,
         PLAYER_AKSOR,
         PLAYER_ALLOHA,
         PLAYER_KODIK,
@@ -367,6 +371,8 @@ object DubbingPickerLogic {
             lower.isBlank() -> "other"
             lower.contains("anilibria") || lower.contains("aniliberty") || lower.contains("прямой hls") -> PLAYER_ANILIBRIA
             lower.contains("cvh") || lower.contains("cdnvideohub") -> PLAYER_CVH
+            lower.contains("aniboom") -> PLAYER_ANIBOOM
+            lower.contains("sameband") -> PLAYER_SAMEBAND
             lower.contains("aksor") -> PLAYER_AKSOR
             lower.contains("alloha") -> PLAYER_ALLOHA
             lower.contains("kodik") -> PLAYER_KODIK
@@ -380,6 +386,8 @@ object DubbingPickerLogic {
     fun canonicalPlayerLabel(rawPlayerName: String): String = when (canonicalPlayerKey(rawPlayerName)) {
         PLAYER_ANILIBRIA -> "AniLibria"
         PLAYER_CVH -> "CVH"
+        PLAYER_ANIBOOM -> "Aniboom"
+        PLAYER_SAMEBAND -> "SameBand"
         PLAYER_AKSOR -> "Aksor"
         PLAYER_ALLOHA -> "Alloha"
         PLAYER_KODIK -> "Kodik"
@@ -388,11 +396,13 @@ object DubbingPickerLogic {
 
     /**
      * Deterministic HD-first player priority:
-     * `AniLibria HLS -> CVH -> Aksor -> Alloha -> Kodik -> Other`.
+     * `AniLibria HLS -> CVH -> Aniboom -> SameBand -> Aksor -> Alloha -> Kodik -> Other`.
      */
     fun playerPriority(playerKey: String): Int = when (playerKey) {
         PLAYER_ANILIBRIA -> 500
-        PLAYER_CVH -> 400
+        PLAYER_CVH -> 450
+        PLAYER_ANIBOOM -> 420
+        PLAYER_SAMEBAND -> 410
         PLAYER_AKSOR -> 350
         PLAYER_ALLOHA -> 250
         PLAYER_KODIK -> 150
@@ -420,7 +430,7 @@ object DubbingPickerLogic {
         }
 
         return when (canonicalPlayerKey(group.playerName)) {
-            PLAYER_ANILIBRIA -> "1080p"
+            PLAYER_ANILIBRIA, PLAYER_ANIBOOM, PLAYER_SAMEBAND -> "1080p"
             PLAYER_CVH, PLAYER_AKSOR -> "1080p+"
             PLAYER_ALLOHA -> "1080p"
             PLAYER_KODIK -> "720p"

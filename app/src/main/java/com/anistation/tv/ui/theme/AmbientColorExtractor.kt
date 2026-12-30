@@ -36,7 +36,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val AMBIENT_SAMPLE_SIZE = 32
+private const val AMBIENT_SAMPLE_SIZE = 24
 private const val HUE_BUCKETS = 24
 private const val MIN_SATURATION = 0.28f
 private const val MAX_SATURATION = 0.62f
@@ -250,7 +250,7 @@ suspend fun extractAmbientColor(
 @Composable
 fun rememberAmbientColor(
     imageUrl: String?,
-    debounceMs: Long = 280L,
+    debounceMs: Long = 340L,
     fallback: Color = AniColors.AccentCoral,
 ): State<Color> {
     val context = LocalContext.current

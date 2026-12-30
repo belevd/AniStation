@@ -849,6 +849,7 @@ internal fun PlayerOsdOverlay(
     onOpenEpisodes: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseWebView: () -> Unit,
+    episodesCount: Int = 0,
     canOpenBottomCarousel: Boolean = false,
     onOpenBottomCarousel: () -> Unit = {},
 ) {
@@ -919,6 +920,7 @@ internal fun PlayerOsdOverlay(
                     onSkipNext = onSkipNext,
                     onOpenEpisodes = onOpenEpisodes,
                     onOpenSettings = onOpenSettings,
+                    episodesCount = episodesCount,
                     canOpenBottomCarousel = canOpenBottomCarousel,
                     onOpenBottomCarousel = onOpenBottomCarousel,
                     modifier = Modifier.align(Alignment.BottomStart),
@@ -1144,6 +1146,7 @@ private fun PlayerBottomOsdControls(
     onSkipNext: () -> Unit,
     onOpenEpisodes: () -> Unit,
     onOpenSettings: () -> Unit,
+    episodesCount: Int = 0,
     canOpenBottomCarousel: Boolean = false,
     onOpenBottomCarousel: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -1281,35 +1284,22 @@ private fun PlayerBottomOsdControls(
                 )
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                TvActionButton(
-                    text = "Серии",
-                    icon = Icons.AutoMirrored.Rounded.List,
-                    modifier = Modifier
-                        .focusRequester(episodesButtonFocus)
-                        .focusProperties { up = upTarget },
-                    onFocused = { onFocusedControlLabelChange("Список серий") },
-                    onClick = onOpenEpisodes,
-                )
-                TvActionButton(
-                    text = "Настройки",
-                    icon = Icons.Rounded.Tune,
-                    modifier = Modifier
-                        .focusRequester(settingsButtonFocus)
-                        .focusProperties { up = upTarget },
-                    onFocused = { onFocusedControlLabelChange("Настройки плеера") },
-                    onClick = onOpenSettings,
-                )
-            }
+            PlayerIconButton(
+                icon = Icons.Rounded.Tune,
+                contentDescription = "Настройки",
+                modifier = Modifier
+                    .testTag("player_settings_button")
+                    .focusRequester(settingsButtonFocus)
+                    .then(transportDownModifier),
+                onFocused = { onFocusedControlLabelChange("Настройки плеера") },
+                onClick = onOpenSettings,
+            )
         }
 
         if (canOpenBottomCarousel) {
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "▼ Серии",
+                text = if (episodesCount > 0) "▼ Серии ($episodesCount)" else "▼ Серии",
                 style = MaterialTheme.typography.labelSmall,
                 color = AniColors.TextSecondary.copy(alpha = 0.72f),
                 modifier = Modifier

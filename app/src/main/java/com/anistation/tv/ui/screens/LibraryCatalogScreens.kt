@@ -216,12 +216,7 @@ fun LibraryScreen(
             .focusProperties {
                 enter = { direction ->
                     if (direction == FocusDirection.Right) {
-                        val tabsVisible = state.listState.layoutInfo.visibleItemsInfo.any { it.key == "lib_tabs" }
-                        if (tabsVisible) {
-                            tabRequesters[state.selectedTab] ?: FocusRequester.Default
-                        } else {
-                            FocusRequester.Default
-                        }
+                        tabRequesters[state.selectedTab] ?: FocusRequester.Default
                     } else {
                         FocusRequester.Default
                     }
@@ -245,85 +240,107 @@ fun LibraryScreen(
         val historyRows = remember(filteredHistory, historyCols) { filteredHistory.chunked(historyCols) }
         val libraryRows = remember(filteredLibrary, posterCols) { filteredLibrary.chunked(posterCols) }
 
-        CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
-            LazyColumn(
-                state = state.listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    horizontal = AniSpacing.ScreenHorizontal,
-                    vertical = AniSpacing.ScreenTop,
-                ),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Pinned Header + Tabs so returning Up never leaves the screen title scrolled off-screen
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = AniSpacing.ScreenHorizontal,
+                        end = AniSpacing.ScreenHorizontal,
+                        top = AniSpacing.ScreenTop,
+                        bottom = 8.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                item(key = "lib_header") {
-                    TvScreenHeader(
-                        title = "Моя библиотека",
-                        subtitle = syncStatus,
-                        subtitleColor = if (syncIsError) AniColors.AccentCoral else AniColors.AccentEmerald,
-                        trailing = if (settings.yummyAccount.isLoggedIn) {
-                            {
-                                TvActionButton(
-                                    text = if (isSyncing) "Синхронизация..." else "Синхронизировать YummyAnime",
-                                    icon = Icons.Rounded.Sync,
-                                    primary = true,
-                                    onClick = {
-                                        if (!isSyncing) {
-                                            scope.launch {
-                                                isSyncing = true
-                                                repository.syncYummyCloudData().fold(
-                                                    onSuccess = {
-                                                        syncIsError = false
-                                                        syncStatus = it
-                                                    },
-                                                    onFailure = {
-                                                        syncIsError = true
-                                                        syncStatus = "Ошибка синхронизации: ${it.message}"
-                                                    },
-                                                )
-                                                isSyncing = false
-                                            }
-                                        }
-                                    },
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                    )
-                }
-
-                item(key = "lib_tabs") {
-                    CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
-                        LazyRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusProperties {
-                                    enter = { direction ->
-                                        if (direction == FocusDirection.Up || direction == FocusDirection.Down) {
-                                            tabRequesters[state.selectedTab] ?: FocusRequester.Default
-                                        } else {
-                                            FocusRequester.Default
+                TvScreenHeader(
+                    title = "Моя библиотека",
+                    subtitle = syncStatus,
+                    subtitleColor = if (syncIsError) AniColors.AccentCoral else AniColors.AccentEmerald,
+                    trailing = if (settings.yummyAccount.isLoggedIn) {
+                        {
+                            TvActionButton(
+                                text = if (isSyncing) "Синхронизация..." else "Синхронизировать YummyAnime",
+                                icon = Icons.Rounded.Sync,
+                                primary = true,
+                                onClick = {
+                                    if (!isSyncing) {
+                                        scope.launch {
+                                            isSyncing = true
+                                            repository.syncYummyCloudData().fold(
+                                                onSuccess = {
+                                                    syncIsError = false
+                                                    syncStatus = it
+                                                },
+                                                onFailure = {
+                                                    syncIsError = true
+                                                    syncStatus = "Ошибка синхронизации: ${it.message}"
+                                                },
+                                            )
+                                            isSyncing = false
                                         }
                                     }
+                                },
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+
+                CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focusState ->
+                                if (focusState.hasFocus &&
+                                    (state.listState.firstVisibleItemIndex > 0 || state.listState.firstVisibleItemScrollOffset > 0)
+                                ) {
+                                    scope.launch { state.listState.animateScrollToItem(0, 0) }
                                 }
-                                .focusGroup(),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(LibraryTabSelection.entries, key = { it.name }) { tab ->
-                                val count = tabCounts[tab] ?: 0
-                                TvChip(
-                                    text = "${tab.label} ($count)",
-                                    selected = tab == state.selectedTab,
-                                    modifier = Modifier
-                                        .testTag("lib_tab_${tab.name.lowercase()}")
-                                        .focusRequester(tabRequesters.getValue(tab)),
-                                    onClick = { state.selectedTab = tab },
-                                )
                             }
+                            .focusProperties {
+                                enter = { direction ->
+                                    if (direction == FocusDirection.Up || direction == FocusDirection.Down) {
+                                        tabRequesters[state.selectedTab] ?: FocusRequester.Default
+                                    } else {
+                                        FocusRequester.Default
+                                    }
+                                }
+                            }
+                            .focusGroup(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(LibraryTabSelection.entries, key = { it.name }) { tab ->
+                            val count = tabCounts[tab] ?: 0
+                            TvChip(
+                                text = "${tab.label} ($count)",
+                                selected = tab == state.selectedTab,
+                                modifier = Modifier
+                                    .testTag("lib_tab_${tab.name.lowercase()}")
+                                    .focusRequester(tabRequesters.getValue(tab)),
+                                onClick = { state.selectedTab = tab },
+                            )
                         }
                     }
                 }
+            }
+
+            CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
+                LazyColumn(
+                    state = state.listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(
+                        start = AniSpacing.ScreenHorizontal,
+                        end = AniSpacing.ScreenHorizontal,
+                        top = 6.dp,
+                        bottom = 28.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
 
                 item(key = "lib_controls") {
                     CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
@@ -497,6 +514,7 @@ fun LibraryScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -841,41 +859,65 @@ fun CatalogScreen(
         val posterCols = calculateGridColumns(availableWidth, minCardWidth = 148.dp, spacing = 16.dp)
         val rows = remember(state.items, posterCols) { state.items.chunked(posterCols) }
 
-        CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
-            LazyColumn(
-                state = state.listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    horizontal = AniSpacing.ScreenHorizontal,
-                    vertical = AniSpacing.ScreenTop,
-                ),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Pinned screen title so scrolling back Up to filters never leaves "Каталог аниме" clipped off-screen
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = AniSpacing.ScreenHorizontal,
+                        end = AniSpacing.ScreenHorizontal,
+                        top = AniSpacing.ScreenTop,
+                        bottom = 8.dp,
+                    ),
             ) {
-                item(key = "cat_header") {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        TvScreenHeader(
-                            title = "Каталог аниме",
-                            trailing = if (hasCustomFilters) {
-                                {
-                                    TvChip(
-                                        text = "Сбросить",
-                                        selected = false,
-                                        accentColor = AniColors.AccentCoral,
-                                        modifier = Modifier.testTag("cat_quick_reset"),
-                                        onClick = { resetFiltersAndFocusTop() },
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                        )
+                TvScreenHeader(
+                    title = "Каталог аниме",
+                    trailing = if (hasCustomFilters) {
+                        {
+                            TvChip(
+                                text = "Сбросить",
+                                selected = false,
+                                accentColor = AniColors.AccentCoral,
+                                modifier = Modifier.testTag("cat_quick_reset"),
+                                onClick = { resetFiltersAndFocusTop() },
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
 
-                        // Sort & status filters
-                        CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
+            CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
+                LazyColumn(
+                    state = state.listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(
+                        start = AniSpacing.ScreenHorizontal,
+                        end = AniSpacing.ScreenHorizontal,
+                        top = 4.dp,
+                        bottom = 28.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    item(key = "cat_header") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Sort & status filters
+                            CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+                                LazyRow(
+                                    modifier = Modifier.onFocusChanged { focusState ->
+                                        if (focusState.hasFocus &&
+                                            (state.listState.firstVisibleItemIndex > 0 || state.listState.firstVisibleItemScrollOffset > 0)
+                                        ) {
+                                            scope.launch { state.listState.animateScrollToItem(0, 0) }
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
                                 items(CatalogSort.entries, key = { "sort_${it.name}" }) { s ->
                                     TvChip(
                                         text = s.labelRu,
@@ -1076,6 +1118,9 @@ fun CatalogScreen(
                                     cardWidth = null,
                                     modifier = Modifier.weight(1f),
                                     focusRequester = requesterFor(cardKey),
+                                    onFocused = {
+                                        repository.prefetchAnimeDetails(anime.providerId, anime.id)
+                                    },
                                     onClick = {
                                         state.lastFocusedKey = cardKey
                                         onOpenAnime(anime.providerId, anime.id)
@@ -1125,6 +1170,7 @@ fun CatalogScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

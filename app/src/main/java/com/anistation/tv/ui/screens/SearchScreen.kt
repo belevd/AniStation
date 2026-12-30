@@ -981,7 +981,7 @@ fun SearchScreen(
                                         }
                                     }
 
-                                    itemsIndexed(resultRows, key = { idx, _ -> "search_row_${posterCols}_$idx" }) { _, rowItems ->
+                                    itemsIndexed(resultRows, key = { idx, _ -> "search_row_${posterCols}_$idx" }) { rowIdx, rowItems ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -995,6 +995,14 @@ fun SearchScreen(
                                                         .weight(1f)
                                                         .testTag("search_card_${anime.compositeKey}"),
                                                     focusRequester = requesterFor(cardKey),
+                                                    onFocused = {
+                                                        repository.prefetchAnimeDetails(anime.providerId, anime.id)
+                                                        if (rowIdx == 0 &&
+                                                            (state.listState.firstVisibleItemIndex > 0 || state.listState.firstVisibleItemScrollOffset > 0)
+                                                        ) {
+                                                            scope.launch { state.listState.animateScrollToItem(0, 0) }
+                                                        }
+                                                    },
                                                     onLongClick = {
                                                         quickActionTriggerKey = cardKey
                                                         quickActionAnime = anime

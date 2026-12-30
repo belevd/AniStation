@@ -376,7 +376,8 @@ object PlayerLogic {
         val indexInSheet = (frameNum - 1) % perSheet
         val col = indexInSheet % tiles.columns
         val row = indexInSheet / tiles.columns
-        val url = tiles.pattern.replace("{index}", sheetIndex.toString().padStart(4, '0'))
+        val padWidth = tiles.indexPadWidth.coerceAtLeast(1)
+        val url = tiles.pattern.replace("{index}", sheetIndex.toString().padStart(padWidth, '0'))
         return PreviewTileCoordinate(
             sheetIndex = sheetIndex,
             sheetUrl = url,

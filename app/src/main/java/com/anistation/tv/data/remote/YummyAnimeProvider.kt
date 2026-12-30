@@ -88,6 +88,7 @@ class YummyAnimeProvider(
             return when {
                 lower.contains("anilibria") || lower.contains("прямой hls") -> "1080p"
                 lower.contains("cvh") || lower.contains("aksor") -> "1080p+"
+                lower.contains("aniboom") || lower.contains("sameband") -> "1080p"
                 lower.contains("alloha") -> "1080p"
                 lower.contains("kodik") -> "720p"
                 lower.contains("vk") -> "1080p"
@@ -112,6 +113,8 @@ class YummyAnimeProvider(
                         when {
                             lower.contains("anilibria") || lower.contains("прямой hls") -> 50_000
                             lower.contains("cvh") -> 45_000
+                            lower.contains("aniboom") -> 42_000
+                            lower.contains("sameband") -> 41_000
                             lower.contains("aksor") -> 40_000
                             lower.contains("alloha") -> 22_000
                             lower.contains("kodik") -> 10_000
@@ -122,6 +125,8 @@ class YummyAnimeProvider(
                             lower.contains("anilibria") || lower.contains("прямой hls") -> 30_000
                             lower.contains("kodik") -> 28_000
                             lower.contains("cvh") -> 25_000
+                            lower.contains("aniboom") -> 23_000
+                            lower.contains("sameband") -> 22_000
                             lower.contains("aksor") -> 20_000
                             lower.contains("alloha") -> 15_000
                             else -> 5_000
@@ -379,9 +384,20 @@ class YummyAnimeProvider(
         }
 
         val directCvhDeferred = async {
-            val shikiId = baseItem.shikimoriId ?: return@async emptyList<EpisodeGroup>()
+            val shikiId = baseItem.shikimoriId
+            val kpId = baseItem.kinopoiskId
+            if (shikiId == null && kpId == null) return@async emptyList<EpisodeGroup>()
             withTimeoutOrNull(ENRICHMENT_TIMEOUT_MS) {
-                runCatching { cvhExtractor.fetchGroupsByMalId(shikiId) }.getOrDefault(emptyList())
+                val byMal = if (shikiId != null) {
+                    runCatching { cvhExtractor.fetchGroupsByMalId(shikiId) }.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                if (byMal.isNotEmpty() || kpId == null) {
+                    byMal
+                } else {
+                    runCatching { cvhExtractor.fetchGroupsByKinopoiskId(kpId) }.getOrDefault(emptyList())
+                }
             }.orEmpty()
         }
 
@@ -806,6 +822,7 @@ class YummyAnimeProvider(
         val remoteIdsObj = obj["remote_ids"] as? JsonObject
         val shikimoriId = remoteIdsObj?.get("shikimori_id")?.asIntOrNull()?.takeIf { it > 0 }
         val anilibriaAlias = remoteIdsObj?.get("anilibria_alias")?.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() }
+        val kinopoiskId = remoteIdsObj?.get("kp_id")?.asIntOrNull()?.takeIf { it > 0 }
 
         return AnimeItem(
             providerId = ID,
@@ -823,6 +840,7 @@ class YummyAnimeProvider(
             description = obj["description"]?.asStringOrNull().orEmpty(),
             shikimoriId = shikimoriId,
             anilibriaAlias = anilibriaAlias,
+            kinopoiskId = kinopoiskId,
         )
     }
 
