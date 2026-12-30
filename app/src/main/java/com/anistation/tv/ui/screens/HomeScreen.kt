@@ -363,12 +363,23 @@ fun HomeScreen(
         runCatching { repository.checkForNewEpisodes() }
     }
 
-    LaunchedEffect(
+    val recommendationTasteSignature = remember(
         settings.activeProfileId,
-        allWatchStates.size,
-        allLibrary.size,
+        allWatchStates,
+        allLibrary,
         settings.enabledProviders,
     ) {
+        buildString {
+            append(settings.activeProfileId).append('|')
+            append(settings.enabledProviders.sorted().joinToString(",")).append('|')
+            append(allWatchStates.size).append(':')
+            append(allWatchStates.maxOfOrNull { it.updatedAtMs } ?: 0L).append('|')
+            append(allLibrary.size).append(':')
+            append(allLibrary.maxOfOrNull { it.updatedAtMs } ?: 0L)
+        }
+    }
+
+    LaunchedEffect(recommendationTasteSignature) {
         if (allWatchStates.isNotEmpty() || allLibrary.isNotEmpty()) {
             runCatching { repository.refreshRecommendations(force = false) }
         }

@@ -49,13 +49,19 @@ class RecommendationEngine(
         nowMs: Long = System.currentTimeMillis(),
     ): List<RecommendationItem> = refreshMutex.withLock {
         val recDao = db.recommendationDao()
+        val cfIndex = cfModelStore.getIndexOrNull()
+        val expectedModelVersion = cfIndex?.let { "hybrid-cf-${it.header.builtAtEpochSec}" } ?: "live-v1"
+
         if (!force) {
-            val latestTs = recDao.getLatestComputedAtMs(profileId) ?: 0L
-            if (latestTs > 0L && nowMs - latestTs < CACHE_TTL_MS) {
-                val cached = recDao.getCacheForProfile(profileId)
-                if (cached.isNotEmpty()) {
-                    return@withLock cached.map(RecommendationItem::fromCacheEntity)
-                }
+            val cached = recDao.getCacheForProfile(profileId)
+            val latestComputedAtMs = cached.maxOfOrNull { it.computedAtMs } ?: 0L
+            val cachedModelVersion = cached.firstOrNull()?.modelVersion
+            val latestTasteMutationMs = getLatestTasteMutationMs(profileId)
+            val isFreshByTtl = latestComputedAtMs > 0L && nowMs - latestComputedAtMs < CACHE_TTL_MS
+            val isUpToDateWithTaste = latestTasteMutationMs <= latestComputedAtMs
+            val isUpToDateWithModel = cachedModelVersion == expectedModelVersion
+            if (cached.isNotEmpty() && isFreshByTtl && isUpToDateWithTaste && isUpToDateWithModel) {
+                return@withLock cached.map(RecommendationItem::fromCacheEntity)
             }
         }
 
@@ -72,7 +78,6 @@ class RecommendationEngine(
             canonicalMap = canonicalMap,
         )
 
-        val cfIndex = cfModelStore.getIndexOrNull()
         val cfCandidates = if (cfIndex != null) {
             collectCfCandidates(
                 profile = profile,
@@ -96,13 +101,12 @@ class RecommendationEngine(
             runCatching {
                 identityStore.registerInformativeItems(ranked.map { it.item }, nowMs = nowMs)
             }
-            val modelVersion = cfIndex?.let { "hybrid-cf-${it.header.builtAtEpochSec}" } ?: "live-v1"
             val entities = ranked.mapIndexed { idx, rec ->
                 rec.toCacheEntity(
                     profileId = profileId,
                     rankOrder = idx,
                     computedAtMs = nowMs,
-                    modelVersion = modelVersion,
+                    modelVersion = expectedModelVersion,
                 )
             }
             db.withTransaction {
@@ -137,6 +141,17 @@ class RecommendationEngine(
             )
             db.recommendationDao().deleteCacheItem(profileId = profileId, canonicalId = item.canonicalId)
         }
+    }
+
+    private suspend fun getLatestTasteMutationMs(profileId: String): Long {
+        val watchMax = db.watchHistoryDao().getAllWatchStatesForProfile(profileId).maxOfOrNull { it.updatedAtMs } ?: 0L
+        val libMax = db.libraryDao().getAllForProfile(profileId).maxOfOrNull { it.updatedAtMs } ?: 0L
+        val fbMax = db.recommendationDao().getFeedbackForProfile(profileId).maxOfOrNull { it.updatedAtMs } ?: 0L
+        return maxOf(watchMax, libMax, fbMax)
+    }
+
+    suspend fun evictFromCache(profileId: String, canonicalId: String) {
+        db.recommendationDao().deleteCacheItem(profileId = profileId, canonicalId = canonicalId)
     }
 
     suspend fun buildProfileFor(profileId: String): UserTasteProfile {
@@ -329,24 +344,36 @@ class RecommendationEngine(
             }
         }
 
-        // 2. Fallback hydration via YummyAnime for remaining top IDs if Shikimori was blocked/disabled
+        // 2. Fallback hydration via local identity links + YummyAnime when Shikimori is blocked/disabled
         val remaining = malIds.filterNot { it in hydrated }.take(8)
         val yummyProvider = registry.get(YummyAnimeProvider.ID)
             ?.takeIf { YummyAnimeProvider.ID in activeIds }
-        if (remaining.isNotEmpty() && yummyProvider != null) {
+        if (remaining.isNotEmpty()) {
             coroutineScope {
                 val sem = Semaphore(3)
                 remaining.map { malId ->
                     async(Dispatchers.IO) {
                         sem.withPermit {
-                            val item = withTimeoutOrNull(3_000L) {
-                                runCatching {
-                                    yummyProvider.findByExternalIds(
-                                        shikimoriId = malId,
-                                        anilibriaAlias = null,
-                                        title = "",
-                                    )
-                                }.getOrNull()
+                            val links = runCatching { db.animeIdentityDao().getLinksByShikimoriId(malId) }
+                                .getOrDefault(emptyList())
+                            val yummyLink = links.firstOrNull { it.providerId == YummyAnimeProvider.ID }
+                            val knownTitle = links.firstOrNull { it.normalizedTitle.isNotBlank() }?.normalizedTitle.orEmpty()
+                            val knownAlias = links.firstNotNullOfOrNull { it.anilibriaAlias }
+
+                            val item = when {
+                                yummyProvider != null && yummyLink != null -> withTimeoutOrNull(3_000L) {
+                                    runCatching { yummyProvider.getAnimeDetails(yummyLink.animeId).item }.getOrNull()
+                                }
+                                yummyProvider != null -> withTimeoutOrNull(3_000L) {
+                                    runCatching {
+                                        yummyProvider.findByExternalIds(
+                                            shikimoriId = malId,
+                                            anilibriaAlias = knownAlias,
+                                            title = knownTitle,
+                                        )
+                                    }.getOrNull()
+                                }
+                                else -> null
                             }
                             item?.let { malId to ShikimoriBatchAnime(item = it) }
                         }

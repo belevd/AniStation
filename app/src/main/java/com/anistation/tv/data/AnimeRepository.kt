@@ -42,10 +42,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -108,6 +110,9 @@ class AnimeRepository(
         cfModelStore = cfModelStore,
     )
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var pendingRecommendationRefreshJob: Job? = null
 
     @Volatile
     private var lastEpisodeCheckMs: Long = 0L
@@ -278,15 +283,29 @@ class AnimeRepository(
             profileId = settings.activeProfileId,
             item = item,
         )
-        syncScope.launch {
+        scheduleRecommendationsRefresh(force = true)
+    }
+
+    private fun scheduleRecommendationsRefresh(force: Boolean = true, debounceMs: Long = 600L) {
+        pendingRecommendationRefreshJob?.cancel()
+        pendingRecommendationRefreshJob = syncScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
             runCatching {
+                val settings = settingsStore.current()
                 recommendationEngine.refreshForProfile(
                     profileId = settings.activeProfileId,
                     enabledProviders = settings.enabledProviders,
-                    force = true,
+                    force = force,
                 )
             }
         }
+    }
+
+    private suspend fun evictFromRecommendationCache(profileId: String, providerId: String, animeId: String) {
+        val link = runCatching { db.animeIdentityDao().getLink(providerId, animeId) }.getOrNull()
+        val cid = link?.canonicalId
+            ?: AnimeIdentityLogic.canonicalId(providerId = providerId, animeId = animeId)
+        runCatching { recommendationEngine.evictFromCache(profileId = profileId, canonicalId = cid) }
     }
 
     suspend fun updateCfModelFromRelease(url: String = CfModelStore.DEFAULT_MODEL_URL): Result<CfIndexHeader> {
@@ -1194,6 +1213,14 @@ class AnimeRepository(
                 }
             }
         }
+
+        val isSignificantWatchChange = existing == null ||
+            existing.lastEpisodeNumber != episode.numberLabel ||
+            (isCompleted && !wasEpisodeAlreadyWatched)
+        if (isSignificantWatchChange) {
+            evictFromRecommendationCache(profileId, anime.providerId, anime.id)
+            scheduleRecommendationsRefresh(force = true)
+        }
     }
 
     /**
@@ -1328,6 +1355,9 @@ class AnimeRepository(
             runCatching { onWatchNextRemove?.invoke(anime.compositeKey) }
         }
 
+        evictFromRecommendationCache(profileId, anime.providerId, anime.id)
+        scheduleRecommendationsRefresh(force = true)
+
         return toMark.size
     }
 
@@ -1344,6 +1374,7 @@ class AnimeRepository(
         for ((p, id) in relatedRefs) {
             runCatching { onWatchNextRemove?.invoke("$p:$id") }
         }
+        scheduleRecommendationsRefresh(force = true)
     }
 
     suspend fun removeFromContinueWatching(compositeKey: String) {
@@ -1454,6 +1485,11 @@ class AnimeRepository(
                 }
             }
         }
+
+        if (listType != null) {
+            evictFromRecommendationCache(profileId, anime.providerId, anime.id)
+        }
+        scheduleRecommendationsRefresh(force = true)
     }
 
     suspend fun toggleFavorite(anime: AnimeItem): Boolean {
@@ -1496,6 +1532,10 @@ class AnimeRepository(
                 syncScope.launch { sync.setFavorite(yummyId, newFav) }
             }
         }
+        if (newFav) {
+            evictFromRecommendationCache(profileId, anime.providerId, anime.id)
+        }
+        scheduleRecommendationsRefresh(force = true)
         return newFav
     }
 
@@ -1624,6 +1664,10 @@ class AnimeRepository(
                     syncedLists += entities.size
                 }
             }
+        }
+
+        if (syncedWatches > 0 || syncedLists > 0) {
+            scheduleRecommendationsRefresh(force = true, debounceMs = 200L)
         }
 
         "Синхронизировано: $syncedWatches в истории, $syncedLists в списках"
