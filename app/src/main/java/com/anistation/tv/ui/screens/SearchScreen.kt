@@ -5,17 +5,20 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,28 +60,40 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -91,6 +107,7 @@ import com.anistation.tv.ui.components.AnimePosterCard
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.components.calculateGridColumns
+import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.navigation.SearchTabState
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.CancellationException
@@ -154,12 +171,14 @@ private val QuickQueries = listOf(
     "Провожающая в последний путь Фрирен",
 )
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun SearchScreen(
     repository: AnimeRepository,
     state: SearchTabState,
     isTopLayer: Boolean = true,
     initialQuery: String = "",
+    onConsumeInitialQuery: () -> Unit = {},
     onOpenAnime: (providerId: String, animeId: String) -> Unit,
     onOpenSettings: () -> Unit = {},
 ) {
@@ -223,10 +242,13 @@ fun SearchScreen(
         if (trimmed.isEmpty()) return
         searchJob?.cancel()
         val seq = ++requestSeq
+        val isRetrySameErrorQuery = state.errorMsg != null && state.query.trim().equals(trimmed, ignoreCase = true)
         voiceFeedbackMessage = null
         state.query = trimmed
         state.isSearching = true
-        state.errorMsg = null
+        if (!isRetrySameErrorQuery) {
+            state.errorMsg = null
+        }
         state.hasSearched = true
 
         searchJob = scope.launch {
@@ -236,6 +258,7 @@ fun SearchScreen(
                 if (seq != requestSeq) return@launch
                 state.unifiedResults = res.unifiedItems
                 state.resultsByProvider = res.resultsByProvider
+                state.errorMsg = null
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
@@ -466,11 +489,6 @@ fun SearchScreen(
         }
     }
 
-    BackHandler(enabled = isVoiceListening && activeRecognizer != null) {
-        stopInAppVoiceRecognition(feedback = "Голосовой ввод отменён", isError = false)
-        restoreFocusToVoiceButton()
-    }
-
     LaunchedEffect(isVoiceListening, activeRecognizer) {
         if (isVoiceListening && activeRecognizer != null) {
             withFrameNanos {}
@@ -479,8 +497,11 @@ fun SearchScreen(
     }
 
     LaunchedEffect(initialQuery) {
-        if (initialQuery.isNotBlank() && (initialQuery != state.query || !state.hasSearched)) {
-            executeSearch(initialQuery)
+        if (initialQuery.isNotBlank()) {
+            if (initialQuery != state.query || !state.hasSearched) {
+                executeSearch(initialQuery)
+            }
+            onConsumeInitialQuery()
         }
     }
 
@@ -495,304 +516,411 @@ fun SearchScreen(
         }
     }
 
+    val historyLowerSet = remember(searchHistory) {
+        searchHistory.map { it.trim().lowercase() }.toSet()
+    }
+    val filteredQuickQueries = remember(historyLowerSet) {
+        QuickQueries.filter { it.trim().lowercase() !in historyLowerSet }
+    }
+
+    val resultsList = remember(state.unifiedResults, state.resultsByProvider) {
+        state.unifiedResults.ifEmpty {
+            state.resultsByProvider.values.flatten().distinctBy { it.compositeKey }
+        }
+    }
+
+    val verticalBringIntoViewSpec = rememberTvEdgeBringIntoViewSpec(
+        leadingMargin = 32.dp,
+        trailingMargin = 48.dp,
+    )
+    val horizontalBringIntoViewSpec = rememberTvEdgeBringIntoViewSpec(
+        leadingMargin = 24.dp,
+        trailingMargin = 40.dp,
+    )
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(AniColors.BgObsidian),
-    ) {
-        val availableWidth = (maxWidth - 64.dp).coerceAtLeast(240.dp)
-        val posterCols = calculateGridColumns(availableWidth, minCardWidth = 148.dp, spacing = 16.dp)
-
-        LazyColumn(
-            state = state.listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            item(key = "search_header") {
-                Column {
-                    Text("Поиск аниме", style = MaterialTheme.typography.headlineMedium)
-                    Spacer(Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .background(AniColors.BgObsidian)
+            .focusProperties {
+                enter = { direction ->
+                    if (direction == FocusDirection.Right) {
+                        val isHeaderVisible = state.listState.layoutInfo.visibleItemsInfo.any { it.key == "search_header" }
+                        if (isHeaderVisible && state.listState.firstVisibleItemIndex == 0) {
+                            searchInputFocus
+                        } else {
+                            FocusRequester.Default
+                        }
+                    } else {
+                        FocusRequester.Default
+                    }
+                }
+                exit = { direction ->
+                    if (direction == FocusDirection.Down ||
+                        direction == FocusDirection.Up ||
+                        direction == FocusDirection.Right
                     ) {
-                        OutlinedTextField(
-                            value = state.query,
-                            onValueChange = {
-                                state.query = it
-                                if (voiceFeedbackMessage != null) voiceFeedbackMessage = null
-                            },
-                            placeholder = { Text("Введите название аниме (например, One Piece)") },
-                            singleLine = true,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(SearchBarRowHeight)
-                                .focusRequester(searchInputFocus)
-                                .testTag("search_input"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = AniColors.AccentCoral,
-                                unfocusedBorderColor = AniColors.BorderSubtle,
-                                focusedContainerColor = AniColors.BgSurface,
-                                unfocusedContainerColor = AniColors.BgSurface,
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White,
-                            ),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { executeSearch(state.query) }),
-                        )
-                        TvActionButton(
-                            text = "Найти",
-                            icon = Icons.Rounded.Search,
-                            primary = true,
-                            modifier = Modifier
-                                .height(SearchBarRowHeight)
-                                .testTag("search_submit_button"),
-                            onClick = { executeSearch(state.query) },
-                        )
-                        TvActionButton(
-                            text = when {
-                                isVoiceListening -> "Слушаю..."
-                                isVoiceAvailable -> "Голос"
-                                else -> "Голос недоступен"
-                            },
-                            icon = if (isVoiceAvailable) Icons.Rounded.Mic else Icons.Rounded.MicOff,
-                            selected = isVoiceListening,
-                            muted = !isVoiceAvailable,
-                            modifier = Modifier
-                                .height(SearchBarRowHeight)
-                                .focusRequester(voiceButtonFocus)
-                                .testTag("search_voice_button"),
-                            onClick = {
-                                if (isVoiceListening && activeRecognizer != null) {
-                                    stopInAppVoiceRecognition(feedback = "Голосовой ввод отменён", isError = false)
-                                } else {
-                                    triggerVoiceSearch()
-                                }
-                            },
-                        )
-                        TvActionButton(
-                            text = "С телефона (QR)",
-                            icon = Icons.Rounded.QrCode2,
-                            selected = showQrSearchDialog,
-                            modifier = Modifier
-                                .height(SearchBarRowHeight)
-                                .focusRequester(qrButtonFocus)
-                                .testTag("search_qr_button"),
-                            onClick = {
-                                if (isVoiceListening && activeRecognizer != null) {
-                                    stopInAppVoiceRecognition()
-                                }
-                                showQrSearchDialog = true
-                            },
-                        )
-                    }
-
-                    if (voiceFeedbackMessage != null) {
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(AniColors.BgSurface)
-                                .border(
-                                    width = 1.dp,
-                                    color = if (voiceFeedbackIsError) AniColors.AccentCoral.copy(alpha = 0.7f) else AniColors.BorderSubtle,
-                                    shape = RoundedCornerShape(12.dp),
-                                )
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                                .testTag("search_voice_feedback"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (isVoiceAvailable) Icons.Rounded.Info else Icons.Rounded.MicOff,
-                                contentDescription = null,
-                                tint = if (voiceFeedbackIsError) AniColors.AccentCoral else AniColors.AccentCyan,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = voiceFeedbackMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (voiceFeedbackIsError) Color.White else AniColors.TextSecondary,
-                            )
-                        }
-                    }
-
-                    if (searchHistory.isNotEmpty()) {
-                        Spacer(Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("search_history_section"),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.History,
-                                    contentDescription = null,
-                                    tint = AniColors.AccentCyan,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = "Недавние запросы",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = AniColors.TextSecondary,
-                                )
-                            }
-                            TvChip(
-                                text = "Очистить",
-                                selected = false,
-                                accentColor = AniColors.AccentCoral,
-                                modifier = Modifier.testTag("search_history_clear"),
-                                onClick = {
-                                    scope.launch { repository.settingsStore.clearSearchHistory() }
-                                },
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        LazyRow(
-                            contentPadding = PaddingValues(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(searchHistory, key = { "history_$it" }) { historyItem ->
-                                TvChip(
-                                    text = historyItem,
-                                    selected = state.query.equals(historyItem, ignoreCase = true),
-                                    accentColor = AniColors.AccentCyan,
-                                    modifier = Modifier.testTag("search_history_chip_$historyItem"),
-                                    onClick = { executeSearch(historyItem) },
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-                    LazyRow(
-                        contentPadding = PaddingValues(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(QuickQueries, key = { it }) { preset ->
-                            TvChip(
-                                text = preset,
-                                selected = state.query.equals(preset, ignoreCase = true),
-                                onClick = { executeSearch(preset) },
-                            )
-                        }
+                        FocusRequester.Cancel
+                    } else {
+                        FocusRequester.Default
                     }
                 }
             }
+            .focusGroup(),
+    ) {
+        val availableWidth = (maxWidth - 64.dp).coerceAtLeast(240.dp)
+        val posterCols = calculateGridColumns(availableWidth, minCardWidth = 148.dp, spacing = 16.dp)
+        val resultRows = remember(resultsList, posterCols) { resultsList.chunked(posterCols) }
 
-            if (state.isSearching) {
-                item(key = "searching") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(180.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator(color = AniColors.AccentCoral)
-                            Spacer(Modifier.height(10.dp))
-                            Text("Ищем «${state.query}» во всех источниках...", color = AniColors.TextSecondary)
-                        }
-                    }
-                }
-            } else if (state.errorMsg != null) {
-                item(key = "search_error") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(AniColors.BgSurface)
-                            .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = state.errorMsg.orEmpty(),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = AniColors.AccentCoral,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
+            LazyColumn(
+                state = state.listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp),
+            ) {
+                item(key = "search_header") {
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Поиск аниме",
+                                style = MaterialTheme.typography.headlineMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                             TvActionButton(
-                                text = "Повторить",
-                                icon = Icons.Rounded.Refresh,
+                                text = "С телефона (QR)",
+                                icon = Icons.Rounded.QrCode2,
+                                selected = showQrSearchDialog,
+                                modifier = Modifier
+                                    .heightIn(min = SearchBarRowHeight)
+                                    .focusRequester(qrButtonFocus)
+                                    .testTag("search_qr_button"),
+                                onClick = {
+                                    if (isVoiceListening && activeRecognizer != null) {
+                                        stopInAppVoiceRecognition()
+                                    }
+                                    showQrSearchDialog = true
+                                },
+                            )
+                        }
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            val focusManager = LocalFocusManager.current
+                            val submitButtonFocus = remember { FocusRequester() }
+                            OutlinedTextField(
+                                value = state.query,
+                                onValueChange = {
+                                    state.query = it
+                                    if (voiceFeedbackMessage != null) voiceFeedbackMessage = null
+                                },
+                                placeholder = {
+                                    Text(
+                                        text = "Введите название аниме (например, One Piece)",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = SearchBarRowHeight)
+                                    .focusRequester(searchInputFocus)
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                        when (keyEvent.key) {
+                                            Key.DirectionDown -> {
+                                                focusManager.moveFocus(FocusDirection.Down)
+                                                true
+                                            }
+                                            Key.DirectionUp -> {
+                                                runCatching { qrButtonFocus.requestFocus() }.isSuccess ||
+                                                    focusManager.moveFocus(FocusDirection.Up)
+                                                true
+                                            }
+                                            Key.DirectionRight -> {
+                                                runCatching { submitButtonFocus.requestFocus() }.isSuccess ||
+                                                    focusManager.moveFocus(FocusDirection.Right)
+                                                true
+                                            }
+                                            else -> false
+                                        }
+                                    }
+                                    .testTag("search_input"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = AniColors.AccentCoral,
+                                    unfocusedBorderColor = AniColors.BorderSubtle,
+                                    focusedContainerColor = AniColors.BgSurface,
+                                    unfocusedContainerColor = AniColors.BgSurface,
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                ),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { executeSearch(state.query) }),
+                            )
+                            TvActionButton(
+                                text = "Найти",
+                                icon = Icons.Rounded.Search,
                                 primary = true,
+                                modifier = Modifier
+                                    .heightIn(min = SearchBarRowHeight)
+                                    .focusRequester(submitButtonFocus)
+                                    .testTag("search_submit_button"),
                                 onClick = { executeSearch(state.query) },
                             )
                             TvActionButton(
-                                text = "Настройки DNS (DoH)",
-                                icon = Icons.Rounded.Settings,
-                                onClick = onOpenSettings,
-                            )
-                        }
-                    }
-                }
-            } else if (state.hasSearched) {
-                val resultsList = state.unifiedResults.ifEmpty {
-                    state.resultsByProvider.values.flatten().distinctBy { it.compositeKey }
-                }
-                if (resultsList.isEmpty()) {
-                    item(key = "no_results") {
-                        Text(
-                            text = "По запросу «${state.query}» ничего не найдено. Попробуйте написать название на русском или английском.",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = AniColors.TextSecondary,
-                        )
-                    }
-                } else {
-                    item(key = "results_count") {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.testTag("search_unified_results_header"),
-                        ) {
-                            Box(
+                                text = if (isVoiceListening) "Слушаю..." else "Голос",
+                                icon = if (isVoiceAvailable) Icons.Rounded.Mic else Icons.Rounded.MicOff,
+                                selected = isVoiceListening,
+                                muted = !isVoiceAvailable,
                                 modifier = Modifier
-                                    .width(4.dp)
-                                    .height(20.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(AniColors.AccentCoral),
-                            )
-                            Text(
-                                text = "Найдено (${resultsList.size})",
-                                style = MaterialTheme.typography.headlineSmall,
+                                    .heightIn(min = SearchBarRowHeight)
+                                    .focusRequester(voiceButtonFocus)
+                                    .testTag("search_voice_button"),
+                                onClick = {
+                                    if (isVoiceListening && activeRecognizer != null) {
+                                        stopInAppVoiceRecognition(feedback = "Голосовой ввод отменён", isError = false)
+                                    } else {
+                                        triggerVoiceSearch()
+                                    }
+                                },
                             )
                         }
-                    }
 
-                    val rows = resultsList.chunked(posterCols)
-                    itemsIndexed(rows, key = { idx, _ -> "search_row_${posterCols}_$idx" }) { _, rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            rowItems.forEach { anime ->
-                                val cardKey = "search:${anime.compositeKey}"
-                                AnimePosterCard(
-                                    item = anime,
-                                    cardWidth = null,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("search_card_${anime.compositeKey}"),
-                                    focusRequester = requesterFor(cardKey),
+                        if (voiceFeedbackMessage != null) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(AniColors.BgSurface)
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (voiceFeedbackIsError) AniColors.AccentCoral.copy(alpha = 0.7f) else AniColors.BorderSubtle,
+                                        shape = RoundedCornerShape(12.dp),
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("search_voice_feedback"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isVoiceAvailable) Icons.Rounded.Info else Icons.Rounded.MicOff,
+                                    contentDescription = null,
+                                    tint = if (voiceFeedbackIsError) AniColors.AccentCoral else AniColors.AccentCyan,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = voiceFeedbackMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (voiceFeedbackIsError) Color.White else AniColors.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        if (searchHistory.isNotEmpty()) {
+                            Spacer(Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("search_history_section"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = AniColors.AccentCyan,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = "Недавние запросы",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = AniColors.TextSecondary,
+                                    )
+                                }
+                                TvChip(
+                                    text = "Очистить",
+                                    selected = false,
+                                    accentColor = AniColors.AccentCoral,
+                                    modifier = Modifier.testTag("search_history_clear"),
                                     onClick = {
-                                        state.lastFocusedKey = cardKey
-                                        onOpenAnime(anime.providerId, anime.id)
+                                        scope.launch {
+                                            runCatching { searchInputFocus.requestFocus() }
+                                            repository.settingsStore.clearSearchHistory()
+                                            withFrameNanos {}
+                                            runCatching { searchInputFocus.requestFocus() }
+                                        }
                                     },
                                 )
                             }
-                            repeat(posterCols - rowItems.size) {
-                                Spacer(Modifier.weight(1f))
+                            Spacer(Modifier.height(6.dp))
+                            CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    items(searchHistory, key = { "history_$it" }) { historyItem ->
+                                        TvChip(
+                                            text = historyItem,
+                                            selected = state.query.equals(historyItem, ignoreCase = true),
+                                            accentColor = AniColors.AccentCyan,
+                                            modifier = Modifier.testTag("search_history_chip_$historyItem"),
+                                            onClick = { executeSearch(historyItem) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (filteredQuickQueries.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    items(filteredQuickQueries, key = { it }) { preset ->
+                                        TvChip(
+                                            text = preset,
+                                            selected = state.query.equals(preset, ignoreCase = true),
+                                            onClick = { executeSearch(preset) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (state.isSearching && state.errorMsg == null) {
+                    item(key = "searching") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(180.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = AniColors.AccentCoral)
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = "Ищем «${state.query}» во всех источниках...",
+                                    color = AniColors.TextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+                } else if (state.errorMsg != null) {
+                    item(key = "search_error") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(AniColors.BgSurface)
+                                .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = state.errorMsg.orEmpty(),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = AniColors.AccentCoral,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                TvActionButton(
+                                    text = if (state.isSearching) "Поиск..." else "Повторить",
+                                    icon = Icons.Rounded.Refresh,
+                                    primary = true,
+                                    onClick = {
+                                        if (!state.isSearching) {
+                                            executeSearch(state.query)
+                                        }
+                                    },
+                                )
+                                TvActionButton(
+                                    text = "Настройки DNS (DoH)",
+                                    icon = Icons.Rounded.Settings,
+                                    onClick = onOpenSettings,
+                                )
+                            }
+                        }
+                    }
+                } else if (state.hasSearched) {
+                    if (resultsList.isEmpty()) {
+                        item(key = "no_results") {
+                            Text(
+                                text = "По запросу «${state.query}» ничего не найдено. Попробуйте написать название на русском или английском.",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = AniColors.TextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
+                        item(key = "results_count") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.testTag("search_unified_results_header"),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(4.dp)
+                                        .height(20.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(AniColors.AccentCoral),
+                                )
+                                Text(
+                                    text = "Найдено (${resultsList.size})",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                )
+                            }
+                        }
+
+                        itemsIndexed(resultRows, key = { idx, _ -> "search_row_${posterCols}_$idx" }) { _, rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                rowItems.forEach { anime ->
+                                    val cardKey = "search:${anime.compositeKey}"
+                                    AnimePosterCard(
+                                        item = anime,
+                                        cardWidth = null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("search_card_${anime.compositeKey}"),
+                                        focusRequester = requesterFor(cardKey),
+                                        onClick = {
+                                            state.lastFocusedKey = cardKey
+                                            onOpenAnime(anime.providerId, anime.id)
+                                        },
+                                    )
+                                }
+                                repeat(posterCols - rowItems.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -800,63 +928,73 @@ fun SearchScreen(
             }
         }
 
-        // In-app SpeechRecognizer listening overlay (when device uses RecognitionService without external UI)
+        // In-app SpeechRecognizer listening dialog (isolated modal window so D-pad cannot leak behind scrim)
         if (isVoiceListening && activeRecognizer != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xCC04060C)),
-                contentAlignment = Alignment.Center,
+            Dialog(
+                onDismissRequest = {
+                    stopInAppVoiceRecognition(feedback = "Голосовой ввод отменён", isError = false)
+                    restoreFocusToVoiceButton()
+                },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
             ) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = AniColors.BgSurface,
-                    border = BorderStroke(1.5.dp, AniColors.AccentCoral),
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xCC04060C)),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .width(440.dp)
-                            .padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = AniColors.BgSurface,
+                        border = BorderStroke(1.5.dp, AniColors.AccentCoral),
                     ) {
-                        Box(
+                        Column(
                             modifier = Modifier
-                                .size(68.dp)
-                                .clip(CircleShape)
-                                .background(AniColors.AccentCoral.copy(alpha = 0.2f))
-                                .border(2.dp, AniColors.AccentCoral, CircleShape),
-                            contentAlignment = Alignment.Center,
+                                .width(440.dp)
+                                .padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Mic,
-                                contentDescription = null,
-                                tint = AniColors.AccentCoral,
-                                modifier = Modifier.size(34.dp),
+                            Box(
+                                modifier = Modifier
+                                    .size(68.dp)
+                                    .clip(CircleShape)
+                                    .background(AniColors.AccentCoral.copy(alpha = 0.2f))
+                                    .border(2.dp, AniColors.AccentCoral, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Mic,
+                                    contentDescription = null,
+                                    tint = AniColors.AccentCoral,
+                                    modifier = Modifier.size(34.dp),
+                                )
+                            }
+                            Text(
+                                text = "Слушаю... Назовите аниме",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = voicePartialText.ifBlank { "Говорите в микрофон пульта" },
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (voicePartialText.isNotBlank()) AniColors.AccentCyan else AniColors.TextSecondary,
+                                fontWeight = if (voicePartialText.isNotBlank()) FontWeight.SemiBold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            TvActionButton(
+                                text = "Отмена",
+                                icon = Icons.Rounded.Close,
+                                modifier = Modifier.focusRequester(voiceCancelFocus),
+                                onClick = {
+                                    stopInAppVoiceRecognition(feedback = "Голосовой ввод отменён", isError = false)
+                                    restoreFocusToVoiceButton()
+                                },
                             )
                         }
-                        Text(
-                            text = "Слушаю... Назовите аниме",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Color.White,
-                        )
-                        Text(
-                            text = voicePartialText.ifBlank { "Говорите в микрофон пульта" },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (voicePartialText.isNotBlank()) AniColors.AccentCyan else AniColors.TextSecondary,
-                            fontWeight = if (voicePartialText.isNotBlank()) FontWeight.SemiBold else FontWeight.Normal,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        TvActionButton(
-                            text = "Отмена",
-                            icon = Icons.Rounded.Close,
-                            modifier = Modifier.focusRequester(voiceCancelFocus),
-                            onClick = {
-                                stopInAppVoiceRecognition(feedback = "Голосовой ввод отменён", isError = false)
-                                restoreFocusToVoiceButton()
-                            },
-                        )
                     }
                 }
             }
@@ -866,14 +1004,15 @@ fun SearchScreen(
             SearchQrCompanionDialog(
                 serverState = companionState,
                 isSearching = state.isSearching,
-                hasResults = state.unifiedResults.isNotEmpty() || state.resultsByProvider.values.any { it.isNotEmpty() },
+                hasResults = resultsList.isNotEmpty(),
                 onShowResults = {
                     showQrSearchDialog = false
                     scope.launch {
                         withFrameNanos {}
-                        val firstCardKey = state.resultsByProvider.entries
-                            .firstOrNull { it.value.isNotEmpty() }
-                            ?.let { (provider, items) -> "search:${provider.id}:${items.first().compositeKey}" }
+                        withFrameNanos {}
+                        val firstItem = state.unifiedResults.firstOrNull()
+                            ?: state.resultsByProvider.values.flatten().distinctBy { it.compositeKey }.firstOrNull()
+                        val firstCardKey = firstItem?.let { "search:${it.compositeKey}" }
                         val focusedResult = firstCardKey != null &&
                             runCatching { focusRequesters[firstCardKey]?.requestFocus() }.isSuccess
                         if (!focusedResult) {
@@ -904,8 +1043,14 @@ private fun SearchQrCompanionDialog(
     val searchUrl = remember(serverState.url) {
         if (serverState.url.isNotBlank()) "${serverState.url}/search" else ""
     }
-    val qrBitmap = remember(searchUrl) {
-        if (searchUrl.isNotBlank()) CompanionAuthServer.generateQrBitmap(searchUrl, 400) else null
+    val qrBitmap by produceState<Bitmap?>(initialValue = null, key1 = searchUrl) {
+        value = if (searchUrl.isNotBlank()) {
+            withContext(Dispatchers.Default) {
+                CompanionAuthServer.generateQrBitmap(searchUrl, 400)
+            }
+        } else {
+            null
+        }
     }
     val showResultsFocus = remember { FocusRequester() }
     val closeFocus = remember { FocusRequester() }
@@ -914,6 +1059,13 @@ private fun SearchQrCompanionDialog(
     LaunchedEffect(Unit) {
         withFrameNanos {}
         runCatching { closeFocus.requestFocus() }
+    }
+
+    LaunchedEffect(hasReceivedQuery, isSearching) {
+        if (hasReceivedQuery && !isSearching) {
+            withFrameNanos {}
+            runCatching { showResultsFocus.requestFocus() }
+        }
     }
 
     Dialog(
@@ -949,15 +1101,16 @@ private fun SearchQrCompanionDialog(
                     horizontalArrangement = Arrangement.spacedBy(22.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (qrBitmap != null) {
+                    val currentQrBitmap = qrBitmap
+                    if (currentQrBitmap != null) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(Color.White)
-                            .padding(12.dp),
+                                .padding(12.dp),
                         ) {
                             Image(
-                                bitmap = qrBitmap.asImageBitmap(),
+                                bitmap = currentQrBitmap.asImageBitmap(),
                                 contentDescription = "QR для ввода поискового запроса с телефона",
                                 modifier = Modifier.size(196.dp),
                             )
@@ -1013,6 +1166,8 @@ private fun SearchQrCompanionDialog(
                                     color = if (serverState.error != null) AniColors.AccentCoral else AniColors.AccentEmerald,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         } else if (serverState.statusMessage.isNotBlank()) {

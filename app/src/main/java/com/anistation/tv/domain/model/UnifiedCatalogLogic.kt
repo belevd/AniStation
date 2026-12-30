@@ -109,21 +109,26 @@ object UnifiedCatalogLogic {
         if (items.size <= 1) return items
 
         val mergedList = mutableListOf<AnimeItem>()
+        val indexByCompositeKey = mutableMapOf<String, Int>()
         val indexByStrongKey = mutableMapOf<String, Int>()
         val indexByTitleKey = mutableMapOf<String, Int>()
 
         for (item in items) {
+            val compositeKey = item.compositeKey
             val strongKey = strongCanonicalOrNull(item, canonicalByProviderKey)
             val titleKey = AnimeIdentityLogic.normalizeTitle(item.title).takeIf { it.length >= 3 }
             val origTitleKey = item.originalTitle?.let(AnimeIdentityLogic::normalizeTitle)?.takeIf { it.length >= 3 }
 
-            val existingIdx = (strongKey?.let { indexByStrongKey[it] })
+            val existingIdx = indexByCompositeKey[compositeKey]
+                ?: (strongKey?.let { indexByStrongKey[it] })
                 ?: (titleKey?.let { indexByTitleKey[it] })
                 ?: (origTitleKey?.let { indexByTitleKey[it] })
 
             if (existingIdx != null) {
                 val merged = mergeAnimeItems(mergedList[existingIdx], item)
                 mergedList[existingIdx] = merged
+                indexByCompositeKey[compositeKey] = existingIdx
+                indexByCompositeKey[merged.compositeKey] = existingIdx
                 strongCanonicalOrNull(merged, canonicalByProviderKey)?.let { indexByStrongKey[it] = existingIdx }
                 AnimeIdentityLogic.normalizeTitle(merged.title).takeIf { it.length >= 3 }?.let {
                     indexByTitleKey[it] = existingIdx
@@ -134,6 +139,7 @@ object UnifiedCatalogLogic {
             } else {
                 val newIdx = mergedList.size
                 mergedList.add(item)
+                indexByCompositeKey[compositeKey] = newIdx
                 if (strongKey != null) indexByStrongKey[strongKey] = newIdx
                 if (titleKey != null) indexByTitleKey[titleKey] = newIdx
                 if (origTitleKey != null) indexByTitleKey[origTitleKey] = newIdx
@@ -233,15 +239,18 @@ object UnifiedCatalogLogic {
 
         val sorted = entries.sortedBy { catalogPresentationRank(it.item.providerId) }
         val merged = mutableListOf<ScheduleEntry>()
+        val indexByCompositeKey = mutableMapOf<String, Int>()
         val indexByStrongKey = mutableMapOf<String, Int>()
         val indexByTitleKey = mutableMapOf<String, Int>()
 
         for (entry in sorted) {
+            val compositeKey = entry.item.compositeKey
             val strongKey = strongCanonicalOrNull(entry.item, canonicalByProviderKey)
             val titleKey = AnimeIdentityLogic.normalizeTitle(entry.item.title).takeIf { it.length >= 3 }
             val origKey = entry.item.originalTitle?.let(AnimeIdentityLogic::normalizeTitle)?.takeIf { it.length >= 3 }
 
-            val existingIdx = (strongKey?.let { indexByStrongKey[it] })
+            val existingIdx = indexByCompositeKey[compositeKey]
+                ?: (strongKey?.let { indexByStrongKey[it] })
                 ?: (titleKey?.let { indexByTitleKey[it] })
                 ?: (origKey?.let { indexByTitleKey[it] })
 
@@ -253,10 +262,13 @@ object UnifiedCatalogLogic {
                     nextEpisodeNumber = prev.nextEpisodeNumber ?: entry.nextEpisodeNumber,
                     nextReleaseEpochSec = prev.nextReleaseEpochSec ?: entry.nextReleaseEpochSec,
                 )
+                indexByCompositeKey[compositeKey] = existingIdx
+                indexByCompositeKey[combinedItem.compositeKey] = existingIdx
                 strongCanonicalOrNull(combinedItem, canonicalByProviderKey)?.let { indexByStrongKey[it] = existingIdx }
             } else {
                 val idx = merged.size
                 merged.add(entry)
+                indexByCompositeKey[compositeKey] = idx
                 if (strongKey != null) indexByStrongKey[strongKey] = idx
                 if (titleKey != null) indexByTitleKey[titleKey] = idx
                 if (origKey != null) indexByTitleKey[origKey] = idx

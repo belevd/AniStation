@@ -2,10 +2,8 @@ package com.anistation.tv.ui.components
 
 import android.view.KeyEvent
 import android.view.ViewConfiguration
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,7 +58,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.BringIntoViewSpec
-import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -113,6 +110,7 @@ private val ChipShape = RoundedCornerShape(999.dp)
 private val PosterShape = RoundedCornerShape(14.dp)
 private val BadgeShape = RoundedCornerShape(6.dp)
 private val CwCardShape = RoundedCornerShape(16.dp)
+private val ProgressPillShape = RoundedCornerShape(999.dp)
 
 private val CoverFallbackGradient = Brush.linearGradient(
     colors = listOf(AniColors.BgCard, AniColors.BgSurface),
@@ -139,7 +137,10 @@ class TvEdgeBringIntoViewSpec(
         size: Float,
         containerSize: Float,
     ): Float {
-        if (containerSize <= 0f || size >= containerSize) return offset
+        if (containerSize <= 0f) return offset
+        if (size >= containerSize) {
+            return if (offset <= 0f && offset + size >= containerSize) 0f else offset
+        }
         val trailingEdge = offset + size
         val maxMargin = ((containerSize - size) / 2f).coerceAtLeast(0f)
         val safeStart = leadingMarginPx.coerceAtMost(maxMargin)
@@ -178,8 +179,18 @@ fun AnimeCoverImage(
     contentScale: ContentScale = ContentScale.Crop,
     targetWidth: Dp = 180.dp,
     targetHeight: Dp = 260.dp,
+    showFallbackTitle: Boolean = true,
 ) {
     val accent = providerBadgeColor(providerId)
+    val placeholderGradient = remember(accent) {
+        Brush.verticalGradient(
+            colors = listOf(
+                accent.copy(alpha = 0.28f),
+                AniColors.BgCard,
+                AniColors.BgSurface,
+            ),
+        )
+    }
     val context = LocalContext.current
     val density = LocalDensity.current
     val widthPx = remember(density, targetWidth) { with(density) { targetWidth.roundToPx() }.coerceAtLeast(64) }
@@ -218,15 +229,7 @@ fun AnimeCoverImage(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                accent.copy(alpha = 0.28f),
-                                AniColors.BgCard,
-                                AniColors.BgSurface,
-                            ),
-                        ),
-                    ),
+                    .background(placeholderGradient),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
@@ -242,7 +245,7 @@ fun AnimeCoverImage(
                         tint = accent.copy(alpha = 0.78f),
                         modifier = Modifier.size(30.dp),
                     )
-                    if (title.isNotBlank()) {
+                    if (showFallbackTitle && title.isNotBlank()) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = title,
@@ -279,9 +282,11 @@ fun TvActionButton(
         label = "btnScale",
     )
 
+    val latestOnFocused by rememberUpdatedState(onFocused)
+
     LaunchedEffect(focused) {
         if (focused) {
-            onFocused?.invoke()
+            latestOnFocused?.invoke()
         }
     }
 
@@ -352,6 +357,7 @@ fun TvActionButton(
                 color = contentColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
             if (selected && !text.startsWith("✓")) {
                 Spacer(Modifier.width(6.dp))
@@ -386,9 +392,11 @@ fun TvIconActionButton(
         label = "iconBtnScale",
     )
 
+    val latestOnFocused by rememberUpdatedState(onFocused)
+
     LaunchedEffect(focused) {
         if (focused) {
-            onFocused?.invoke()
+            latestOnFocused?.invoke()
         }
     }
 
@@ -514,6 +522,14 @@ fun TvChip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (leadingDotColor != null && selected && !text.startsWith("✓")) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = null,
+                    tint = if (focused) Color.White else accentColor,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
     }
 }
@@ -527,6 +543,7 @@ fun AnimePosterCard(
     newEpisodesCount: Int = 0,
     showProviderBadge: Boolean = false,
     reasonCaption: String? = null,
+    reserveReasonCaptionSpace: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onFocused: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
@@ -534,20 +551,27 @@ fun AnimePosterCard(
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val scaleState = animateFloatAsState(if (focused) 1.045f else 1f, tween(110), label = "posterScale")
+    val latestOnFocused by rememberUpdatedState(onFocused)
     val ratingText = remember(item.rating) {
         item.rating?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f", it) }
     }
     val bottomMeta = remember(item.year, item.status) {
+        val normalizedStatus = item.status
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.replaceFirstChar { ch ->
+                if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
+            }
         listOfNotNull(
             item.year?.toString(),
-            item.status?.takeIf { it.isNotBlank() },
+            normalizedStatus,
         ).joinToString(" • ")
     }
 
     LaunchedEffect(focused) {
-        if (focused && onFocused != null) {
+        if (focused && latestOnFocused != null) {
             delay(320)
-            onFocused.invoke()
+            latestOnFocused?.invoke()
         }
     }
 
@@ -580,10 +604,20 @@ fun AnimePosterCard(
                 .aspectRatio(0.70f)
                 .clip(PosterShape)
                 .background(AniColors.BgCard)
-                .border(
-                    width = 2.dp,
-                    color = if (focused) AniColors.FocusCoralStart else AniColors.BorderSubtle,
-                    shape = PosterShape,
+                .then(
+                    if (focused) {
+                        Modifier.border(
+                            width = 2.5.dp,
+                            brush = AniColors.FocusCoralBrush,
+                            shape = PosterShape,
+                        )
+                    } else {
+                        Modifier.border(
+                            width = 2.5.dp,
+                            color = AniColors.BorderSubtle,
+                            shape = PosterShape,
+                        )
+                    },
                 ),
         ) {
             AnimeCoverImage(
@@ -617,7 +651,7 @@ fun AnimePosterCard(
                 ) {
                     Text(
                         text = providerShortName(item.providerId),
-                        fontSize = 9.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
                     )
@@ -644,44 +678,53 @@ fun AnimePosterCard(
                     Spacer(Modifier.width(2.dp))
                     Text(
                         text = ratingText,
-                        fontSize = 10.sp,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                     )
                 }
             }
 
-            // Year / Status bottom-left
-            if (bottomMeta.isNotBlank()) {
-                Text(
-                    text = bottomMeta,
-                    fontSize = 10.sp,
-                    color = Color(0xFFE2E8F0),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            // Year / Status + New Episodes bottom bar (shared Row so they never collide)
+            if (bottomMeta.isNotBlank() || newEpisodesCount > 0) {
+                Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
+                        .fillMaxWidth()
                         .padding(horizontal = 8.dp, vertical = 6.dp),
-                )
-            }
-
-            if (newEpisodesCount > 0) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .clip(BadgeShape)
-                        .background(AniColors.AccentEmerald)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "+$newEpisodesCount нов.",
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = AniColors.BgObsidian,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
+                    if (bottomMeta.isNotBlank()) {
+                        Text(
+                            text = bottomMeta,
+                            fontSize = 10.5.sp,
+                            color = Color(0xFFE2E8F0),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+
+                    if (newEpisodesCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(BadgeShape)
+                                .background(AniColors.AccentEmerald)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "+$newEpisodesCount нов.",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = AniColors.BgObsidian,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -696,10 +739,10 @@ fun AnimePosterCard(
             overflow = TextOverflow.Ellipsis,
             lineHeight = 17.sp,
         )
-        if (!reasonCaption.isNullOrBlank()) {
+        if (reserveReasonCaptionSpace || !reasonCaption.isNullOrBlank()) {
             Spacer(Modifier.height(3.dp))
             Text(
-                text = reasonCaption,
+                text = reasonCaption.orEmpty(),
                 fontSize = 11.sp,
                 color = if (focused) AniColors.FocusCoralEnd else AniColors.TextMuted,
                 minLines = 1,
@@ -730,115 +773,138 @@ fun Modifier.tvLongClickable(
     interactionSource: MutableInteractionSource? = null,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
-): Modifier = composed {
-    val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
-    if (onLongClick == null) {
-        return@composed Modifier.clickable(
-            interactionSource = resolvedInteractionSource,
+): Modifier {
+    if (onLongClick == null && interactionSource != null) {
+        return this.clickable(
+            interactionSource = interactionSource,
             indication = null,
             onClick = onClick,
         )
     }
-
-    val scope = rememberCoroutineScope()
-    val latestOnClick by rememberUpdatedState(onClick)
-    val latestOnLongClick by rememberUpdatedState(onLongClick)
-    val longPressTimeoutMs = remember { ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(100L) }
-
-    var longPressJob by remember { mutableStateOf<Job?>(null) }
-    var activeSelectKeyCode by remember { mutableStateOf<Int?>(null) }
-    var suppressNextKeyUpForKeyCode by remember { mutableStateOf<Int?>(null) }
-
-    fun cancelPendingLongPress(clearSuppress: Boolean = false) {
-        longPressJob?.cancel()
-        longPressJob = null
-        activeSelectKeyCode = null
-        if (clearSuppress) {
-            suppressNextKeyUpForKeyCode = null
+    return composed {
+        val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
+        if (onLongClick == null) {
+            return@composed Modifier.clickable(
+                interactionSource = resolvedInteractionSource,
+                indication = null,
+                onClick = onClick,
+            )
         }
-    }
 
-    DisposableEffect(Unit) {
-        onDispose { cancelPendingLongPress(clearSuppress = true) }
-    }
+        val scope = rememberCoroutineScope()
+        val latestOnClick by rememberUpdatedState(onClick)
+        val latestOnLongClick by rememberUpdatedState(onLongClick)
+        val longPressTimeoutMs = remember { ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(100L) }
 
-    Modifier
-        .onFocusChanged { focusState ->
-            if (!focusState.isFocused) {
-                cancelPendingLongPress(clearSuppress = true)
+        var longPressJob by remember { mutableStateOf<Job?>(null) }
+        var activeSelectKeyCode by remember { mutableStateOf<Int?>(null) }
+        var suppressNextKeyUpForKeyCode by remember { mutableStateOf<Int?>(null) }
+
+        fun cancelPendingLongPress(clearSuppress: Boolean = false) {
+            longPressJob?.cancel()
+            longPressJob = null
+            activeSelectKeyCode = null
+            if (clearSuppress) {
+                suppressNextKeyUpForKeyCode = null
             }
         }
-        .onPreviewKeyEvent { event ->
-            val native = event.nativeKeyEvent
-            val code = native.keyCode
 
-            if (code == KeyEvent.KEYCODE_MENU) {
-                return@onPreviewKeyEvent if (event.type == KeyEventType.KeyDown && native.repeatCount == 0) {
-                    latestOnLongClick()
-                    true
-                } else {
-                    false
-                }
-            }
+        DisposableEffect(Unit) {
+            onDispose { cancelPendingLongPress(clearSuppress = true) }
+        }
 
-            if (!isTvSelectKeyCode(code)) {
-                return@onPreviewKeyEvent false
-            }
-
-            when (event.type) {
-                KeyEventType.KeyDown -> {
-                    if (native.isLongPress || native.repeatCount > 0) {
-                        if (suppressNextKeyUpForKeyCode != code) {
-                            longPressJob?.cancel()
-                            longPressJob = null
-                            activeSelectKeyCode = null
-                            suppressNextKeyUpForKeyCode = code
-                            latestOnLongClick()
-                        }
-                        return@onPreviewKeyEvent true
-                    }
-
+        Modifier
+            .onFocusChanged { focusState ->
+                if (!focusState.isFocused) {
                     cancelPendingLongPress(clearSuppress = true)
-                    activeSelectKeyCode = code
-                    longPressJob = scope.launch {
-                        delay(longPressTimeoutMs)
-                        if (activeSelectKeyCode == code && suppressNextKeyUpForKeyCode != code) {
-                            suppressNextKeyUpForKeyCode = code
-                            activeSelectKeyCode = null
-                            longPressJob = null
-                            latestOnLongClick()
-                        }
-                    }
-                    true
                 }
+            }
+            .onPreviewKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                val code = native.keyCode
 
-                KeyEventType.KeyUp -> {
-                    longPressJob?.cancel()
-                    longPressJob = null
-                    when {
-                        suppressNextKeyUpForKeyCode == code -> {
-                            suppressNextKeyUpForKeyCode = null
-                            activeSelectKeyCode = null
+                if (code == KeyEvent.KEYCODE_MENU) {
+                    return@onPreviewKeyEvent when (event.type) {
+                        KeyEventType.KeyDown -> {
+                            if (native.repeatCount == 0) {
+                                suppressNextKeyUpForKeyCode = code
+                                latestOnLongClick()
+                            }
                             true
                         }
-                        activeSelectKeyCode == code -> {
-                            activeSelectKeyCode = null
-                            latestOnClick()
-                            true
+
+                        KeyEventType.KeyUp -> {
+                            if (suppressNextKeyUpForKeyCode == code) {
+                                suppressNextKeyUpForKeyCode = null
+                                true
+                            } else {
+                                false
+                            }
                         }
+
                         else -> false
                     }
                 }
 
-                else -> false
+                if (!isTvSelectKeyCode(code)) {
+                    return@onPreviewKeyEvent false
+                }
+
+                when (event.type) {
+                    KeyEventType.KeyDown -> {
+                        if (native.isLongPress || native.repeatCount > 0) {
+                            if (suppressNextKeyUpForKeyCode != code) {
+                                longPressJob?.cancel()
+                                longPressJob = null
+                                activeSelectKeyCode = null
+                                suppressNextKeyUpForKeyCode = code
+                                latestOnLongClick()
+                            }
+                            return@onPreviewKeyEvent true
+                        }
+
+                        cancelPendingLongPress(clearSuppress = true)
+                        activeSelectKeyCode = code
+                        longPressJob = scope.launch {
+                            delay(longPressTimeoutMs)
+                            if (activeSelectKeyCode == code && suppressNextKeyUpForKeyCode != code) {
+                                suppressNextKeyUpForKeyCode = code
+                                activeSelectKeyCode = null
+                                longPressJob = null
+                                latestOnLongClick()
+                            }
+                        }
+                        true
+                    }
+
+                    KeyEventType.KeyUp -> {
+                        longPressJob?.cancel()
+                        longPressJob = null
+                        when {
+                            suppressNextKeyUpForKeyCode == code -> {
+                                suppressNextKeyUpForKeyCode = null
+                                activeSelectKeyCode = null
+                                true
+                            }
+                            activeSelectKeyCode == code -> {
+                                activeSelectKeyCode = null
+                                latestOnClick()
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+
+                    else -> false
+                }
             }
-        }
-        .combinedClickable(
-            interactionSource = resolvedInteractionSource,
-            indication = null,
-            onClick = onClick,
-            onLongClick = onLongClick,
-        )
+            .combinedClickable(
+                interactionSource = resolvedInteractionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+    }
 }
 
 /**
@@ -899,12 +965,18 @@ fun ContinueWatchingCard(
     Box(
         modifier = modifier
             .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
-            .height(156.dp)
+            .height(168.dp)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .tvLongClickable(
-                interactionSource = interactionSource,
-                onClick = onClick,
-                onLongClick = onLongClick,
+            .then(
+                if (onLongClick != null) {
+                    Modifier.tvLongClickable(
+                        interactionSource = interactionSource,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                    )
+                } else {
+                    Modifier.clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+                },
             )
             .graphicsLayer {
                 val s = scaleState.value
@@ -925,7 +997,8 @@ fun ContinueWatchingCard(
             providerId = entry.providerId,
             contentScale = ContentScale.Crop,
             targetWidth = cardWidth ?: 276.dp,
-            targetHeight = 156.dp,
+            targetHeight = 168.dp,
+            showFallbackTitle = false,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -935,136 +1008,143 @@ fun ContinueWatchingCard(
                 .background(CwOverlayGradient),
         )
 
-        // Top badges
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (showProviderBadge) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(providerBadgeColor(entry.providerId))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = providerShortName(entry.providerId),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-            }
-
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top badges
             Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 10.dp, top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (entry.newEpisodesCount > 0) {
+                if (showProviderBadge) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(AniColors.AccentEmerald)
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                            .clip(BadgeShape)
+                            .background(providerBadgeColor(entry.providerId))
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
                     ) {
                         Text(
-                            text = "+${entry.newEpisodesCount} нов.",
-                            fontSize = 10.sp,
+                            text = providerShortName(entry.providerId),
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = AniColors.BgObsidian,
+                            color = Color.White,
                             maxLines = 1,
                             softWrap = false,
                         )
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xCC090B12))
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val label = if (entry.isCompleted) {
-                        "Серия ${entry.lastEpisodeNumber} • Досмотрено"
-                    } else {
-                        "Серия ${entry.lastEpisodeNumber} • ${formatTimeMs(entry.positionMs)}"
+                    if (entry.newEpisodesCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .clip(BadgeShape)
+                                .background(AniColors.AccentEmerald)
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = "+${entry.newEpisodesCount} нов.",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = AniColors.BgObsidian,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(BadgeShape)
+                            .background(Color(0xCC090B12))
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                    ) {
+                        val label = if (entry.isCompleted) {
+                            "Серия ${entry.lastEpisodeNumber} • Досмотрено"
+                        } else {
+                            "Серия ${entry.lastEpisodeNumber} • ${formatTimeMs(entry.positionMs)}"
+                        }
+                        Text(
+                            text = label,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AniColors.AccentGold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            // Middle slot for play indicator when focused (never overlaps top badges or bottom title)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (focused) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(AniColors.FocusCoralBrush),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Продолжить",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            }
+
+            // Bottom info + progress bar
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+            ) {
+                Text(
+                    text = entry.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (entry.lastTranslationName.isNotBlank()) {
                     Text(
-                        text = label,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = AniColors.AccentGold,
+                        text = entry.lastTranslationName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0xFFCBD5E1),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-        }
-
-        // Play indicator when focused
-        if (focused) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(AniColors.FocusCoralBrush),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Продолжить",
-                    tint = Color.White,
-                    modifier = Modifier.size(28.dp),
-                )
-            }
-        }
-
-        // Bottom info + progress bar
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(12.dp),
-        ) {
-            Text(
-                text = entry.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (entry.lastTranslationName.isNotBlank()) {
-                Text(
-                    text = entry.lastTranslationName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFCBD5E1),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White.copy(alpha = 0.25f)),
-            ) {
+                Spacer(Modifier.height(8.dp))
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(entry.progressFraction.coerceAtLeast(0.03f))
+                        .fillMaxWidth()
                         .height(4.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(AniColors.AccentCoral),
-                )
+                        .clip(ProgressPillShape)
+                        .background(Color.White.copy(alpha = 0.25f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(entry.progressFraction.coerceAtLeast(0.03f))
+                            .height(4.dp)
+                            .clip(ProgressPillShape)
+                            .background(AniColors.AccentCoral),
+                    )
+                }
             }
         }
     }

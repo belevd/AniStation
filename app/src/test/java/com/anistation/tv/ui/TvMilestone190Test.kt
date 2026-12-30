@@ -74,6 +74,8 @@ class TvMilestone190Test {
     @After
     fun tearDown() {
         runCatching { composeRule.activityRule.scenario.moveToState(Lifecycle.State.DESTROYED) }
+        runCatching { androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().waitForIdleSync() }
+        Thread.sleep(60)
         harness.close()
     }
 

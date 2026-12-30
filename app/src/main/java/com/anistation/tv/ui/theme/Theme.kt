@@ -39,7 +39,7 @@ object AniColors {
 
     val TextPrimary = Color(0xFFF8FAFC)
     val TextSecondary = Color(0xFF94A3B8)
-    val TextMuted = Color(0xFF64748B)
+    val TextMuted = Color(0xFF7D8DA6)
 }
 
 private val DarkScheme = darkColorScheme(
@@ -47,12 +47,17 @@ private val DarkScheme = darkColorScheme(
     onPrimary = Color.White,
     secondary = AniColors.AccentCyan,
     onSecondary = Color.Black,
+    error = Color(0xFFEF4444),
+    onError = Color.White,
     background = AniColors.BgObsidian,
     onBackground = AniColors.TextPrimary,
     surface = AniColors.BgSurface,
     onSurface = AniColors.TextPrimary,
     surfaceVariant = AniColors.BgCard,
     onSurfaceVariant = AniColors.TextSecondary,
+    surfaceContainerLow = AniColors.BgSurface,
+    surfaceContainer = AniColors.BgCard,
+    surfaceContainerHigh = AniColors.BgCardFocused,
     outline = AniColors.BorderSubtle,
 )
 
@@ -76,9 +81,21 @@ private val AniTypography = Typography(
         fontWeight = FontWeight.Bold,
         color = AniColors.TextPrimary,
     ),
+    titleLarge = TextStyle(
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
+        fontWeight = FontWeight.Bold,
+        color = AniColors.TextPrimary,
+    ),
     titleMedium = TextStyle(
         fontSize = 16.sp,
         lineHeight = 22.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = AniColors.TextPrimary,
+    ),
+    titleSmall = TextStyle(
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold,
         color = AniColors.TextPrimary,
     ),
@@ -94,9 +111,21 @@ private val AniTypography = Typography(
         fontWeight = FontWeight.Normal,
         color = AniColors.TextSecondary,
     ),
+    bodySmall = TextStyle(
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Normal,
+        color = AniColors.TextSecondary,
+    ),
     labelLarge = TextStyle(
         fontSize = 14.sp,
         lineHeight = 18.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = AniColors.TextPrimary,
+    ),
+    labelMedium = TextStyle(
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
         fontWeight = FontWeight.SemiBold,
         color = AniColors.TextPrimary,
     ),

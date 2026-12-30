@@ -973,5 +973,45 @@ class PlayerLogicTest {
         assertEquals("WebView (iframe)", PlayerLogic.formatPlayerExtractor("Kodik", isWebViewFallback = true, isDash = false, isHls = true))
     }
 
+    @Test
+    fun computeSubtitleBottomPaddingFraction_liftsSubtitlesAboveActiveHud() {
+        assertEquals(
+            0.08f,
+            PlayerLogic.computeSubtitleBottomPaddingFraction(
+                showControls = false,
+                isTimelineFocused = false,
+                isQuickSeekVisible = false,
+            ),
+            0.0001f,
+        )
+        assertEquals(
+            0.24f,
+            PlayerLogic.computeSubtitleBottomPaddingFraction(
+                showControls = false,
+                isTimelineFocused = false,
+                isQuickSeekVisible = true,
+            ),
+            0.0001f,
+        )
+        assertEquals(
+            0.32f,
+            PlayerLogic.computeSubtitleBottomPaddingFraction(
+                showControls = true,
+                isTimelineFocused = false,
+                isQuickSeekVisible = false,
+            ),
+            0.0001f,
+        )
+        assertEquals(
+            0.48f,
+            PlayerLogic.computeSubtitleBottomPaddingFraction(
+                showControls = true,
+                isTimelineFocused = true,
+                isQuickSeekVisible = false,
+            ),
+            0.0001f,
+        )
+    }
+
     // endregion
 }
