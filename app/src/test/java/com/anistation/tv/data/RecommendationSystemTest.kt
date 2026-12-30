@@ -644,4 +644,47 @@ class RecommendationSystemTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun markingAnimeCompletedEvictsFromCacheAndRecomputesWithoutWaitingForTtl() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val frieren = AnimeItem(YummyAnimeProvider.ID, "frieren", "Фрирен", shikimoriId = 52991, year = 2023, rating = 9.3)
+        val apothecary = AnimeItem(YummyAnimeProvider.ID, "apothecary", "Монолог фармацевта", shikimoriId = 54492, year = 2024, rating = 8.9)
+        val violet = AnimeItem(YummyAnimeProvider.ID, "violet", "Вайолет Эвергарден", shikimoriId = 33352, year = 2018, rating = 8.7)
+
+        val yummyProvider = object : AnimeProvider by FakeAnimeProvider(id = YummyAnimeProvider.ID, displayName = "YummyAnime") {
+            override suspend fun getRecommendations(animeId: String): List<AnimeItem> = when (animeId) {
+                "frieren" -> listOf(apothecary)
+                "apothecary" -> listOf(violet)
+                else -> emptyList()
+            }
+        }
+
+        TestTvHarness(context).use { harness ->
+            val repo = AnimeRepository(
+                registry = ProviderRegistry(listOf(yummyProvider)),
+                db = harness.database,
+                settingsStore = harness.settingsStore,
+            )
+
+            // 1. User marks Frieren as COMPLETED -> initial cache recommends Apothecary
+            repo.setAnimeListStatus(frieren, WatchListType.COMPLETED)
+            val initialRecs = repo.refreshRecommendations(force = false)
+            assertEquals(listOf("shiki:54492"), initialRecs.map { it.canonicalId })
+
+            // 2. Moments later (well within 6h TTL), user marks Apothecary as COMPLETED!
+            Thread.sleep(10)
+            repo.setAnimeListStatus(apothecary, WatchListType.COMPLETED)
+
+            // Apothecary must be immediately evicted from cached flow
+            assertFalse(
+                "Newly completed anime must vanish from recommendations cache immediately",
+                repo.recommendationsFlow.first().any { it.canonicalId == "shiki:54492" },
+            )
+
+            // Even with force = false, engine detects taste mutation > computedAtMs and recomputes -> Violet!
+            val updatedRecs = repo.refreshRecommendations(force = false)
+            assertEquals(listOf("shiki:33352"), updatedRecs.map { it.canonicalId })
+        }
+    }
 }
