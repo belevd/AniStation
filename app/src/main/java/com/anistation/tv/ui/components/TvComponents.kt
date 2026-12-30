@@ -310,12 +310,7 @@ fun TvActionButton(
     )
 
     val latestOnFocused by rememberUpdatedState(onFocused)
-
-    LaunchedEffect(focused) {
-        if (focused) {
-            latestOnFocused?.invoke()
-        }
-    }
+    val wasFocusedRef = remember { BooleanArray(1) }
 
     val idleBg = when {
         muted -> AniColors.GlassSurfaceMuted
@@ -344,8 +339,22 @@ fun TvActionButton(
     }
 
     // Single focus target (.clickable only) placed before graphicsLayer so BringIntoView bounds stay invariant.
+    // Observe focus synchronously via onFocusChanged so parent action captions update in the same frame without flickering.
     Box(
         modifier = modifier
+            .then(
+                if (onFocused != null) {
+                    Modifier.onFocusChanged { state ->
+                        val isNowFocused = state.isFocused
+                        if (isNowFocused && !wasFocusedRef[0]) {
+                            latestOnFocused?.invoke()
+                        }
+                        wasFocusedRef[0] = isNowFocused
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
@@ -420,12 +429,7 @@ fun TvIconActionButton(
     )
 
     val latestOnFocused by rememberUpdatedState(onFocused)
-
-    LaunchedEffect(focused) {
-        if (focused) {
-            latestOnFocused?.invoke()
-        }
-    }
+    val wasFocusedRef = remember { BooleanArray(1) }
 
     val idleBg = when {
         muted -> AniColors.GlassSurfaceMuted
@@ -447,6 +451,19 @@ fun TvIconActionButton(
     Box(
         modifier = modifier
             .size(size)
+            .then(
+                if (onFocused != null) {
+                    Modifier.onFocusChanged { state ->
+                        val isNowFocused = state.isFocused
+                        if (isNowFocused && !wasFocusedRef[0]) {
+                            latestOnFocused?.invoke()
+                        }
+                        wasFocusedRef[0] = isNowFocused
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .graphicsLayer {
                 val s = scaleState.value
