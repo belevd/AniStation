@@ -40,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -47,6 +48,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,8 +61,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
+import com.anistation.tv.data.remote.GitHubUpdateChecker
 import com.anistation.tv.player.AnimePlayerScreen
 import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.ui.navigation.NavigationStateStore
@@ -74,9 +80,12 @@ import com.anistation.tv.ui.screens.ScheduleScreen
 import com.anistation.tv.ui.screens.SearchScreen
 import com.anistation.tv.ui.theme.AniColors
 import com.anistation.tv.ui.theme.AniStationTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 private enum class NavSection(val label: String, val icon: ImageVector) {
     HOME("Главная", Icons.Rounded.Home),
@@ -159,8 +168,33 @@ internal fun AniStationRoot(
     }
     val hasUpdateBadge = availableUpdate != null
 
-    LaunchedEffect(Unit) {
-        repository.checkAppUpdateOnStartup(BuildConfig.VERSION_NAME)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val updateCheckScope = rememberCoroutineScope()
+
+    LaunchedEffect(settings.autoCheckUpdates) {
+        if (!settings.autoCheckUpdates) return@LaunchedEffect
+        repository.checkAppUpdateIfDue(BuildConfig.VERSION_NAME)
+        while (isActive) {
+            delay(GitHubUpdateChecker.AUTO_CHECK_INTERVAL_MS)
+            repository.checkAppUpdateIfDue(BuildConfig.VERSION_NAME)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, settings.autoCheckUpdates) {
+        if (!settings.autoCheckUpdates) {
+            return@DisposableEffect onDispose {}
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                updateCheckScope.launch {
+                    repository.checkAppUpdateIfDue(BuildConfig.VERSION_NAME)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     val navState = remember { NavigationStateStore() }

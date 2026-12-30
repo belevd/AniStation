@@ -42,7 +42,7 @@ private data class CachedReleaseSnapshot(
 
 object GitHubUpdateChecker {
 
-    const val AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    const val AUTO_CHECK_INTERVAL_MS = 60L * 60L * 1000L
 
     private const val PRIVATE_OR_UNAVAILABLE_MESSAGE =
         "Репозиторий приватный или релизы недоступны напрямую — используйте загрузку APK по Wi-Fi ниже."
@@ -53,8 +53,10 @@ object GitHubUpdateChecker {
         autoCheckEnabled: Boolean,
         lastCheckAtMs: Long,
         nowMs: Long,
+        isAppStartup: Boolean = false,
     ): Boolean {
         if (!autoCheckEnabled) return false
+        if (isAppStartup) return true
         if (lastCheckAtMs <= 0L || nowMs < lastCheckAtMs) return true
         return (nowMs - lastCheckAtMs) >= AUTO_CHECK_INTERVAL_MS
     }
@@ -176,13 +178,56 @@ object GitHubUpdateChecker {
                     )
                 }
 
-                Result.success(parseReleaseJson(rawBody, currentVersion, repoSlug))
+                val parsed = parseReleaseJson(rawBody, currentVersion, repoSlug)
+                val enriched = if (ReleaseNotesFormatter.hasMeaningfulNotes(parsed.notes)) {
+                    parsed
+                } else {
+                    val changelogFallback = fetchChangelogSection(
+                        client = client,
+                        repoSlug = repoSlug,
+                        tagName = parsed.latestTag,
+                        version = parsed.latestVersion,
+                        userAgent = "AniStationTV/${currentVersion.ifBlank { "1.4" }}",
+                    )
+                    if (!changelogFallback.isNullOrBlank()) {
+                        parsed.copy(notes = changelogFallback)
+                    } else {
+                        parsed
+                    }
+                }
+                Result.success(enriched)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private fun fetchChangelogSection(
+        client: okhttp3.OkHttpClient,
+        repoSlug: String,
+        tagName: String,
+        version: String,
+        userAgent: String,
+    ): String? {
+        if (tagName.isBlank() || version.isBlank()) return null
+        val shortClient = client.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(8, TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder()
+            .url("https://raw.githubusercontent.com/$repoSlug/$tagName/CHANGELOG.md")
+            .header("User-Agent", userAgent)
+            .get()
+            .build()
+        return runCatching {
+            shortClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use null
+                val rawChangelog = response.body?.string().orEmpty()
+                ReleaseNotesFormatter.extractVersionSectionFromChangelog(rawChangelog, version)
+            }
+        }.getOrNull()
     }
 
     suspend fun downloadApk(

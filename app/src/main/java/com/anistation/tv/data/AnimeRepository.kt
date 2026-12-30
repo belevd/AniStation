@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
@@ -116,6 +117,11 @@ class AnimeRepository(
 
     @Volatile
     private var startupUpdateCheckedThisSession: Boolean = false
+
+    @Volatile
+    private var lastSilentUpdateAttemptMs: Long = 0L
+
+    private val updateCheckMutex = Mutex()
 
     val settingsFlow: Flow<AppSettings> = settingsStore.settingsFlow
 
@@ -806,18 +812,36 @@ class AnimeRepository(
     suspend fun checkAppUpdateOnStartup(
         currentVersion: String,
         nowMs: Long = System.currentTimeMillis(),
+    ): ReleaseUpdateInfo? = checkAppUpdateIfDue(currentVersion = currentVersion, nowMs = nowMs)
+
+    suspend fun checkAppUpdateIfDue(
+        currentVersion: String,
+        nowMs: Long = System.currentTimeMillis(),
     ): ReleaseUpdateInfo? {
-        if (startupUpdateCheckedThisSession) return null
-        val settings = settingsStore.current()
-        if (!GitHubUpdateChecker.shouldRunSilentCheck(settings.autoCheckUpdates, settings.lastUpdateCheckAtMs, nowMs)) {
-            return null
+        if (!updateCheckMutex.tryLock()) return null
+        try {
+            val settings = settingsStore.current()
+            val isAppStartup = !startupUpdateCheckedThisSession
+            val effectiveLastCheckMs = maxOf(settings.lastUpdateCheckAtMs, lastSilentUpdateAttemptMs)
+            if (!GitHubUpdateChecker.shouldRunSilentCheck(
+                    autoCheckEnabled = settings.autoCheckUpdates,
+                    lastCheckAtMs = effectiveLastCheckMs,
+                    nowMs = nowMs,
+                    isAppStartup = isAppStartup,
+                )
+            ) {
+                return null
+            }
+            startupUpdateCheckedThisSession = true
+            lastSilentUpdateAttemptMs = nowMs
+            val result = runCatching { checkLatestRelease(currentVersion) }
+                .getOrElse { return null }
+            val info = result.getOrNull() ?: return null
+            settingsStore.saveUpdateCheckResult(nowMs, info)
+            return info.takeIf { it.hasUpdate }
+        } finally {
+            updateCheckMutex.unlock()
         }
-        startupUpdateCheckedThisSession = true
-        val result = runCatching { checkLatestRelease(currentVersion) }
-            .getOrElse { return null }
-        val info = result.getOrNull() ?: return null
-        settingsStore.saveUpdateCheckResult(nowMs, info)
-        return info.takeIf { it.hasUpdate }
     }
 
     suspend fun checkLatestReleaseAndCache(
@@ -826,6 +850,8 @@ class AnimeRepository(
     ): Result<ReleaseUpdateInfo> {
         val result = checkLatestRelease(currentVersion)
         result.onSuccess { info ->
+            startupUpdateCheckedThisSession = true
+            lastSilentUpdateAttemptMs = nowMs
             settingsStore.saveUpdateCheckResult(nowMs, info)
         }
         return result

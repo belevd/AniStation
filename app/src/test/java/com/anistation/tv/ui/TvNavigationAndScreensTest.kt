@@ -943,6 +943,143 @@ class TvNavigationAndScreensTest {
     }
 
     @Test
+    fun repositoryUpdateCheckRunsOnStartupAndThenHourly() {
+        val oneHourMs = 60L * 60L * 1000L
+        val t0 = 1_700_000_000_000L
+        harness.latestReleaseResult = Result.success(
+            ReleaseUpdateInfo(
+                latestTag = "v9.9.1",
+                latestVersion = "9.9.1",
+                hasUpdate = true,
+                releaseUrl = "https://github.com/belevd/AniStation/releases/tag/v9.9.1",
+                notes = "### Added\n- **Hourly check**: works",
+                apkDownloadUrl = "https://github.com/belevd/AniStation/releases/download/v9.9.1/AniStation-v9.9.1.apk",
+                apkFileName = "AniStation-v9.9.1.apk",
+                apkSizeBytes = 12_000_000L,
+            ),
+        )
+
+        runBlocking {
+            // Even if a previous session checked 5 minutes ago, a fresh startup check runs immediately
+            harness.settingsStore.saveUpdateCheckResult(t0 - 5L * 60L * 1000L, null)
+            val first = harness.repository.checkAppUpdateIfDue("1.11.4", nowMs = t0)
+            assertEquals("v9.9.1", first?.latestTag)
+
+            // Within the same session before 1 hour elapses, silent check is throttled
+            val tooEarly = harness.repository.checkAppUpdateIfDue("1.11.4", nowMs = t0 + oneHourMs - 1_000L)
+            assertNull(tooEarly)
+
+            // Once 1 hour has passed, silent check runs again and picks up newer releases
+            harness.latestReleaseResult = Result.success(
+                ReleaseUpdateInfo(
+                    latestTag = "v9.9.2",
+                    latestVersion = "9.9.2",
+                    hasUpdate = true,
+                    releaseUrl = "https://github.com/belevd/AniStation/releases/tag/v9.9.2",
+                    notes = "### Fixed\n- **Fresh hourly release**",
+                ),
+            )
+            val hourly = harness.repository.checkAppUpdateIfDue("1.11.4", nowMs = t0 + oneHourMs)
+            assertEquals("v9.9.2", hourly?.latestTag)
+        }
+    }
+
+    @Test
+    fun updateCardFormatsMarkdownCleanlyAndOpensFullReleaseNotesDialog() {
+        val update = ReleaseUpdateInfo(
+            latestTag = "v9.9.5",
+            latestVersion = "9.9.5",
+            hasUpdate = true,
+            releaseUrl = "https://github.com/belevd/AniStation/releases/tag/v9.9.5",
+            notes = """
+                ### Added
+                - **Автопроверка каждый час**: тихая проверка при старте и раз в час с настройкой `autoCheckUpdates`.
+                - **Читаемый список изменений**: форматированный текст без сырого Markdown.
+
+                ### Fixed
+                - **Убрана лишняя ссылка сравнения**: больше никакого мусора в карточке обновления.
+                - **Полный диалог списка изменений**: четвёртый пункт доступен в модальном окне.
+
+                **Full Changelog**: https://github.com/belevd/AniStation/compare/v9.9.4...v9.9.5
+            """.trimIndent(),
+            apkDownloadUrl = "https://github.com/belevd/AniStation/releases/download/v9.9.5/AniStation-v9.9.5.apk",
+            apkFileName = "AniStation-v9.9.5.apk",
+            apkSizeBytes = 16_000_000L,
+        )
+        val settingsState = SettingsTabState().apply {
+            selectedTab = SettingsTabSelection.UPDATES
+        }
+
+        composeRule.setContent {
+            AniStationTheme {
+                AccountSettingsScreen(
+                    repository = harness.repository,
+                    state = settingsState,
+                    initialAvailableUpdate = update,
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("updates_release_notes_preview").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Доступно обновление v9.9.5").assertIsDisplayed()
+        composeRule.onNodeWithText("Новое").assertIsDisplayed()
+        composeRule.onNodeWithText("Автопроверка каждый час", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Ещё изменений: +1", substring = true).assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Full Changelog", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("compare/v9.9.4", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("###", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithText("**", substring = true).fetchSemanticsNodes().isEmpty())
+
+        // Open full changelog dialog and verify all sections (including 4th item beyond preview) render cleanly
+        composeRule.onNodeWithTag("updates_release_notes_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("release_notes_dialog").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Что нового в v9.9.5").assertIsDisplayed()
+        composeRule.onNodeWithText("Полный диалог списка изменений", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("release_notes_dialog_close").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("release_notes_dialog").fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun updateCardHidesBoilerplateOnlyFullChangelogLinkWithCleanFallback() {
+        val update = ReleaseUpdateInfo(
+            latestTag = "v9.9.6",
+            latestVersion = "9.9.6",
+            hasUpdate = true,
+            releaseUrl = "https://github.com/belevd/AniStation/releases/tag/v9.9.6",
+            notes = "**Full Changelog**: https://github.com/belevd/AniStation/compare/v9.9.5...v9.9.6",
+            apkDownloadUrl = "https://github.com/belevd/AniStation/releases/download/v9.9.6/AniStation-v9.9.6.apk",
+            apkFileName = "AniStation-v9.9.6.apk",
+            apkSizeBytes = 15_000_000L,
+        )
+        val settingsState = SettingsTabState().apply {
+            selectedTab = SettingsTabSelection.UPDATES
+        }
+
+        composeRule.setContent {
+            AniStationTheme {
+                AccountSettingsScreen(
+                    repository = harness.repository,
+                    state = settingsState,
+                    initialAvailableUpdate = update,
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("updates_release_notes_preview").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Исправления ошибок и улучшения стабильности приложения.").assertIsDisplayed()
+        assertTrue(composeRule.onAllNodesWithText("Full Changelog", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("updates_release_notes_button").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
     fun libraryScreenDisplaysTabCountersSortsFiltersNewEpisodesAndPersistsState() {
         runBlocking {
             harness.database.watchHistoryDao().upsertAnimeWatchState(
