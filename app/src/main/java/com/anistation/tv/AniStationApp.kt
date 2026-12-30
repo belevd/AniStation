@@ -11,6 +11,7 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.anistation.tv.background.CfModelSyncScheduler
 import com.anistation.tv.background.OngoingEpisodeTrackerScheduler
+import com.anistation.tv.crash.CrashHandler
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppDatabase
 import com.anistation.tv.data.local.SettingsStore
@@ -43,6 +44,10 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        if (CrashHandler.isCrashProcess(this)) {
+            return
+        }
+        CrashHandler.install(this)
         val settingsStore = SettingsStore(this)
         val database = AppDatabase.build(this)
 

@@ -803,6 +803,11 @@ fun AnimePosterCard(
     }
 }
 
+internal fun isTvMenuKeyCode(keyCode: Int): Boolean =
+    keyCode == KeyEvent.KEYCODE_MENU ||
+        keyCode == KeyEvent.KEYCODE_TV_CONTENTS_MENU ||
+        keyCode == KeyEvent.KEYCODE_TV_MEDIA_CONTEXT_MENU
+
 private fun isTvSelectKeyCode(keyCode: Int): Boolean =
     keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
         keyCode == KeyEvent.KEYCODE_ENTER ||
@@ -872,7 +877,7 @@ fun Modifier.tvLongClickable(
                 val native = event.nativeKeyEvent
                 val code = native.keyCode
 
-                if (code == KeyEvent.KEYCODE_MENU) {
+                if (isTvMenuKeyCode(code)) {
                     return@onPreviewKeyEvent when (event.type) {
                         KeyEventType.KeyDown -> {
                             if (native.repeatCount == 0) {
