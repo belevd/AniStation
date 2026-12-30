@@ -4,6 +4,7 @@ import com.anistation.tv.data.remote.AniLibriaProvider
 import com.anistation.tv.data.remote.ShikimoriProvider
 import com.anistation.tv.data.remote.YummyAnimeProvider
 import com.anistation.tv.domain.provider.AnimeProvider
+import com.anistation.tv.player.DubbingPickerLogic
 
 /**
  * Pure domain logic for the seamless unified catalog & multi-source stream aggregation (ADR-0011 Stage 2).
@@ -298,45 +299,59 @@ object UnifiedCatalogLogic {
 
     /**
      * Merges primary and extra-provider episode groups cleanly without duplicates,
-     * preserving direct HLS / highest-quality streams at the top.
+     * deduplicating by canonical `(playerKey, studioBucketKey)` and keeping the fuller/direct HLS
+     * version whenever two providers supply the same player & dubbing (e.g., `AniLibria HLS` vs
+     * `Прямой HLS`, or `Плеер CVH` vs `CVH`).
      */
     fun mergeEpisodeGroups(
         primaryGroups: List<EpisodeGroup>,
         extraGroups: List<EpisodeGroup>,
     ): List<EpisodeGroup> {
         if (extraGroups.isEmpty()) return primaryGroups
-        val combined = mutableListOf<EpisodeGroup>()
+        val bySignature = linkedMapOf<String, EpisodeGroup>()
         val seenIds = mutableSetOf<String>()
-        val seenSignatures = mutableSetOf<String>()
 
-        fun addGroup(group: EpisodeGroup) {
+        fun addOrUpgradeGroup(group: EpisodeGroup) {
             if (group.episodes.isEmpty()) return
-            val sig = groupSignature(group)
-            if (group.id in seenIds || sig in seenSignatures) return
+            if (group.id in seenIds) return
             seenIds.add(group.id)
-            seenSignatures.add(sig)
-            combined.add(group)
+            val sig = groupSignature(group)
+            val existing = bySignature[sig]
+            if (existing == null) {
+                bySignature[sig] = group
+            } else {
+                val newDirect = group.episodes.any { it.directStreams.isNotEmpty() }
+                val oldDirect = existing.episodes.any { it.directStreams.isNotEmpty() }
+                val shouldReplace = when {
+                    group.episodes.size > existing.episodes.size -> true
+                    group.episodes.size < existing.episodes.size -> false
+                    newDirect && !oldDirect -> true
+                    else -> false
+                }
+                if (shouldReplace) {
+                    bySignature[sig] = group
+                }
+            }
         }
 
         // Prioritize direct HLS AniLibria groups when present alongside primary groups
         val directExtra = extraGroups.filter { it.sourceProviderId == AniLibriaProvider.ID }
         val otherExtra = extraGroups.filter { it.sourceProviderId != AniLibriaProvider.ID }
 
-        for (g in primaryGroups) addGroup(g)
-        for (g in directExtra) addGroup(g)
-        for (g in otherExtra) addGroup(g)
+        for (g in primaryGroups) addOrUpgradeGroup(g)
+        for (g in directExtra) addOrUpgradeGroup(g)
+        for (g in otherExtra) addOrUpgradeGroup(g)
 
         return YummyAnimeProvider.sortEpisodeGroupsForQuality(
-            groups = combined,
+            groups = bySignature.values.toList(),
             preferredQuality = 2160,
         )
     }
 
     private fun groupSignature(group: EpisodeGroup): String {
-        val normTrans = AnimeIdentityLogic.normalizeTitle(group.translationName)
-        val normPlayer = AnimeIdentityLogic.normalizeTitle(group.playerName)
-        val isDirectHls = group.episodes.any { it.directStreams.isNotEmpty() }
-        return "$normTrans|$normPlayer|$isDirectHls|${group.episodes.size}"
+        val playerKey = DubbingPickerLogic.canonicalPlayerKey(group.playerName)
+        val bucketKey = DubbingPickerLogic.bucketKeyFor(group.translationName)
+        return "$playerKey|$bucketKey"
     }
 
     private fun strongCanonicalOrNull(

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -660,6 +661,10 @@ internal fun PlayerSettingsDrawer(
     scrollState: ScrollState,
     settingsDrawerFocus: FocusRequester,
     settingsDubbingFocus: FocusRequester,
+    settingsStreamSourceFocus: FocusRequester? = null,
+    streamSourceSubtitle: String? = null,
+    hasMultipleStreamSources: Boolean = false,
+    onOpenStreamSource: (() -> Unit)? = null,
     settingsQualityFocus: FocusRequester,
     settingsVideoEnhanceFocus: FocusRequester,
     settingsAudioBoostFocus: FocusRequester,
@@ -728,10 +733,11 @@ internal fun PlayerSettingsDrawer(
                 if (hasMultipleGroups) {
                     PlayerSettingsRow(
                         icon = Icons.Rounded.RecordVoiceOver,
-                        title = "Озвучка и плеер",
+                        title = "Озвучка",
                         subtitle = dubbingSubtitle,
                         showChevron = true,
                         modifier = Modifier
+                            .testTag("player_settings_dubbing_row")
                             .focusRequester(settingsDubbingFocus)
                             .then(
                                 if (firstFocusTarget == "dubbing") {
@@ -741,6 +747,25 @@ internal fun PlayerSettingsDrawer(
                                 },
                             ),
                         onClick = onOpenDubbing,
+                    )
+                }
+
+                if (hasMultipleStreamSources && onOpenStreamSource != null && streamSourceSubtitle != null) {
+                    PlayerSettingsRow(
+                        icon = Icons.Rounded.Dns,
+                        title = "Источник потока",
+                        subtitle = streamSourceSubtitle,
+                        showChevron = true,
+                        modifier = Modifier
+                            .testTag("player_settings_stream_source_row")
+                            .then(
+                                if (settingsStreamSourceFocus != null) {
+                                    Modifier.focusRequester(settingsStreamSourceFocus)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                        onClick = onOpenStreamSource,
                     )
                 }
 
@@ -1227,14 +1252,93 @@ private fun PlayerEpisodeDrawerRow(
 }
 
 @Composable
+internal fun PlayerStreamSourceModal(
+    dubbingTitle: String,
+    sources: List<DubbingPlayerSourceOption>,
+    streamSourceMenuFocus: FocusRequester,
+    onSelectSource: (DubbingPlayerSourceOption) -> Unit,
+    onClose: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xB3000000)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(460.dp)
+                .heightIn(max = 520.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(AniColors.ModalFrostedBg)
+                .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(22.dp))
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Источник потока",
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                Text(
+                    text = dubbingTitle.ifBlank { "Текущая озвучка" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AniColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val firstFocusIdx = sources.indexOfFirst { it.isSelected }.takeIf { it >= 0 } ?: 0
+                sources.forEachIndexed { idx, source ->
+                    val badges = buildList {
+                        source.qualityBadge?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        if (source.isAutoRecommended) add("Авто")
+                        add("${source.episodeCount} сер.")
+                    }.joinToString(" • ")
+                    val label = "${source.playerLabel}  •  $badges"
+                    TvActionButton(
+                        text = label,
+                        selected = source.isSelected,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("stream_source_option_${source.playerKey}")
+                            .then(
+                                if (idx == firstFocusIdx) Modifier.focusRequester(streamSourceMenuFocus) else Modifier,
+                            ),
+                        onClick = { onSelectSource(source) },
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TvActionButton(
+                    text = "Закрыть",
+                    onClick = onClose,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun InPlayerDubbingDrawer(
     groups: List<EpisodeGroup>,
     activeGroupIndex: Int,
     savedFilter: DubbingFilterState,
     currentEpisode: EpisodeSource? = null,
+    affinityScores: Map<String, Int> = emptyMap(),
     onSelectType: (DubbingType) -> Unit,
     onSelectQuality: (DubbingQualityFilter) -> Unit,
-    onSelectPlayer: (String) -> Unit,
+    onSelectPlayer: (String) -> Unit = {},
     onResetFilters: () -> Unit,
     onSelectGroupIndex: (Int) -> Unit,
     onClose: () -> Unit,
@@ -1246,18 +1350,26 @@ internal fun InPlayerDubbingDrawer(
     val availableFilters = remember(groups, currentEpisode) {
         DubbingPickerLogic.computeAvailableFilters(groups, currentEpisode)
     }
+    val normalizedSaved = remember(savedFilter) {
+        savedFilter.copy(playerKey = DubbingPickerLogic.PLAYER_AUTO)
+    }
     var hasLocalOverride by remember(groups, currentEpisode) { mutableStateOf(false) }
     var filterState by remember(groups, currentEpisode) {
-        mutableStateOf(DubbingPickerLogic.resolveEffectiveFilter(groups, savedFilter, currentEpisode))
+        mutableStateOf(DubbingPickerLogic.resolveEffectiveFilter(groups, normalizedSaved, currentEpisode))
     }
-    LaunchedEffect(savedFilter, groups, currentEpisode) {
+    LaunchedEffect(normalizedSaved, groups, currentEpisode) {
         if (!hasLocalOverride) {
-            filterState = DubbingPickerLogic.resolveEffectiveFilter(groups, savedFilter, currentEpisode)
+            filterState = DubbingPickerLogic.resolveEffectiveFilter(groups, normalizedSaved, currentEpisode)
         }
     }
 
-    val entries = remember(groups, filterState, currentEpisode) {
-        DubbingPickerLogic.buildPickerEntries(groups, filterState, currentEpisode)
+    val entries = remember(groups, filterState, currentEpisode, affinityScores) {
+        DubbingPickerLogic.buildPickerEntries(
+            groups = groups,
+            filter = filterState,
+            requiredEpisode = currentEpisode,
+            affinityScores = affinityScores,
+        )
     }
     val selectedEntryIdx = remember(entries, safeActiveIndex) {
         entries.indexOfFirst { it.containsGroupIndex(safeActiveIndex) }
@@ -1318,28 +1430,28 @@ internal fun InPlayerDubbingDrawer(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Озвучка и плеер",
+                        text = "Озвучка",
                         style = MaterialTheme.typography.headlineSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     val subtitleCount = when {
                         epLabel != null && compatibleGroupCount < groups.size -> {
-                            if (filterState.isAutoPlayer && entries.size != compatibleGroupCount) {
-                                "Серия $epLabel • Показано: ${entries.size} (ист.: $compatibleGroupCount из ${groups.size})"
+                            if (entries.size != compatibleGroupCount) {
+                                "Серия $epLabel • Озвучек: ${entries.size} (ист.: $compatibleGroupCount из ${groups.size})"
                             } else {
                                 "Серия $epLabel • Доступно: ${entries.size} из ${groups.size}"
                             }
                         }
                         epLabel != null -> {
-                            if (filterState.isAutoPlayer && entries.size != compatibleGroupCount) {
-                                "Серия $epLabel • Показано: ${entries.size} (ист.: $compatibleGroupCount)"
+                            if (entries.size != compatibleGroupCount) {
+                                "Серия $epLabel • Озвучек: ${entries.size} (ист.: $compatibleGroupCount)"
                             } else {
                                 "Серия $epLabel • Всего: ${entries.size}"
                             }
                         }
-                        filterState.isAutoPlayer && entries.size != groups.size -> {
-                            "Показано: ${entries.size} (ист.: ${groups.size})"
+                        entries.size != groups.size -> {
+                            "Озвучек: ${entries.size} (ист.: ${groups.size})"
                         }
                         else -> {
                             "Всего: ${entries.size}"
@@ -1364,6 +1476,7 @@ internal fun InPlayerDubbingDrawer(
             DubbingFilterBar(
                 availableFilters = availableFilters,
                 filterState = filterState,
+                showPlayerFilter = false,
                 compact = true,
                 onSelectType = { type ->
                     hasLocalOverride = true
@@ -1375,11 +1488,7 @@ internal fun InPlayerDubbingDrawer(
                     filterState = filterState.copy(quality = quality)
                     onSelectQuality(quality)
                 },
-                onSelectPlayer = { playerKey ->
-                    hasLocalOverride = true
-                    filterState = filterState.copy(playerKey = playerKey)
-                    onSelectPlayer(playerKey)
-                },
+                onSelectPlayer = onSelectPlayer,
             )
 
             if (entries.isEmpty()) {

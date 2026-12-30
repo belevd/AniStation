@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FilterAltOff
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -71,11 +72,15 @@ fun DubbingFilterBar(
     filterState: DubbingFilterState,
     onSelectType: (DubbingType) -> Unit,
     onSelectQuality: (DubbingQualityFilter) -> Unit,
-    onSelectPlayer: (String) -> Unit,
+    onSelectPlayer: (String) -> Unit = {},
+    showPlayerFilter: Boolean = false,
     compact: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    if (!availableFilters.hasAnyFilterRow) return
+    val hasVisibleRow = availableFilters.showTypeRow ||
+        availableFilters.showQualityRow ||
+        (showPlayerFilter && availableFilters.showPlayerRow)
+    if (!hasVisibleRow) return
 
     val labelWidth = if (compact) 68.dp else 82.dp
     val rowSpacing = if (compact) 6.dp else 8.dp
@@ -167,7 +172,7 @@ fun DubbingFilterBar(
                 }
             }
 
-            if (availableFilters.showPlayerRow) {
+            if (showPlayerFilter && availableFilters.showPlayerRow) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -340,15 +345,28 @@ fun DubbingPickerEntryRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = entry.displayTitle,
-            style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
-            fontWeight = if (focused || isSelected) FontWeight.Bold else FontWeight.SemiBold,
-            color = textColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Row(
             modifier = Modifier.weight(1f),
-        )
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            if (entry.isUserPreferred) {
+                Icon(
+                    imageVector = Icons.Rounded.Star,
+                    contentDescription = "Часто выбираете",
+                    tint = if (focused) Color.White else AniColors.AccentGold,
+                    modifier = Modifier.size(if (compact) 14.dp else 16.dp),
+                )
+            }
+            Text(
+                text = entry.displayTitle,
+                style = if (compact) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
+                fontWeight = if (focused || isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Spacer(Modifier.width(if (compact) 8.dp else 12.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,

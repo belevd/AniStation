@@ -18,6 +18,7 @@ import com.anistation.tv.domain.model.TrailerUtils
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.model.YummyAccount
 import com.anistation.tv.domain.provider.AccountSyncProvider
+import com.anistation.tv.player.DubbingPickerLogic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -67,10 +68,10 @@ class YummyAnimeProvider(
             val result = existingGroups.toMutableList()
             for (direct in directCvhGroups) {
                 if (direct.episodes.isEmpty()) continue
-                val directKey = normalizeTitle(direct.translationName)
+                val directBucket = DubbingPickerLogic.bucketKeyFor(direct.translationName)
                 val existingCvhIdx = result.indexOfFirst { group ->
-                    group.playerName.equals("CVH", ignoreCase = true) &&
-                        normalizeTitle(group.translationName) == directKey
+                    DubbingPickerLogic.canonicalPlayerKey(group.playerName) == DubbingPickerLogic.PLAYER_CVH &&
+                        DubbingPickerLogic.bucketKeyFor(group.translationName) == directBucket
                 }
                 when {
                     existingCvhIdx < 0 -> result.add(direct)

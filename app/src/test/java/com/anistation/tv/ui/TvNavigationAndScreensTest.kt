@@ -792,11 +792,10 @@ class TvNavigationAndScreensTest {
         composeRule.onNodeWithTag("dub_filter_type_subtitles").assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithTag("dub_filter_type_original").fetchSemanticsNodes().isEmpty())
 
-        // Present player chips shown; absent AniLibria player chip is NOT shown
-        composeRule.onNodeWithTag("dub_filter_player_auto").assertIsDisplayed()
-        composeRule.onNodeWithTag("dub_filter_player_cvh").assertIsDisplayed()
-        composeRule.onNodeWithTag("dub_filter_player_kodik").assertIsDisplayed()
-        assertTrue(composeRule.onAllNodesWithTag("dub_filter_player_anilibria").fetchSemanticsNodes().isEmpty())
+        // Player filter row is hidden in Dubbing picker (Auto mode always active; manual server switching lives in Player Settings)
+        assertTrue(composeRule.onAllNodesWithTag("dub_filter_player_auto").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("dub_filter_player_cvh").fetchSemanticsNodes().isEmpty())
+        assertTrue(composeRule.onAllNodesWithTag("dub_filter_player_kodik").fetchSemanticsNodes().isEmpty())
 
         // In Auto mode: AniLibria/AniLiberty collapsed to 1 row with "CVH +3", DreamCast with "CVH +1"
         composeRule.onNodeWithTag("dub_picker_row_0").assertIsDisplayed()
@@ -816,16 +815,7 @@ class TvNavigationAndScreensTest {
             composeRule.onAllNodesWithTag("dub_picker_row_0").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Specific player Kodik shows all 4 Kodik tracks directly without collapsing
-        composeRule.onNodeWithTag("dub_filter_player_kodik").performClick()
-        composeRule.waitUntil(timeoutMillis = 3_000) {
-            composeRule.onAllNodesWithTag("dub_picker_row_3").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithTag("dub_picker_row_8").fetchSemanticsNodes().isNotEmpty()
-        }
-        assertTrue(composeRule.onAllNodesWithText("CVH +3").fetchSemanticsNodes().isEmpty())
-
-        // Switch back to Auto + Субтитры + 1080p+ and verify persistence in SettingsStore
-        composeRule.onNodeWithTag("dub_filter_player_auto").performClick()
+        // Switch to Субтитры + 1080p+ and verify persistence in SettingsStore
         composeRule.onNodeWithTag("dub_filter_type_subtitles").performClick()
         composeRule.onNodeWithTag("dub_filter_quality_1080p").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {

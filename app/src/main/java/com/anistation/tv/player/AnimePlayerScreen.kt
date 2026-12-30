@@ -93,6 +93,7 @@ private enum class ControlsFocusTarget {
 private enum class SettingsRowTarget {
     DEFAULT,
     DUBBING,
+    STREAM_SOURCE,
     QUALITY,
     VIDEO_ENHANCE,
     AUDIO_BOOST,
@@ -110,6 +111,7 @@ internal class PlayerFocusHandles {
     val topBarBack = FocusRequester()
     val root = FocusRequester()
     val qualityMenu = FocusRequester()
+    val streamSourceMenu = FocusRequester()
     val videoEnhanceMenu = FocusRequester()
     val audioBoostMenu = FocusRequester()
     val subtitleMenu = FocusRequester()
@@ -119,6 +121,7 @@ internal class PlayerFocusHandles {
     val episodeDrawer = FocusRequester()
     val settingsDrawer = FocusRequester()
     val settingsDubbing = FocusRequester()
+    val settingsStreamSource = FocusRequester()
     val settingsQuality = FocusRequester()
     val settingsVideoEnhance = FocusRequester()
     val settingsAudioBoost = FocusRequester()
@@ -266,6 +269,9 @@ fun AnimePlayerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
+    val dubbingAffinityScores by remember {
+        repository.observeDubbingAffinityScores()
+    }.collectAsState(initial = emptyMap())
 
     val aspectMode = VideoAspectMode.fromStored(settings.aspectRatioMode)
     val currentAudioBoost = AudioBoostPreset.fromGainDb(settings.audioBoostDb)
@@ -457,6 +463,7 @@ fun AnimePlayerScreen(
     var showBottomEpisodeCarousel by remember { mutableStateOf(false) }
     var showEpisodeDrawer by remember { mutableStateOf(false) }
     var showDubbingDrawer by remember { mutableStateOf(false) }
+    var showStreamSourceMenu by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
     var showAudioBoostMenu by remember { mutableStateOf(false) }
     var showSubtitleMenu by remember { mutableStateOf(false) }
@@ -665,6 +672,7 @@ fun AnimePlayerScreen(
         showAudioBoostMenu = false
         showSleepMenu = false
         showQualityMenu = false
+        showStreamSourceMenu = false
         showDubbingDrawer = false
         showEpisodeDrawer = false
         showSettingsDrawer = false
@@ -1329,6 +1337,7 @@ fun AnimePlayerScreen(
                     scrubPositionMs == null &&
                     !showEpisodeDrawer &&
                     !showDubbingDrawer &&
+                    !showStreamSourceMenu &&
                     !showQualityMenu &&
                     !showVideoEnhanceMenu &&
                     !showAudioBoostMenu &&
@@ -1407,6 +1416,7 @@ fun AnimePlayerScreen(
     }
 
     val isAnyOverlayOpen = showDubbingDrawer ||
+        showStreamSourceMenu ||
         showEpisodeDrawer ||
         showBottomEpisodeCarousel ||
         showQualityMenu ||
@@ -1563,6 +1573,10 @@ fun AnimePlayerScreen(
                 showDubbingDrawer = false
                 closeSubMenuToSettingsOrControls(SettingsRowTarget.DUBBING)
             }
+            showStreamSourceMenu -> {
+                showStreamSourceMenu = false
+                closeSubMenuToSettingsOrControls(SettingsRowTarget.STREAM_SOURCE)
+            }
             showQualityMenu -> {
                 showQualityMenu = false
                 closeSubMenuToSettingsOrControls(SettingsRowTarget.QUALITY)
@@ -1617,6 +1631,7 @@ fun AnimePlayerScreen(
         showControls,
         showCinematicPauseScreen,
         isCountdownVisible,
+        showStreamSourceMenu,
         showQualityMenu,
         showVideoEnhanceMenu,
         showAudioBoostMenu,
@@ -1652,6 +1667,10 @@ fun AnimePlayerScreen(
                 withFrameNanos {}
                 runCatching { focus.sleepMenu.requestFocus() }
             }
+            showStreamSourceMenu -> {
+                withFrameNanos {}
+                runCatching { focus.streamSourceMenu.requestFocus() }
+            }
             showQualityMenu -> {
                 withFrameNanos {}
                 runCatching { focus.qualityMenu.requestFocus() }
@@ -1660,6 +1679,7 @@ fun AnimePlayerScreen(
                 withFrameNanos {}
                 val targetRequester = when (settingsRowFocusTarget) {
                     SettingsRowTarget.DUBBING -> focus.settingsDubbing
+                    SettingsRowTarget.STREAM_SOURCE -> focus.settingsStreamSource
                     SettingsRowTarget.QUALITY -> focus.settingsQuality
                     SettingsRowTarget.VIDEO_ENHANCE -> focus.settingsVideoEnhance
                     SettingsRowTarget.AUDIO_BOOST -> focus.settingsAudioBoost
@@ -1778,6 +1798,7 @@ fun AnimePlayerScreen(
                 val noModalOpen = !showEpisodeDrawer &&
                     !showBottomEpisodeCarousel &&
                     !showDubbingDrawer &&
+                    !showStreamSourceMenu &&
                     !showQualityMenu &&
                     !showVideoEnhanceMenu &&
                     !showAudioBoostMenu &&
@@ -2426,21 +2447,78 @@ fun AnimePlayerScreen(
             )
         }
 
-        // 10. Quick In-Player Dubbing & Player Switcher Drawer
+        // 9b. Stream Source Selector Modal (Level 2: Server/Balancer for current dubbing)
+        val alternativeStreamSources = remember(request.episodeGroups, activeGroupIndex, currentEpisode) {
+            DubbingPickerLogic.findAlternativePlayersForActiveGroup(
+                groups = request.episodeGroups,
+                activeGroupIndex = activeGroupIndex,
+                requiredEpisode = currentEpisode,
+            )
+        }
+        if (showStreamSourceMenu && !sleepTimerTriggered && alternativeStreamSources.size > 1) {
+            val activeGroup = request.episodeGroups.getOrNull(activeGroupIndex)
+            PlayerStreamSourceModal(
+                dubbingTitle = activeGroup?.translationName?.ifBlank { "Текущая озвучка" } ?: "Текущая озвучка",
+                sources = alternativeStreamSources,
+                streamSourceMenuFocus = focus.streamSourceMenu,
+                onSelectSource = { option ->
+                    val targetGroup = request.episodeGroups.getOrNull(option.groupIndex)
+                    if (targetGroup == null || option.groupIndex == activeGroupIndex) {
+                        showStreamSourceMenu = false
+                        closeSubMenuToSettingsOrControls(SettingsRowTarget.STREAM_SOURCE)
+                    } else {
+                        val ep = currentEpisode
+                        val matchedIndex = if (ep != null) {
+                            PlayerLogic.findExactEpisodeIndex(targetGroup.episodes, ep)
+                        } else {
+                            0
+                        }
+                        if (matchedIndex < 0) {
+                            showToast("Текущая серия недоступна на сервере ${option.playerLabel}")
+                        } else {
+                            val savedPos = if (useWebViewFallback) positionMs else exoPlayer.currentPosition.coerceAtLeast(0L)
+                            persistProgressNow(pushCloud = true)
+                            // Switching only the stream server keeps the same studio — don't inflate studio choice stats
+                            repository.saveDubbingPreferenceAsync(
+                                providerId = request.anime.providerId,
+                                animeId = request.anime.id,
+                                group = targetGroup,
+                                recordChoiceStat = false,
+                            )
+                            pendingSeekMs = savedPos.takeIf { it > 0L }
+                            failedGroupIndicesForEpisode.clear()
+                            lastFailedEpisodeNumber = null
+                            activeGroupIndex = option.groupIndex
+                            currentIndex = matchedIndex
+                            showStreamSourceMenu = false
+                            returnToSettingsOnSubClose = false
+                            resetSettingsDrawerScroll()
+                            errorMessage = null
+                            showToast("Источник: ${option.playerLabel}")
+                            touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                        }
+                    }
+                },
+                onClose = {
+                    showStreamSourceMenu = false
+                    closeSubMenuToSettingsOrControls(SettingsRowTarget.STREAM_SOURCE)
+                },
+            )
+        }
+
+        // 10. Quick In-Player Dubbing Switcher Drawer
         if (showDubbingDrawer && !sleepTimerTriggered) {
             InPlayerDubbingDrawer(
                 groups = request.episodeGroups,
                 activeGroupIndex = activeGroupIndex,
                 savedFilter = settings.dubbingFilterState,
                 currentEpisode = currentEpisode,
+                affinityScores = dubbingAffinityScores,
                 onSelectType = { type ->
                     scope.launch { repository.settingsStore.setDubbingTypeFilter(type) }
                 },
                 onSelectQuality = { quality ->
                     scope.launch { repository.settingsStore.setDubbingQualityFilter(quality) }
-                },
-                onSelectPlayer = { playerKey ->
-                    scope.launch { repository.settingsStore.setDubbingPlayerFilter(playerKey) }
                 },
                 onResetFilters = {
                     scope.launch { repository.settingsStore.resetDubbingFilters() }
@@ -2661,9 +2739,15 @@ fun AnimePlayerScreen(
         // 14. Unified Player Settings Side Drawer
         if (showSettingsDrawer && !sleepTimerTriggered) {
             val activeGroup = request.episodeGroups.getOrNull(activeGroupIndex)
+            val activeSourceOption = alternativeStreamSources.firstOrNull { it.isSelected }
+            val streamSourceSummary = activeSourceOption?.let { active ->
+                val qualityPart = active.qualityBadge?.let { " • $it" }.orEmpty()
+                val othersCount = (alternativeStreamSources.size - 1).coerceAtLeast(0)
+                if (othersCount > 0) "${active.playerLabel}$qualityPart (ещё $othersCount)" else "${active.playerLabel}$qualityPart"
+            }
             PlayerSettingsDrawer(
                 hasMultipleGroups = request.episodeGroups.size > 1,
-                dubbingSubtitle = activeGroup?.displayLabelWithQuality
+                dubbingSubtitle = activeGroup?.translationName?.ifBlank { activeGroup.displayLabel }
                     ?: activeEp?.translationName
                     ?: "По умолчанию",
                 useWebViewFallback = useWebViewFallback,
@@ -2683,6 +2767,14 @@ fun AnimePlayerScreen(
                 scrollState = settingsDrawerScrollState,
                 settingsDrawerFocus = focus.settingsDrawer,
                 settingsDubbingFocus = focus.settingsDubbing,
+                settingsStreamSourceFocus = focus.settingsStreamSource,
+                streamSourceSubtitle = streamSourceSummary,
+                hasMultipleStreamSources = alternativeStreamSources.size > 1,
+                onOpenStreamSource = {
+                    returnToSettingsOnSubClose = true
+                    showSettingsDrawer = false
+                    showStreamSourceMenu = true
+                },
                 settingsQualityFocus = focus.settingsQuality,
                 settingsVideoEnhanceFocus = focus.settingsVideoEnhance,
                 settingsAudioBoostFocus = focus.settingsAudioBoost,

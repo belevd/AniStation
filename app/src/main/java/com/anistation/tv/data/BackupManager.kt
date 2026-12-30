@@ -77,6 +77,7 @@ data class BackupSettings(
     val dubbingTypeFilter: String = DubbingType.ALL.storedKey,
     val dubbingQualityFilter: String = DubbingQualityFilter.ALL.storedKey,
     val dubbingPlayerFilter: String = DubbingPickerLogic.PLAYER_AUTO,
+    val dubbingChoiceStats: Map<String, Map<String, Int>>? = null,
     val searchHistory: List<String> = emptyList(),
 )
 
@@ -258,6 +259,7 @@ class BackupManager(
                 dubbingTypeFilter = settings.dubbingTypeFilter,
                 dubbingQualityFilter = settings.dubbingQualityFilter,
                 dubbingPlayerFilter = settings.dubbingPlayerFilter,
+                dubbingChoiceStats = settings.dubbingChoiceStatsByProfile.takeIf { it.isNotEmpty() },
                 searchHistory = settings.searchHistory,
             ),
             watchStates = watchStates.map { it.toBackup() },
@@ -498,6 +500,7 @@ class BackupManager(
                 dubbingTypeFilter = backup.settings.dubbingTypeFilter,
                 dubbingQualityFilter = backup.settings.dubbingQualityFilter,
                 dubbingPlayerFilter = backup.settings.dubbingPlayerFilter,
+                dubbingChoiceStats = backup.settings.dubbingChoiceStats,
                 searchHistory = backup.settings.searchHistory,
                 replaceAll = mode == BackupImportMode.REPLACE,
             )

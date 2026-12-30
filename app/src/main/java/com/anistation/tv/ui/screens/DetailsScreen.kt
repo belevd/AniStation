@@ -194,6 +194,9 @@ fun DetailsScreen(
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val watchState by repository.observeAnimeWatchState(providerId, animeId).collectAsState(initial = null)
     val dubbingPreference by repository.observeDubbingPreference(providerId, animeId).collectAsState(initial = null)
+    val dubbingAffinityScores by remember {
+        repository.observeDubbingAffinityScores()
+    }.collectAsState(initial = emptyMap())
     val episodeProgressList by repository.observeEpisodeProgress(providerId, animeId).collectAsState(initial = emptyList())
     val libraryEntry by repository.observeLibraryEntry(providerId, animeId).collectAsState(initial = null)
     val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
@@ -359,6 +362,7 @@ fun DetailsScreen(
         dubbingPreference,
         watchState,
         settings.dubbingFilterState,
+        dubbingAffinityScores,
     ) {
         val loaded = savedState.details ?: return@LaunchedEffect
         val mergedGroups = UnifiedCatalogLogic.mergeEpisodeGroups(
@@ -368,13 +372,14 @@ fun DetailsScreen(
         val pref = dubbingPreference
         val state = watchState
         val savedFilter = settings.dubbingFilterState
+        val topAffinityKey = dubbingAffinityScores.entries.maxByOrNull { it.value }?.let { "${it.key}:${it.value}" }.orEmpty()
 
         val preferredSignature = when {
             pref != null -> "pref:${pref.groupId}:${pref.translationName}:${pref.playerName}:${pref.updatedAtMs}:${mergedGroups.size}"
             state != null && state.lastTranslationName.isNotBlank() ->
                 "watch:${state.lastTranslationName}:${state.lastPlayerName}:${state.updatedAtMs}:${mergedGroups.size}"
-            savedFilter.hasActiveFilter && savedState.lastAppliedDubbingSignature == null ->
-                "filter:${savedFilter.type.storedKey}:${savedFilter.quality.storedKey}:${savedFilter.playerKey}"
+            (savedFilter.hasActiveFilter || topAffinityKey.isNotEmpty()) && savedState.lastAppliedDubbingSignature == null ->
+                "auto:${savedFilter.type.storedKey}:${savedFilter.quality.storedKey}:$topAffinityKey:${mergedGroups.size}"
             else -> null
         }
 
@@ -396,6 +401,7 @@ fun DetailsScreen(
                 else -> DubbingPickerLogic.findDefaultGroupIndexForFilter(
                     groups = mergedGroups,
                     savedFilter = savedFilter,
+                    affinityScores = dubbingAffinityScores,
                 )
             }
             if (idx >= 0) {
@@ -881,9 +887,6 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier.onFocusChanged { state ->
                                     isActionRowFocused = state.hasFocus
-                                    if (!state.hasFocus) {
-                                        focusedHeroAction = null
-                                    }
                                 },
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1320,14 +1323,12 @@ fun DetailsScreen(
                 groups = groups,
                 selectedIndex = safeGroupIndex,
                 savedFilter = settings.dubbingFilterState,
+                affinityScores = dubbingAffinityScores,
                 onSelectType = { type ->
                     scope.launch { repository.settingsStore.setDubbingTypeFilter(type) }
                 },
                 onSelectQuality = { quality ->
                     scope.launch { repository.settingsStore.setDubbingQualityFilter(quality) }
-                },
-                onSelectPlayer = { playerKey ->
-                    scope.launch { repository.settingsStore.setDubbingPlayerFilter(playerKey) }
                 },
                 onResetFilters = {
                     scope.launch { repository.settingsStore.resetDubbingFilters() }
@@ -1745,9 +1746,9 @@ private fun DubbingPickerDialog(
     groups: List<EpisodeGroup>,
     selectedIndex: Int,
     savedFilter: DubbingFilterState,
+    affinityScores: Map<String, Int> = emptyMap(),
     onSelectType: (DubbingType) -> Unit,
     onSelectQuality: (DubbingQualityFilter) -> Unit,
-    onSelectPlayer: (String) -> Unit,
     onResetFilters: () -> Unit,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
@@ -1759,17 +1760,24 @@ private fun DubbingPickerDialog(
         val safeSelectedIndex = selectedIndex.coerceIn(0, (groups.size - 1).coerceAtLeast(0))
         val availableFilters = remember(groups) { DubbingPickerLogic.computeAvailableFilters(groups) }
         var hasLocalOverride by remember(groups) { mutableStateOf(false) }
-        var filterState by remember(groups) {
-            mutableStateOf(DubbingPickerLogic.resolveEffectiveFilter(groups, savedFilter))
+        val normalizedSaved = remember(savedFilter) {
+            savedFilter.copy(playerKey = DubbingPickerLogic.PLAYER_AUTO)
         }
-        LaunchedEffect(savedFilter, groups) {
+        var filterState by remember(groups) {
+            mutableStateOf(DubbingPickerLogic.resolveEffectiveFilter(groups, normalizedSaved))
+        }
+        LaunchedEffect(normalizedSaved, groups) {
             if (!hasLocalOverride) {
-                filterState = DubbingPickerLogic.resolveEffectiveFilter(groups, savedFilter)
+                filterState = DubbingPickerLogic.resolveEffectiveFilter(groups, normalizedSaved)
             }
         }
 
-        val entries = remember(groups, filterState) {
-            DubbingPickerLogic.buildPickerEntries(groups, filterState)
+        val entries = remember(groups, filterState, affinityScores) {
+            DubbingPickerLogic.buildPickerEntries(
+                groups = groups,
+                filter = filterState,
+                affinityScores = affinityScores,
+            )
         }
         val selectedEntryIdx = remember(entries, safeSelectedIndex) {
             entries.indexOfFirst { it.containsGroupIndex(safeSelectedIndex) }
@@ -1835,12 +1843,12 @@ private fun DubbingPickerDialog(
                             modifier = Modifier.size(22.dp),
                         )
                         Text(
-                            text = "Озвучка и плеер",
+                            text = "Озвучка",
                             style = MaterialTheme.typography.headlineSmall,
                         )
                     }
-                    val countLabel = if (filterState.isAutoPlayer && entries.size != groups.size) {
-                        "Показано: ${entries.size} (ист.: ${groups.size})"
+                    val countLabel = if (entries.size != groups.size) {
+                        "Озвучек: ${entries.size} (источн.: ${groups.size})"
                     } else {
                         "Всего: ${entries.size}"
                     }
@@ -1854,6 +1862,7 @@ private fun DubbingPickerDialog(
                 DubbingFilterBar(
                     availableFilters = availableFilters,
                     filterState = filterState,
+                    showPlayerFilter = false,
                     onSelectType = { type ->
                         hasLocalOverride = true
                         filterState = filterState.copy(type = type)
@@ -1863,11 +1872,6 @@ private fun DubbingPickerDialog(
                         hasLocalOverride = true
                         filterState = filterState.copy(quality = quality)
                         onSelectQuality(quality)
-                    },
-                    onSelectPlayer = { playerKey ->
-                        hasLocalOverride = true
-                        filterState = filterState.copy(playerKey = playerKey)
-                        onSelectPlayer(playerKey)
                     },
                 )
 
@@ -1909,11 +1913,7 @@ private fun DubbingPickerDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val footerHint = if (filterState.isAutoPlayer && availableFilters.showPlayerRow) {
-                        "Автовыбор лучшего плеера с авто-фолбэком"
-                    } else {
-                        "Выберите озвучку или нажмите «Назад»"
-                    }
+                    val footerHint = "Лучший HD-плеер выбирается автоматически; сменить сервер можно в настройках плеера"
                     Text(
                         text = footerHint,
                         style = MaterialTheme.typography.bodyMedium,

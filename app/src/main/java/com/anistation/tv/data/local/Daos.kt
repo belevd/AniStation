@@ -144,6 +144,9 @@ interface WatchHistoryDao {
     @Query("SELECT * FROM anime_dubbing_preference WHERE compositeKey = :compositeKey LIMIT 1")
     suspend fun getDubbingPreference(compositeKey: String): AnimeDubbingPreferenceEntity?
 
+    @Query("SELECT * FROM anime_dubbing_preference WHERE profileId = :profileId ORDER BY updatedAtMs DESC")
+    fun observeDubbingPreferencesForProfile(profileId: String = "default"): Flow<List<AnimeDubbingPreferenceEntity>>
+
     @Query("SELECT * FROM anime_dubbing_preference ORDER BY updatedAtMs DESC")
     suspend fun getAllDubbingPreferences(): List<AnimeDubbingPreferenceEntity>
 

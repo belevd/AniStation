@@ -80,15 +80,31 @@ data class DubbingAvailableFilters(
     val showQualityRow: Boolean get() = has1080p
     val showPlayerRow: Boolean get() = players.size > 2 || hasMergeableDuplicates
     val hasAnyFilterRow: Boolean get() = showTypeRow || showQualityRow || showPlayerRow
+    val hasDubbingOnlyFilterRow: Boolean get() = showTypeRow || showQualityRow
 }
 
 /**
- * Single row displayed in the TV dubbing & player picker.
+ * Selectable player/balancer source for the currently active dubbing studio
+ * (Level 2 in the hierarchy: Озвучка -> Источник потока -> Качество видео).
+ */
+data class DubbingPlayerSourceOption(
+    val groupIndex: Int,
+    val playerKey: String,
+    val playerLabel: String,
+    val qualityBadge: String?,
+    val isFullHd: Boolean,
+    val episodeCount: Int,
+    val isSelected: Boolean,
+    val isAutoRecommended: Boolean,
+)
+
+/**
+ * Single row displayed in the TV dubbing picker.
  *
- * - In `Авто (лучший)` mode, duplicate tracks for the same translation/studio & [DubbingType]
- *   across players are collapsed into one entry whose [primaryGroupIndex] points to the highest-
- *   ranked player while [memberGroupIndices] tracks all merged backups for selection state & fallback.
- * - When a specific player chip is chosen, each matching [EpisodeGroup] is returned directly without merging.
+ * Duplicate tracks for the same translation/studio across players (and across voiceover/dubbing
+ * labels of the same studio) are collapsed into one entry whose [primaryGroupIndex] points to the
+ * highest-ranked HD player while [memberGroupIndices] tracks all merged backups for selection state,
+ * manual stream-source switching, and automatic runtime fallback.
  */
 data class DubbingPickerEntry(
     val id: String,
@@ -102,6 +118,9 @@ data class DubbingPickerEntry(
     val episodeCount: Int,
     val playerSummary: String,
     val backupCount: Int,
+    val bucketKey: String = "",
+    val affinityScore: Int = 0,
+    val isUserPreferred: Boolean = false,
 ) {
     fun containsGroupIndex(groupIndex: Int): Boolean = groupIndex in memberGroupIndices
 }
@@ -133,13 +152,20 @@ object DubbingPickerLogic {
         PLAYER_KODIK,
     )
 
+    const val AFFINITY_FAVORITE_THRESHOLD = 4
+    const val EXPLICIT_CHOICE_WEIGHT = 4
+    const val MAX_EXPLICIT_CHOICES_PER_BUCKET = 20
+    const val SAVED_PREF_WEIGHT = 3
+    const val WATCH_HISTORY_WEIGHT = 2
+
     private val SUBTITLE_MARKER_REGEX = Regex(
         """субтитр|(?:^|[\s(\[/])суб\.?(?:[\s)\]/.,:-]|$)|\b(?:sub|subs|subtitles?|fansub|subvost)\b""",
         RegexOption.IGNORE_CASE,
     )
 
+    // Exclude "дубляжная" (studio name «ТО Дубляжная») via negative lookahead (?!н)
     private val RUSSIAN_DUBBING_MARKER_REGEX = Regex(
-        """дубляж|дублир|(?:^|[\s(\[/])дубл\.?(?:[\s)\]/.,:-]|$)""",
+        """дубляж(?!н)|дублир|(?:^|[\s(\[/])дубл\.?(?:[\s)\]/.,:-]|$)""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -164,7 +190,17 @@ object DubbingPickerLogic {
     )
 
     private val LEADING_TYPE_PREFIX_REGEX = Regex(
-        """^(?:(?:полный|проф\.?|профессиональный|студийный|русские|рус\.?|любительский)\s+)*(?:озвучка|дубляж|дубл\.?|субтитры|суб\.?|оригинал|закадровый|многоголосый|двухголосый|одноголосый|subtitles?|subs?|dubbing|voice)(?:[\s:\-–—.(]+|$)""",
+        """^(?:(?:полный|проф\.?|профессиональный|студийный|русские|рус\.?|любительский)\s+)*(?:озвучка|дубляж(?!н)|дубл\.?|субтитры|суб\.?|оригинал|закадровый|многоголосый|двухголосый|одноголосый|subtitles?|subs?|dubbing|voice)(?:[\s:\-–—.(]+|$)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val ORG_LEADING_PREFIX_REGEX = Regex(
+        """^(?:творческое\s+объединение|то|студия|studio|команда|team)\s+""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val ORG_TRAILING_SUFFIX_REGEX = Regex(
+        """\s+(?:studio|студия|project|проджект|team|online|онлайн|voices?|tv|тв|club|клуб|dub|dubbing)$""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -278,7 +314,69 @@ object DubbingPickerLogic {
         "анилот" to "anilot",
         "coldfilm" to "coldfilm",
         "колдфилм" to "coldfilm",
+        "дубляжная" to "dublyazhnaya",
+        "тодубляжная" to "dublyazhnaya",
+        "dublyazhnaya" to "dublyazhnaya",
+        "freedub" to "freedub",
+        "freedubstudio" to "freedub",
+        "фридаб" to "freedub",
+        "shiroikitsune" to "shiroikitsune",
+        "широйкицуне" to "shiroikitsune",
+        "kitsune" to "kitsune",
+        "kitsunestudio" to "kitsune",
+        "кицуне" to "kitsune",
+        "комнатадиди" to "komnatadidi",
+        "komnatadidi" to "komnatadidi",
+        "окане" to "okane",
+        "okane" to "okane",
+        "rizava" to "rizava",
+        "studiorizava" to "rizava",
+        "lampstudio" to "lamp",
+        "лампстудио" to "lamp",
+        "samuraidub" to "samuraidub",
+        "rokudub" to "rokudub",
+        "winmedia" to "winmedia",
+        "haronmedia" to "haronmedia",
+        "anifame" to "anifame",
+        "anirise" to "anirise",
+        "moonwalkers" to "moonwalkers",
+        "dubclub" to "dubclub",
+        "кладбищетоповыхрелизов" to "ktr",
+        "ктр" to "ktr",
+        "ktr" to "ktr",
     )
+
+    private val CYRILLIC_TRANSLIT = mapOf(
+        'а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'д' to "d",
+        'е' to "e", 'ё' to "e", 'ж' to "zh", 'з' to "z", 'и' to "i",
+        'й' to "y", 'к' to "k", 'л' to "l", 'м' to "m", 'н' to "n",
+        'о' to "o", 'п' to "p", 'р' to "r", 'с' to "s", 'т' to "t",
+        'у' to "u", 'ф' to "f", 'х' to "kh", 'ц' to "ts", 'ч' to "ch",
+        'ш' to "sh", 'щ' to "shch", 'ъ' to "", 'ы' to "y", 'ь' to "",
+        'э' to "e", 'ю' to "yu", 'я' to "ya",
+    )
+
+    private enum class MergeTrackKind(val key: String) {
+        RUSSIAN_AUDIO("ru"),
+        SUBTITLES("sub"),
+        ORIGINAL("orig"),
+        ;
+
+        companion object {
+            fun fromDubbingType(type: DubbingType): MergeTrackKind = when (type) {
+                DubbingType.SUBTITLES -> SUBTITLES
+                DubbingType.ORIGINAL -> ORIGINAL
+                DubbingType.VOICEOVER, DubbingType.DUBBING, DubbingType.ALL -> RUSSIAN_AUDIO
+            }
+        }
+    }
+
+    private data class MergeBucketKey(
+        val trackKind: MergeTrackKind,
+        val studioKey: String,
+    ) {
+        val serialized: String get() = "${trackKind.key}:$studioKey"
+    }
 
     private val GENERIC_ORIGINAL_KEYS = setOf(
         "",
@@ -294,11 +392,6 @@ object DubbingPickerLogic {
         "jp",
         "jpn",
         "безперевода",
-    )
-
-    private data class MergeBucketKey(
-        val type: DubbingType,
-        val studioKey: String,
     )
 
     private data class IndexedGroup(
@@ -341,7 +434,9 @@ object DubbingPickerLogic {
 
     /**
      * Normalizes a studio/translation label into a canonical comparison key that merges known studio
-     * aliases (AniLibria/AniLiberty, DreamCast/Dream Cast, Студийная Банда/Studio Band, etc.).
+     * aliases (AniLibria/AniLiberty, DreamCast/Dream Cast, Студийная Банда/Studio Band, etc.),
+     * strips organizational prefixes/suffixes («ТО», «Studio», «Project», «Online»), and transliterates
+     * Cyrillic to Latin so unknown studios still deduplicate across sources.
      */
     fun normalizeStudioKey(raw: String, type: DubbingType = classifyDubbingType(raw)): String {
         var cleaned = raw.trim().lowercase().replace('ё', 'е')
@@ -354,11 +449,91 @@ object DubbingPickerLogic {
             if (next == cleaned) return@repeat
             cleaned = next
         }
-        val compact = NON_ALNUM_REGEX.replace(cleaned, "")
+
+        // First check full compact key against explicit synonym dictionary (protects names like "Studio Band")
+        val rawCompact = NON_ALNUM_REGEX.replace(cleaned, "")
+        if (type == DubbingType.ORIGINAL && rawCompact in GENERIC_ORIGINAL_KEYS) {
+            return ""
+        }
+        STUDIO_SYNONYMS[rawCompact]?.let { return it }
+
+        // Strip common organizational prefixes/suffixes when a meaningful core (>= 3 chars) remains
+        var stripped = cleaned
+        val withoutPrefix = ORG_LEADING_PREFIX_REGEX.replace(stripped, "").trim()
+        if (NON_ALNUM_REGEX.replace(withoutPrefix, "").length >= 3) {
+            stripped = withoutPrefix
+        }
+        val withoutSuffix = ORG_TRAILING_SUFFIX_REGEX.replace(stripped, "").trim()
+        if (NON_ALNUM_REGEX.replace(withoutSuffix, "").length >= 3) {
+            stripped = withoutSuffix
+        }
+
+        val compact = NON_ALNUM_REGEX.replace(stripped, "")
         if (type == DubbingType.ORIGINAL && compact in GENERIC_ORIGINAL_KEYS) {
             return ""
         }
-        return STUDIO_SYNONYMS[compact] ?: compact
+        STUDIO_SYNONYMS[compact]?.let { return it }
+
+        val translit = transliterateCyrillicToLatin(compact)
+        return STUDIO_SYNONYMS[translit] ?: translit
+    }
+
+    /**
+     * Stable canonical bucket key combining track kind (`ru` / `sub` / `orig`) and normalized studio,
+     * unifying `Озвучка` and `Дубляж` of the same studio into a single canonical identity.
+     */
+    fun bucketKeyFor(translationName: String): String {
+        val type = classifyDubbingType(translationName)
+        val kind = MergeTrackKind.fromDubbingType(type)
+        val studioKey = normalizeStudioKey(translationName, type)
+        return "${kind.key}:$studioKey"
+    }
+
+    /**
+     * Aggregates personal dubbing affinity scores from explicit user choices, saved per-anime
+     * dubbing preferences, and watch history for the active profile.
+     */
+    fun computeAffinityScores(
+        explicitChoiceCounts: Map<String, Int> = emptyMap(),
+        savedPreferenceTranslations: List<Pair<String, String>> = emptyList(), // (animeKey, translationName)
+        watchHistoryTranslations: List<Pair<String, String>> = emptyList(), // (animeKey, translationName)
+    ): Map<String, Int> {
+        val scores = mutableMapOf<String, Int>()
+
+        for ((rawKey, count) in explicitChoiceCounts) {
+            val key = rawKey.trim()
+            val clampedCount = count.coerceIn(0, MAX_EXPLICIT_CHOICES_PER_BUCKET)
+            if (key.isEmpty() || clampedCount <= 0) continue
+            scores[key] = (scores[key] ?: 0) + clampedCount * EXPLICIT_CHOICE_WEIGHT
+        }
+
+        val countedAnimeKeys = mutableSetOf<String>()
+        for ((animeKey, translationName) in savedPreferenceTranslations) {
+            if (translationName.isBlank()) continue
+            val key = bucketKeyFor(translationName)
+            scores[key] = (scores[key] ?: 0) + SAVED_PREF_WEIGHT
+            if (animeKey.isNotBlank()) countedAnimeKeys.add(animeKey)
+        }
+
+        for ((animeKey, translationName) in watchHistoryTranslations) {
+            if (translationName.isBlank()) continue
+            if (animeKey.isNotBlank() && animeKey in countedAnimeKeys) continue
+            val key = bucketKeyFor(translationName)
+            scores[key] = (scores[key] ?: 0) + WATCH_HISTORY_WEIGHT
+            if (animeKey.isNotBlank()) countedAnimeKeys.add(animeKey)
+        }
+
+        return scores
+    }
+
+    private fun transliterateCyrillicToLatin(input: String): String {
+        if (input.none { it in 'а'..'я' || it == 'ё' }) return input
+        val sb = StringBuilder(input.length + 4)
+        for (ch in input) {
+            val mapped = CYRILLIC_TRANSLIT[ch]
+            if (mapped != null) sb.append(mapped) else sb.append(ch)
+        }
+        return sb.toString()
     }
 
     /**
@@ -507,7 +682,9 @@ object DubbingPickerLogic {
                 .forEach { (key, label) -> add(DubbingPlayerOption(key, label)) }
         }
 
-        val distinctBuckets = indexed.map { MergeBucketKey(it.type, it.studioKey) }.distinct().size
+        val distinctBuckets = indexed.map {
+            MergeBucketKey(MergeTrackKind.fromDubbingType(it.type), it.studioKey)
+        }.distinct().size
         val hasMergeableDuplicates = distinctBuckets < indexed.size
 
         return DubbingAvailableFilters(
@@ -554,58 +731,98 @@ object DubbingPickerLogic {
     /**
      * Builds the list of [DubbingPickerEntry] rows for the given [groups] and [filter].
      *
-     * - Applies [filter.type] and [filter.quality] first.
-     * - When `filter.playerKey == PLAYER_AUTO`: merges duplicate translations/studio aliases within
-     *   the same [DubbingType], picks the best primary player by episode coverage & quality
-     *   (`AniLibria HLS -> CVH -> Aksor -> Alloha -> Kodik`), and formats backup counts (`CVH +3`).
-     * - When a specific player chip is selected: returns that player's matching tracks directly
-     *   without collapsing.
+     * - Unifies `Озвучка` and `Дубляж` of the same studio into a single canonical bucket so a
+     *   studio never appears twice just because different balancers disagree on its label.
+     * - Deduplicates same-studio tracks within the same player as well, picking the best primary
+     *   player by episode coverage & quality (`AniLibria -> CVH -> Aniboom -> SameBand -> Aksor -> Alloha -> Kodik`).
+     * - Ranks user-preferred studios (from [affinityScores]) above unknown studios while still
+     *   respecting full episode coverage.
      */
     fun buildPickerEntries(
         groups: List<EpisodeGroup>,
         filter: DubbingFilterState = DubbingFilterState(),
         requiredEpisode: EpisodeSource? = null,
+        affinityScores: Map<String, Int> = emptyMap(),
     ): List<DubbingPickerEntry> {
         if (groups.isEmpty()) return emptyList()
 
-        val filtered = indexGroups(groups, requiredEpisode).filter { item ->
-            val matchesType = filter.type == DubbingType.ALL || item.type == filter.type
-            val matchesQuality = filter.quality == DubbingQualityFilter.ALL || item.isFullHd
-            val matchesPlayer = filter.isAutoPlayer || item.playerKey == filter.playerKey
-            matchesType && matchesQuality && matchesPlayer
-        }
-        if (filtered.isEmpty()) return emptyList()
+        val indexedAll = indexGroups(groups, requiredEpisode)
+        if (indexedAll.isEmpty()) return emptyList()
 
-        val overallMaxEpisodes = filtered.maxOfOrNull { it.group.episodes.size } ?: 0
+        val overallMaxEpisodes = indexedAll.maxOfOrNull { it.group.episodes.size } ?: 0
 
         if (!filter.isAutoPlayer) {
-            return filtered.map { item ->
-                val playerLabel = canonicalPlayerLabel(item.group.playerName)
+            val playerFiltered = indexedAll.filter { item ->
+                val matchesQuality = filter.quality == DubbingQualityFilter.ALL || item.isFullHd
+                val matchesPlayer = item.playerKey == filter.playerKey
+                matchesQuality && matchesPlayer
+            }
+            if (playerFiltered.isEmpty()) return emptyList()
+
+            val perBucket = linkedMapOf<MergeBucketKey, MutableList<IndexedGroup>>()
+            for (item in playerFiltered) {
+                val bKey = MergeBucketKey(MergeTrackKind.fromDubbingType(item.type), item.studioKey)
+                perBucket.getOrPut(bKey) { mutableListOf() }.add(item)
+            }
+
+            return perBucket.entries.mapNotNull { (bucketKey, members) ->
+                val effectiveType = resolveBucketDubbingType(bucketKey, members)
+                if (filter.type != DubbingType.ALL && effectiveType != filter.type && members.none { it.type == filter.type }) {
+                    return@mapNotNull null
+                }
+                val bucketMax = members.maxOfOrNull { it.group.episodes.size } ?: 0
+                val ranked = members.sortedWith(memberComparator(bucketMax))
+                val primary = ranked.first()
+                val score = affinityScores[bucketKey.serialized] ?: 0
+                val playerLabel = canonicalPlayerLabel(primary.group.playerName)
                 DubbingPickerEntry(
-                    id = "raw:${item.group.id}:${item.index}",
-                    primaryGroupIndex = item.index,
-                    primaryGroup = item.group,
-                    memberGroupIndices = listOf(item.index),
-                    displayTitle = item.group.translationName.trim().ifBlank { item.type.labelRu },
-                    dubbingType = item.type,
-                    qualityBadge = item.qualityBadge,
-                    isFullHd = item.isFullHd,
-                    episodeCount = item.group.episodes.size,
+                    id = "raw:${primary.group.id}:${primary.index}",
+                    primaryGroupIndex = primary.index,
+                    primaryGroup = primary.group,
+                    memberGroupIndices = ranked.map { it.index },
+                    displayTitle = chooseDisplayTitle(bucketKey, effectiveType, ranked, primary),
+                    dubbingType = effectiveType,
+                    qualityBadge = primary.qualityBadge,
+                    isFullHd = primary.isFullHd,
+                    episodeCount = primary.group.episodes.size,
                     playerSummary = playerLabel,
                     backupCount = 0,
+                    bucketKey = bucketKey.serialized,
+                    affinityScore = score,
+                    isUserPreferred = score >= AFFINITY_FAVORITE_THRESHOLD,
                 )
+            }.sortedWith(entryComparator(overallMaxEpisodes))
+        }
+
+        // Group ALL compatible tracks by canonical studio bucket FIRST so voiceover/dubbing
+        // labels of the same studio merge cleanly before applying the type & quality filters.
+        val allBuckets = linkedMapOf<MergeBucketKey, MutableList<IndexedGroup>>()
+        for (item in indexedAll) {
+            val key = MergeBucketKey(MergeTrackKind.fromDubbingType(item.type), item.studioKey)
+            allBuckets.getOrPut(key) { mutableListOf() }.add(item)
+        }
+
+        val entries = allBuckets.entries.mapNotNull { (bucketKey, rawMembers) ->
+            val qualityMembers = if (filter.quality == DubbingQualityFilter.HD_1080_PLUS) {
+                rawMembers.filter { it.isFullHd }
+            } else {
+                rawMembers
             }
-        }
+            if (qualityMembers.isEmpty()) return@mapNotNull null
 
-        val buckets = linkedMapOf<MergeBucketKey, MutableList<IndexedGroup>>()
-        for (item in filtered) {
-            val key = MergeBucketKey(item.type, item.studioKey)
-            buckets.getOrPut(key) { mutableListOf() }.add(item)
-        }
+            val effectiveType = resolveBucketDubbingType(bucketKey, rawMembers)
+            if (
+                filter.type != DubbingType.ALL &&
+                effectiveType != filter.type &&
+                qualityMembers.none { it.type == filter.type }
+            ) {
+                return@mapNotNull null
+            }
 
-        val entries = buckets.entries.map { (bucketKey, members) ->
-            val bucketMaxEpisodes = members.maxOfOrNull { it.group.episodes.size } ?: 0
-            val rankedMembers = members.sortedWith(memberComparator(bucketMaxEpisodes))
+            // Collapse duplicate groups from the same player within this studio bucket
+            val bucketMaxEpisodes = qualityMembers.maxOfOrNull { it.group.episodes.size } ?: 0
+            val dedupedByPlayer = deduplicateMembersByPlayer(qualityMembers, bucketMaxEpisodes)
+            val rankedMembers = dedupedByPlayer.sortedWith(memberComparator(bucketMaxEpisodes))
             val primary = rankedMembers.first()
             val backupCount = (rankedMembers.size - 1).coerceAtLeast(0)
             val primaryPlayerLabel = canonicalPlayerLabel(primary.group.playerName)
@@ -614,19 +831,24 @@ object DubbingPickerLogic {
             } else {
                 primaryPlayerLabel
             }
+            val score = affinityScores[bucketKey.serialized] ?: 0
 
             DubbingPickerEntry(
-                id = "merged:${bucketKey.type.storedKey}:${bucketKey.studioKey}:${primary.index}",
+                id = "merged:${bucketKey.serialized}:${primary.index}",
                 primaryGroupIndex = primary.index,
                 primaryGroup = primary.group,
-                memberGroupIndices = rankedMembers.map { it.index },
-                displayTitle = chooseDisplayTitle(bucketKey, rankedMembers, primary),
-                dubbingType = bucketKey.type,
+                // Keep ranked primary/backup indices first, followed by any duplicate raw indices
+                memberGroupIndices = (rankedMembers.map { it.index } + rawMembers.map { it.index }).distinct(),
+                displayTitle = chooseDisplayTitle(bucketKey, effectiveType, rankedMembers, primary),
+                dubbingType = effectiveType,
                 qualityBadge = primary.qualityBadge,
                 isFullHd = primary.isFullHd,
                 episodeCount = primary.group.episodes.size,
                 playerSummary = playerSummary,
                 backupCount = backupCount,
+                bucketKey = bucketKey.serialized,
+                affinityScore = score,
+                isUserPreferred = score >= AFFINITY_FAVORITE_THRESHOLD,
             )
         }
 
@@ -634,19 +856,112 @@ object DubbingPickerLogic {
     }
 
     /**
+     * Returns all distinct player/balancer sources available for the currently active dubbing studio
+     * (Level 2 of the choice hierarchy: Озвучка -> Источник потока -> Качество видео).
+     */
+    fun findAlternativePlayersForActiveGroup(
+        groups: List<EpisodeGroup>,
+        activeGroupIndex: Int,
+        requiredEpisode: EpisodeSource? = null,
+    ): List<DubbingPlayerSourceOption> {
+        val activeGroup = groups.getOrNull(activeGroupIndex) ?: return emptyList()
+        val activeType = classifyDubbingType(activeGroup.translationName)
+        val targetBucket = MergeBucketKey(
+            trackKind = MergeTrackKind.fromDubbingType(activeType),
+            studioKey = normalizeStudioKey(activeGroup.translationName, activeType),
+        )
+
+        val indexed = indexGroups(groups, requiredEpisode).filter { item ->
+            MergeBucketKey(MergeTrackKind.fromDubbingType(item.type), item.studioKey) == targetBucket
+        }
+        if (indexed.isEmpty()) return emptyList()
+
+        val bucketMax = indexed.maxOfOrNull { it.group.episodes.size } ?: 0
+        val byPlayer = linkedMapOf<String, IndexedGroup>()
+        for (item in indexed.sortedWith(memberComparator(bucketMax))) {
+            val existing = byPlayer[item.playerKey]
+            if (existing == null) {
+                byPlayer[item.playerKey] = item
+            } else if (item.index == activeGroupIndex && existing.index != activeGroupIndex) {
+                // Keep the currently playing index selected if two groups share the same player
+                byPlayer[item.playerKey] = item
+            }
+        }
+
+        val ranked = byPlayer.values.sortedWith(memberComparator(bucketMax))
+        val activePlayerKey = canonicalPlayerKey(activeGroup.playerName)
+        val autoRecommendedIndex = ranked.firstOrNull()?.index
+
+        return ranked.map { item ->
+            DubbingPlayerSourceOption(
+                groupIndex = item.index,
+                playerKey = item.playerKey,
+                playerLabel = canonicalPlayerLabel(item.group.playerName),
+                qualityBadge = item.qualityBadge,
+                isFullHd = item.isFullHd,
+                episodeCount = item.group.episodes.size,
+                isSelected = item.index == activeGroupIndex || item.playerKey == activePlayerKey,
+                isAutoRecommended = item.index == autoRecommendedIndex,
+            )
+        }
+    }
+
+    /**
      * Picks the best initial group index for a brand-new anime with no per-anime saved preference
-     * yet, respecting the user's persisted [savedFilter] when it has an active filter.
+     * yet, honoring the user's [savedFilter] and/or personal dubbing [affinityScores].
      *
-     * Returns `-1` when no filter is active or no matching group is found.
+     * Returns `-1` when neither filter nor user affinity suggests an override.
      */
     fun findDefaultGroupIndexForFilter(
         groups: List<EpisodeGroup>,
         savedFilter: DubbingFilterState,
+        affinityScores: Map<String, Int> = emptyMap(),
     ): Int {
-        if (groups.isEmpty() || !savedFilter.hasActiveFilter) return -1
+        if (groups.isEmpty()) return -1
+        val hasAffinity = affinityScores.values.any { it >= AFFINITY_FAVORITE_THRESHOLD }
+        if (!savedFilter.hasActiveFilter && !hasAffinity) return -1
+
         val effective = resolveEffectiveFilter(groups, savedFilter)
-        val entries = buildPickerEntries(groups, effective)
-        return entries.firstOrNull { it.episodeCount > 0 }?.primaryGroupIndex ?: -1
+        val entries = buildPickerEntries(groups, effective, affinityScores = affinityScores)
+        if (entries.isEmpty()) return -1
+
+        if (savedFilter.hasActiveFilter) {
+            return entries.firstOrNull { it.episodeCount > 0 }?.primaryGroupIndex ?: -1
+        }
+        // Only auto-pick by affinity when the user actually has a favored studio present with full coverage
+        val overallMax = entries.maxOfOrNull { it.episodeCount } ?: 0
+        val topFav = entries.firstOrNull {
+            it.isUserPreferred && hasFullCoverage(it.episodeCount, overallMax)
+        }
+        return topFav?.primaryGroupIndex ?: -1
+    }
+
+    private fun resolveBucketDubbingType(
+        bucketKey: MergeBucketKey,
+        members: List<IndexedGroup>,
+    ): DubbingType = when (bucketKey.trackKind) {
+        MergeTrackKind.SUBTITLES -> DubbingType.SUBTITLES
+        MergeTrackKind.ORIGINAL -> DubbingType.ORIGINAL
+        MergeTrackKind.RUSSIAN_AUDIO -> {
+            if (members.any { it.type == DubbingType.DUBBING }) {
+                DubbingType.DUBBING
+            } else {
+                DubbingType.VOICEOVER
+            }
+        }
+    }
+
+    private fun deduplicateMembersByPlayer(
+        members: List<IndexedGroup>,
+        bucketMaxEpisodes: Int,
+    ): List<IndexedGroup> {
+        if (members.size <= 1) return members
+        val sorted = members.sortedWith(memberComparator(bucketMaxEpisodes))
+        val byPlayer = linkedMapOf<String, IndexedGroup>()
+        for (item in sorted) {
+            byPlayer.putIfAbsent(item.playerKey, item)
+        }
+        return byPlayer.values.toList()
     }
 
     private fun indexGroups(
@@ -684,6 +999,7 @@ object DubbingPickerLogic {
 
     private fun entryComparator(overallMaxEpisodes: Int): Comparator<DubbingPickerEntry> =
         compareByDescending<DubbingPickerEntry> { hasFullCoverage(it.episodeCount, overallMaxEpisodes) }
+            .thenByDescending { it.affinityScore }
             .thenByDescending { if (it.isFullHd) 1 else 0 }
             .thenByDescending { playerPriority(canonicalPlayerKey(it.primaryGroup.playerName)) }
             .thenByDescending { it.episodeCount }
@@ -692,11 +1008,12 @@ object DubbingPickerLogic {
 
     private fun chooseDisplayTitle(
         bucketKey: MergeBucketKey,
+        effectiveType: DubbingType,
         members: List<IndexedGroup>,
         primary: IndexedGroup,
     ): String {
         if (members.size <= 1) {
-            return primary.group.translationName.trim().ifBlank { bucketKey.type.labelRu }
+            return primary.group.translationName.trim().ifBlank { effectiveType.labelRu }
         }
 
         val bestName = members
@@ -713,7 +1030,7 @@ object DubbingPickerLogic {
                     // Prefer clean labels without parenthetical suffixes
                     if (!name.contains('(')) score += 10
                     // Prefer explicit Russian type prefix when present
-                    when (bucketKey.type) {
+                    when (effectiveType) {
                         DubbingType.VOICEOVER -> if (lower.startsWith("озвучка")) score += 15
                         DubbingType.DUBBING -> if (lower.startsWith("дубляж")) score += 15
                         DubbingType.SUBTITLES -> if (lower.startsWith("субтитр")) score += 15
@@ -726,6 +1043,6 @@ object DubbingPickerLogic {
                 }.thenByDescending { it.length },
             )
 
-        return bestName?.ifBlank { bucketKey.type.labelRu } ?: bucketKey.type.labelRu
+        return bestName?.ifBlank { effectiveType.labelRu } ?: effectiveType.labelRu
     }
 }

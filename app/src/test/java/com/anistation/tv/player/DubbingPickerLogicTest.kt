@@ -90,38 +90,34 @@ class DubbingPickerLogicTest {
     }
 
     @Test
-    fun buildPickerEntries_autoModeMergesDuplicatesPicksBestPlayerAndSeparatesTypes() {
+    fun buildPickerEntries_autoModeMergesVoiceoverAndDubbingOfSameStudioAndSeparatesSubtitles() {
         val groups = listOf(
-            // Same studio (AniLibria / AniLiberty) across 4 players -> should merge into 1 VOICEOVER row with CVH +3
+            // Same studio (AniLibria / AniLiberty) across 4 players + CVH Dubbing label -> collapses into 1 row with CVH +3
             makeGroup("kodik_libria", "Озвучка AniLibria", "Kodik", 24, "720p"),
             makeGroup("alloha_libria", "Озвучка AniLibria", "Alloha", 24, "1080p"),
             makeGroup("aksor_libria", "Озвучка AniLibria.TV", "Aksor", 24, "1080p+"),
             makeGroup("cvh_liberty", "Озвучка AniLiberty", "CVH", 24, "1080p+"),
-            // Same studio as DUBBING -> must NOT merge with VOICEOVER!
+            // Same studio tagged as DUBBING on CVH -> merges with VOICEOVER of the same studio!
             makeGroup("cvh_libria_dub", "Дубляж AniLibria", "CVH", 24, "1080p+"),
-            // Same studio as SUBTITLES -> must NOT merge with VOICEOVER or DUBBING!
+            // Same studio as SUBTITLES -> must NEVER merge with Russian audio!
             makeGroup("kodik_libria_sub", "Субтитры AniLibria", "Kodik", 24, "720p"),
-            // Dream Cast / DreamCast synonym merge with AniLibria HLS outranking CVH -> Aksor -> Alloha -> Kodik
+            // Dream Cast / DreamCast synonym merge across CVH + Kodik
             makeGroup("kodik_dc", "Озвучка DreamCast", "Kodik", 24, "720p"),
             makeGroup("cvh_dc", "Озвучка Dream Cast", "CVH", 24, "1080p+"),
         )
 
         val entries = DubbingPickerLogic.buildPickerEntries(groups, DubbingFilterState())
-        assertEquals(4, entries.size)
+        assertEquals(3, entries.size)
 
-        val libriaVoice = entries.first { it.dubbingType == DubbingType.VOICEOVER && it.displayTitle.contains("AniLibria") }
-        assertEquals(3, libriaVoice.primaryGroupIndex) // CVH wins over Aksor/Alloha/Kodik
-        assertEquals("CVH +3", libriaVoice.playerSummary)
-        assertEquals(3, libriaVoice.backupCount)
-        assertEquals("1080p+", libriaVoice.qualityBadge)
-        assertTrue(libriaVoice.isFullHd)
-        assertTrue(libriaVoice.containsGroupIndex(0)) // Kodik backup recognized as member
-        assertTrue(libriaVoice.containsGroupIndex(3)) // CVH primary
-
-        val libriaDub = entries.first { it.dubbingType == DubbingType.DUBBING }
-        assertEquals(4, libriaDub.primaryGroupIndex)
-        assertEquals("CVH", libriaDub.playerSummary)
-        assertEquals(0, libriaDub.backupCount)
+        val libria = entries.first { it.dubbingType == DubbingType.DUBBING && it.displayTitle.contains("AniLibria") }
+        assertEquals(3, libria.primaryGroupIndex) // CVH wins over Aksor/Alloha/Kodik
+        assertEquals("CVH +3", libria.playerSummary)
+        assertEquals(3, libria.backupCount) // 4 distinct players: CVH, Aksor, Alloha, Kodik (duplicate CVH collapsed!)
+        assertEquals("1080p+", libria.qualityBadge)
+        assertTrue(libria.isFullHd)
+        assertTrue(libria.containsGroupIndex(0)) // Kodik backup recognized as member
+        assertTrue(libria.containsGroupIndex(3)) // CVH primary
+        assertTrue(libria.containsGroupIndex(4)) // CVH dubbing alias recognized as member
 
         val libriaSub = entries.first { it.dubbingType == DubbingType.SUBTITLES }
         assertEquals(5, libriaSub.primaryGroupIndex)
@@ -162,7 +158,7 @@ class DubbingPickerLogicTest {
     }
 
     @Test
-    fun buildPickerEntries_specificPlayerFilterShowsTracksDirectlyWithoutMerging() {
+    fun buildPickerEntries_specificPlayerFilterDeduplicatesSameStudioAliases() {
         val groups = listOf(
             makeGroup("cvh_libria", "Озвучка AniLiberty", "CVH", 24, "1080p+"),
             makeGroup("kodik_libria", "Озвучка AniLibria", "Kodik", 24, "720p"),
@@ -174,10 +170,10 @@ class DubbingPickerLogicTest {
             groups = groups,
             filter = DubbingFilterState(playerKey = DubbingPickerLogic.PLAYER_KODIK),
         )
-        // All 3 Kodik rows appear directly without collapsing synonyms
-        assertEquals(3, kodikEntries.size)
+        // Duplicate AniLibria/AniLiberty inside Kodik collapses into 1 row + Субтитры = 2 rows
+        assertEquals(2, kodikEntries.size)
         assertTrue(kodikEntries.all { it.backupCount == 0 && it.playerSummary == "Kodik" })
-        assertEquals(listOf(1, 2, 3), kodikEntries.map { it.primaryGroupIndex })
+        assertEquals(listOf(1, 3), kodikEntries.map { it.primaryGroupIndex })
     }
 
     @Test
@@ -327,5 +323,133 @@ class DubbingPickerLogicTest {
         // Without requiredEpisode (DetailsScreen), all 5 unique studios remain visible
         val allTitleEntries = DubbingPickerLogic.buildPickerEntries(groups, DubbingFilterState())
         assertEquals(5, allTitleEntries.size)
+    }
+
+    @Test
+    fun normalization_transliteratesCyrillicStripsOrgNoiseAndProtectsDublyazhnaya() {
+        // «ТО Дубляжная» must NOT be falsely classified as DUBBING, and must equal «Дубляжная»
+        assertEquals(DubbingType.VOICEOVER, DubbingPickerLogic.classifyDubbingType("Озвучка ТО Дубляжная"))
+        assertEquals(DubbingType.VOICEOVER, DubbingPickerLogic.classifyDubbingType("Дубляжная"))
+        assertEquals(
+            DubbingPickerLogic.bucketKeyFor("Озвучка ТО Дубляжная"),
+            DubbingPickerLogic.bucketKeyFor("Дубляжная"),
+        )
+
+        // Transliteration + prefix/suffix stripping for unknown / extra studios
+        assertEquals(
+            DubbingPickerLogic.normalizeStudioKey("Озвучка Оканэ"),
+            DubbingPickerLogic.normalizeStudioKey("Озвучка Okane"),
+        )
+        assertEquals(
+            DubbingPickerLogic.normalizeStudioKey("Озвучка Комната Диди"),
+            DubbingPickerLogic.normalizeStudioKey("Komnata Didi"),
+        )
+        assertEquals(
+            DubbingPickerLogic.normalizeStudioKey("Freedub Studio"),
+            DubbingPickerLogic.normalizeStudioKey("Freedub"),
+        )
+        assertEquals(
+            DubbingPickerLogic.normalizeStudioKey("Studio Rizava"),
+            DubbingPickerLogic.normalizeStudioKey("Rizava"),
+        )
+
+        // Voiceover & Dubbing of the same studio share the same canonical bucketKey
+        assertEquals(
+            DubbingPickerLogic.bucketKeyFor("Озвучка StudioBand"),
+            DubbingPickerLogic.bucketKeyFor("Дубляж Студийная Банда"),
+        )
+    }
+
+    @Test
+    fun findAlternativePlayersForActiveGroup_returnsDistinctServersForCurrentStudioInPriorityOrder() {
+        val groups = listOf(
+            makeGroup("kodik_sb", "Озвучка StudioBand", "Kodik", 28, "720p"),
+            makeGroup("aniboom_sb", "Озвучка Студийная Банда", "Aniboom", 28, "1080p"),
+            makeGroup("sameband_sb", "Озвучка Студийная Банда", "SameBand HLS", 28, "1080p"),
+            makeGroup("cvh_sb", "Дубляж Студийная Банда", "CVH", 28, "1080p+"),
+            makeGroup("cvh_dc", "Озвучка Dream Cast", "CVH", 28, "1080p+"),
+        )
+
+        val alternatives = DubbingPickerLogic.findAlternativePlayersForActiveGroup(
+            groups = groups,
+            activeGroupIndex = 1, // Aniboom active
+        )
+        assertEquals(4, alternatives.size)
+        assertEquals(
+            listOf(
+                DubbingPickerLogic.PLAYER_CVH,
+                DubbingPickerLogic.PLAYER_ANIBOOM,
+                DubbingPickerLogic.PLAYER_SAMEBAND,
+                DubbingPickerLogic.PLAYER_KODIK,
+            ),
+            alternatives.map { it.playerKey },
+        )
+        assertTrue(alternatives[0].isAutoRecommended)
+        assertFalse(alternatives[0].isSelected)
+        assertTrue(alternatives[1].isSelected)
+        assertFalse(alternatives[1].isAutoRecommended)
+    }
+
+    @Test
+    fun personalAffinityRanking_promotesFavoriteStudiosAndAutoSelectsOnNewAnime() {
+        val groups = listOf(
+            makeGroup("libria_hls", "Озвучка AniLibria", "AniLibria HLS", 24, "1080p"),
+            makeGroup("cvh_dc", "Озвучка Dream Cast", "CVH", 24, "1080p+"),
+            makeGroup("sameband_sb", "Озвучка Студийная Банда", "SameBand HLS", 24, "1080p"),
+            makeGroup("kodik_sb", "Озвучка StudioBand", "Kodik", 24, "720p"),
+            makeGroup("cvh_stub_sb", "Озвучка StudioBand", "CVH", 2, "1080p+"),
+        )
+
+        val scores = DubbingPickerLogic.computeAffinityScores(
+            explicitChoiceCounts = mapOf(DubbingPickerLogic.bucketKeyFor("Студийная Банда") to 3),
+            savedPreferenceTranslations = listOf("yummy:1" to "Озвучка Dream Cast"),
+            watchHistoryTranslations = listOf(
+                "yummy:1" to "Озвучка Dream Cast", // already counted in savedPreferenceTranslations -> not double-counted
+                "yummy:2" to "Озвучка StudioBand",
+            ),
+        )
+        // StudioBand = 3*4 + 2 = 14, DreamCast = 3
+        assertEquals(14, scores[DubbingPickerLogic.bucketKeyFor("Студийная Банда")])
+        assertEquals(3, scores[DubbingPickerLogic.bucketKeyFor("Dream Cast")])
+
+        val ranked = DubbingPickerLogic.buildPickerEntries(
+            groups = groups,
+            filter = DubbingFilterState(),
+            affinityScores = scores,
+        )
+        // StudioBand rises to #1 above AniLibria HLS, picking full 24-ep SameBand HLS (index 2) over 2-ep CVH stub!
+        assertEquals(2, ranked[0].primaryGroupIndex)
+        assertTrue(ranked[0].isUserPreferred)
+        assertEquals(14, ranked[0].affinityScore)
+        // Dream Cast (score 3 < threshold 4) still ranks above AniLibria (score 0)
+        assertEquals(1, ranked[1].primaryGroupIndex)
+        assertFalse(ranked[1].isUserPreferred)
+        // Brand-new anime auto-selects favorite StudioBand (index 2)
+        val defaultIdx = DubbingPickerLogic.findDefaultGroupIndexForFilter(
+            groups = groups,
+            savedFilter = DubbingFilterState(),
+            affinityScores = scores,
+        )
+        assertEquals(2, defaultIdx)
+    }
+
+    @Test
+    fun mergeEpisodeGroupsAndMergeDirectCvh_collapseSamePlayerCrossProviderDuplicates() {
+        val yummyCvh = makeGroup("yummy_cvh_sb", "Озвучка StudioBand", "Плеер CVH", 12, "1080p+")
+        val directCvh = makeGroup("direct_cvh_sb", "Дубляж Студийная Банда", "CVH", 24, "1080p+")
+        val mergedCvh = com.anistation.tv.data.remote.YummyAnimeProvider.mergeDirectCvhGroups(
+            existingGroups = listOf(yummyCvh),
+            directCvhGroups = listOf(directCvh),
+        )
+        assertEquals(1, mergedCvh.size)
+        assertEquals(24, mergedCvh[0].episodes.size)
+
+        val yummyLibria = makeGroup("anilibria_direct::hls", "Озвучка AniLibria", "AniLibria HLS", 24, "1080p")
+        val directLibria = makeGroup("anilibria::hls", "Озвучка AniLibria", "Прямой HLS", 24, "1080p")
+        val mergedAll = com.anistation.tv.domain.model.UnifiedCatalogLogic.mergeEpisodeGroups(
+            primaryGroups = listOf(yummyLibria),
+            extraGroups = listOf(directLibria),
+        )
+        assertEquals(1, mergedAll.size)
     }
 }

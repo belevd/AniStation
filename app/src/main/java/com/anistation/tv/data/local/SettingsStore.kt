@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.anistation.tv.data.remote.GitHubUpdateChecker
+import com.anistation.tv.data.remote.NetworkHelper
 import com.anistation.tv.data.remote.ReleaseUpdateInfo
 import com.anistation.tv.domain.model.YummyAccount
 import com.anistation.tv.player.AudioBoostPreset
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "anistation_settings")
@@ -65,6 +67,7 @@ data class AppSettings(
     val dubbingTypeFilter: String = DubbingType.ALL.storedKey,
     val dubbingQualityFilter: String = DubbingQualityFilter.ALL.storedKey,
     val dubbingPlayerFilter: String = DubbingPickerLogic.PLAYER_AUTO,
+    val dubbingChoiceStatsJson: String = "",
     val searchHistoryJson: String = "",
     val ongoingTrackerEnabled: Boolean = true,
     val ongoingTrackerIntervalHours: Int = DEFAULT_ONGOING_TRACKER_INTERVAL_HOURS,
@@ -76,8 +79,16 @@ data class AppSettings(
         get() = DubbingFilterState(
             type = DubbingType.fromStored(dubbingTypeFilter),
             quality = DubbingQualityFilter.fromStored(dubbingQualityFilter),
-            playerKey = dubbingPlayerFilter.trim().ifBlank { DubbingPickerLogic.PLAYER_AUTO },
+            // Hierarchy: dubbing picker always operates in Auto-player mode; manual server switching
+            // lives at Level 2 inside Player Settings -> «Источник потока».
+            playerKey = DubbingPickerLogic.PLAYER_AUTO,
         )
+
+    val dubbingChoiceStatsByProfile: Map<String, Map<String, Int>>
+        get() = parseDubbingChoiceStats(dubbingChoiceStatsJson)
+
+    val dubbingChoiceCountsForActiveProfile: Map<String, Int>
+        get() = dubbingChoiceStatsByProfile[activeProfileId].orEmpty()
 
     fun cachedAvailableUpdate(currentVersion: String): ReleaseUpdateInfo? =
         GitHubUpdateChecker.deserializeReleaseInfo(cachedUpdateJson, currentVersion)
@@ -143,6 +154,32 @@ data class AppSettings(
 
         val DEFAULT_STREAM_SOURCES: Set<String> = setOf("aniboom", "sameband")
 
+        fun parseDubbingChoiceStats(raw: String): Map<String, Map<String, Int>> {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return emptyMap()
+            return runCatching {
+                NetworkHelper.json.decodeFromString<Map<String, Map<String, Int>>>(trimmed)
+                    .mapValues { (_, counts) ->
+                        counts.filter { (k, v) -> k.isNotBlank() && v > 0 }
+                    }
+                    .filterValues { it.isNotEmpty() }
+            }.getOrDefault(emptyMap())
+        }
+
+        fun serializeDubbingChoiceStats(stats: Map<String, Map<String, Int>>): String {
+            val cleaned = stats
+                .mapValues { (_, counts) ->
+                    counts.entries
+                        .filter { (k, v) -> k.isNotBlank() && v > 0 }
+                        .sortedByDescending { it.value }
+                        .take(60)
+                        .associate { it.key to it.value.coerceAtMost(DubbingPickerLogic.MAX_EXPLICIT_CHOICES_PER_BUCKET) }
+                }
+                .filterValues { it.isNotEmpty() }
+            if (cleaned.isEmpty()) return ""
+            return runCatching { NetworkHelper.json.encodeToString(cleaned) }.getOrDefault("")
+        }
+
         fun serializeProfiles(profiles: List<LocalProfile>): String {
             val normalized = if (profiles.any { it.id == DEFAULT_PROFILE_ID }) {
                 profiles
@@ -185,6 +222,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val DUBBING_TYPE_FILTER = stringPreferencesKey("dubbing_type_filter")
         val DUBBING_QUALITY_FILTER = stringPreferencesKey("dubbing_quality_filter")
         val DUBBING_PLAYER_FILTER = stringPreferencesKey("dubbing_player_filter")
+        val DUBBING_CHOICE_STATS_JSON = stringPreferencesKey("dubbing_choice_stats_json")
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
         val ONGOING_TRACKER_ENABLED = booleanPreferencesKey("ongoing_tracker_enabled")
         val ONGOING_TRACKER_INTERVAL_HOURS = intPreferencesKey("ongoing_tracker_interval_hours")
@@ -233,6 +271,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
                 ?: DubbingQualityFilter.ALL.storedKey,
             dubbingPlayerFilter = prefs[Keys.DUBBING_PLAYER_FILTER]?.takeIf { it.isNotBlank() }
                 ?: DubbingPickerLogic.PLAYER_AUTO,
+            dubbingChoiceStatsJson = prefs[Keys.DUBBING_CHOICE_STATS_JSON].orEmpty(),
             searchHistoryJson = prefs[Keys.SEARCH_HISTORY_JSON].orEmpty(),
             ongoingTrackerEnabled = prefs[Keys.ONGOING_TRACKER_ENABLED] ?: true,
             ongoingTrackerIntervalHours = AppSettings.sanitizeOngoingTrackerIntervalHours(
@@ -441,6 +480,22 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         }
     }
 
+    suspend fun recordDubbingChoice(profileId: String, bucketKey: String) {
+        val cleanProfile = profileId.trim().ifBlank { AppSettings.DEFAULT_PROFILE_ID }
+        val cleanBucket = bucketKey.trim()
+        if (cleanBucket.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = AppSettings.parseDubbingChoiceStats(prefs[Keys.DUBBING_CHOICE_STATS_JSON].orEmpty())
+                .mapValues { it.value.toMutableMap() }
+                .toMutableMap()
+            val profileMap = current.getOrPut(cleanProfile) { mutableMapOf() }
+            val nextCount = ((profileMap[cleanBucket] ?: 0) + 1)
+                .coerceAtMost(DubbingPickerLogic.MAX_EXPLICIT_CHOICES_PER_BUCKET)
+            profileMap[cleanBucket] = nextCount
+            prefs[Keys.DUBBING_CHOICE_STATS_JSON] = AppSettings.serializeDubbingChoiceStats(current)
+        }
+    }
+
     suspend fun addSearchHistory(query: String) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
@@ -500,6 +555,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         dubbingTypeFilter: String?,
         dubbingQualityFilter: String?,
         dubbingPlayerFilter: String?,
+        dubbingChoiceStats: Map<String, Map<String, Int>>? = null,
         searchHistory: List<String>,
         replaceAll: Boolean,
     ) {
@@ -560,6 +616,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
                 if (dubbingTypeFilter != null) prefs[Keys.DUBBING_TYPE_FILTER] = dubbingTypeFilter
                 if (dubbingQualityFilter != null) prefs[Keys.DUBBING_QUALITY_FILTER] = dubbingQualityFilter
                 if (dubbingPlayerFilter != null) prefs[Keys.DUBBING_PLAYER_FILTER] = dubbingPlayerFilter
+                if (dubbingChoiceStats != null) {
+                    prefs[Keys.DUBBING_CHOICE_STATS_JSON] = AppSettings.serializeDubbingChoiceStats(dubbingChoiceStats)
+                }
                 prefs[Keys.SEARCH_HISTORY_JSON] = AppSettings.serializeSearchHistory(
                     searchHistory.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
                 )
@@ -576,6 +635,18 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
                 if (enabledStreamSources != null) {
                     val currentStreams = prefs[Keys.ENABLED_STREAM_SOURCES] ?: AppSettings.DEFAULT_STREAM_SOURCES
                     prefs[Keys.ENABLED_STREAM_SOURCES] = currentStreams + enabledStreamSources
+                }
+                if (!dubbingChoiceStats.isNullOrEmpty()) {
+                    val currentStats = AppSettings.parseDubbingChoiceStats(prefs[Keys.DUBBING_CHOICE_STATS_JSON].orEmpty())
+                        .mapValues { it.value.toMutableMap() }
+                        .toMutableMap()
+                    for ((profId, bucketCounts) in dubbingChoiceStats) {
+                        val targetMap = currentStats.getOrPut(profId) { mutableMapOf() }
+                        for ((bucket, count) in bucketCounts) {
+                            targetMap[bucket] = maxOf(targetMap[bucket] ?: 0, count)
+                        }
+                    }
+                    prefs[Keys.DUBBING_CHOICE_STATS_JSON] = AppSettings.serializeDubbingChoiceStats(currentStats)
                 }
                 val currentHistory = AppSettings.parseSearchHistory(prefs[Keys.SEARCH_HISTORY_JSON].orEmpty())
                 val mergedHistory = buildList {

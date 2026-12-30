@@ -37,6 +37,7 @@ import com.anistation.tv.domain.model.YummyAccount
 import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.domain.provider.ProviderRegistry
 import com.anistation.tv.domain.provider.StreamSourceRegistry
+import com.anistation.tv.player.DubbingPickerLogic
 import com.anistation.tv.domain.recommendation.RecommendationItem
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -423,6 +424,28 @@ class AnimeRepository(
             db.watchHistoryDao().observeDubbingPreference(scopedKey(profileId, providerId, animeId))
         }
 
+    /**
+     * Observes the active profile's personal dubbing affinity scores (`bucketKey -> score`)
+     * derived from explicit dubbing selections, per-anime saved dubbing preferences, and watch history.
+     */
+    fun observeDubbingAffinityScores(): Flow<Map<String, Int>> =
+        settingsStore.settingsFlow
+            .map { it.activeProfileId to it.dubbingChoiceCountsForActiveProfile }
+            .distinctUntilChanged()
+            .flatMapLatest { (profileId, explicitCounts) ->
+                combine(
+                    db.watchHistoryDao().observeDubbingPreferencesForProfile(profileId),
+                    db.watchHistoryDao().observeAllWatchStates(profileId),
+                ) { prefs, states ->
+                    DubbingPickerLogic.computeAffinityScores(
+                        explicitChoiceCounts = explicitCounts,
+                        savedPreferenceTranslations = prefs.map { "${it.providerId}:${it.animeId}" to it.translationName },
+                        watchHistoryTranslations = states.map { "${it.providerId}:${it.animeId}" to it.lastTranslationName },
+                    )
+                }
+            }
+            .distinctUntilChanged()
+
     suspend fun getDubbingPreference(providerId: String, animeId: String): AnimeDubbingPreferenceEntity? {
         val profileId = settingsStore.current().activeProfileId
         return db.watchHistoryDao().getDubbingPreference(scopedKey(profileId, providerId, animeId))
@@ -434,6 +457,7 @@ class AnimeRepository(
         groupId: String,
         translationName: String,
         playerName: String,
+        recordChoiceStat: Boolean = true,
     ) {
         val trimmedTrans = translationName.trim()
         val trimmedPlayer = playerName.trim()
@@ -452,12 +476,17 @@ class AnimeRepository(
                 profileId = profileId,
             ),
         )
+        if (recordChoiceStat && trimmedTrans.isNotBlank()) {
+            val bucketKey = DubbingPickerLogic.bucketKeyFor(trimmedTrans)
+            runCatching { settingsStore.recordDubbingChoice(profileId, bucketKey) }
+        }
     }
 
     fun saveDubbingPreferenceAsync(
         providerId: String,
         animeId: String,
         group: EpisodeGroup,
+        recordChoiceStat: Boolean = true,
     ) {
         syncScope.launch {
             saveDubbingPreference(
@@ -466,6 +495,7 @@ class AnimeRepository(
                 groupId = group.id,
                 translationName = group.translationName,
                 playerName = group.playerName,
+                recordChoiceStat = recordChoiceStat,
             )
         }
     }
