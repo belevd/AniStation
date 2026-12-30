@@ -103,6 +103,7 @@ import coil3.size.Precision
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.EpisodeProgressEntity
+import com.anistation.tv.domain.model.AnimeIdentityLogic
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeMetadataEnricher
@@ -121,6 +122,7 @@ import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.player.PlayerLogic
 import com.anistation.tv.ui.components.AnimeCoverImage
 import com.anistation.tv.ui.components.AnimePosterCard
+import com.anistation.tv.ui.components.AnimeQuickActionsDialog
 import com.anistation.tv.ui.components.DubbingFilterBar
 import com.anistation.tv.ui.components.DubbingPickerEmptyState
 import com.anistation.tv.ui.components.DubbingPickerEntryRow
@@ -133,7 +135,10 @@ import com.anistation.tv.ui.components.providerBadgeColor
 import com.anistation.tv.ui.components.providerShortName
 import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.navigation.DetailsScreenState
+import com.anistation.tv.ui.theme.AmbientBackdropGlow
 import com.anistation.tv.ui.theme.AniColors
+import com.anistation.tv.ui.theme.AniSpacing
+import com.anistation.tv.ui.theme.rememberAmbientColor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -152,6 +157,7 @@ private enum class DetailsFocusTarget {
     JUMP_BUTTON,
     RESET_BUTTON,
     LAST_EPISODE,
+    LAST_RECOMMENDATION,
 }
 
 private enum class DetailsHeroAction {
@@ -195,9 +201,21 @@ fun DetailsScreen(
     val dubbingPreference by repository.observeDubbingPreference(providerId, animeId).collectAsState(initial = null)
     val episodeProgressList by repository.observeEpisodeProgress(providerId, animeId).collectAsState(initial = emptyList())
     val libraryEntry by repository.observeLibraryEntry(providerId, animeId).collectAsState(initial = null)
+    val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
+    val canonicalMap by repository.canonicalByProviderKeyFlow.collectAsState(initial = emptyMap())
 
     val progressByEp = remember(episodeProgressList) {
         episodeProgressList.associateBy { it.episodeNumber }
+    }
+    val libraryByCanonical = remember(allLibrary, canonicalMap) {
+        allLibrary.associateBy { entry ->
+            AnimeIdentityLogic.lookupCanonicalId(
+                providerId = entry.providerId,
+                animeId = entry.animeId,
+                canonicalByProviderKey = canonicalMap,
+                fallbackKey = entry.compositeKey,
+            )
+        }
     }
 
     var isLoading by remember(providerId, animeId, savedState) { mutableStateOf(savedState.details == null) }
@@ -210,6 +228,8 @@ fun DetailsScreen(
     var showJumpDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var showResetProgressDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var showDescriptionDialog by remember(providerId, animeId) { mutableStateOf(false) }
+    var quickActionRec by remember(providerId, animeId) { mutableStateOf<AnimeItem?>(null) }
+    var lastQuickActionRecKey by remember(providerId, animeId) { mutableStateOf<String?>(null) }
     var jumpInput by remember(providerId, animeId) { mutableStateOf("") }
     var currentEpisodeColumns by remember { mutableIntStateOf(5) }
     var focusRestoreCounter by remember(savedState) { mutableIntStateOf(0) }
@@ -229,6 +249,9 @@ fun DetailsScreen(
     val episodeFocusRequesters = remember(providerId, animeId, savedState) {
         mutableMapOf<String, FocusRequester>()
     }
+    val recFocusRequesters = remember(providerId, animeId, savedState) {
+        mutableMapOf<String, FocusRequester>()
+    }
 
     fun requestFocusLater(target: DetailsFocusTarget) {
         focusRestoreCounter += 1
@@ -243,7 +266,8 @@ fun DetailsScreen(
             !showDubbingDialog &&
             !showRangeDialog &&
             !showResetProgressDialog &&
-            !showDescriptionDialog,
+            !showDescriptionDialog &&
+            quickActionRec == null,
         onBack = onBack,
     )
 
@@ -403,7 +427,7 @@ fun DetailsScreen(
     // and auto-focus the primary Watch CTA immediately on fresh entry so D-pad never stalls.
     LaunchedEffect(isTopLayer, savedState.details != null) {
         if (!isTopLayer || savedState.details == null) return@LaunchedEffect
-        if (showListPicker || showQualityPicker || showDubbingDialog || showRangeDialog || showJumpDialog || showResetProgressDialog || showDescriptionDialog) {
+        if (showListPicker || showQualityPicker || showDubbingDialog || showRangeDialog || showJumpDialog || showResetProgressDialog || showDescriptionDialog || quickActionRec != null) {
             return@LaunchedEffect
         }
         val targetKey = savedState.lastFocusedEpisodeKey
@@ -507,6 +531,21 @@ fun DetailsScreen(
                     runCatching { primaryCtaFocusRequester.requestFocus() }
                 }
             }
+            DetailsFocusTarget.LAST_RECOMMENDATION -> {
+                val targetKey = lastQuickActionRecKey
+                var focused = false
+                if (targetKey != null) {
+                    focused = recFocusRequesters[targetKey]?.let { req -> runCatching { req.requestFocus() }.isSuccess } == true
+                    if (!focused) {
+                        withFrameNanos {}
+                        focused = recFocusRequesters[targetKey]?.let { req -> runCatching { req.requestFocus() }.isSuccess } == true
+                    }
+                }
+                if (!focused) {
+                    withFrameNanos {}
+                    runCatching { primaryCtaFocusRequester.requestFocus() }
+                }
+            }
         }
         pendingFocusTarget = null
     }
@@ -532,7 +571,7 @@ fun DetailsScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .padding(horizontal = 36.dp),
+                    .padding(horizontal = AniSpacing.ScreenHorizontal),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
@@ -645,6 +684,7 @@ fun DetailsScreen(
 
         // Background full-bleed artwork (downsampled to 720p to keep TV memory & decode fast)
         val backdropUrl = item.backdropUrl ?: item.posterUrl
+        val ambientColor by rememberAmbientColor(imageUrl = backdropUrl)
         val backdropRequest = remember(context, backdropUrl) {
             if (backdropUrl.isBlank()) {
                 null
@@ -677,6 +717,11 @@ fun DetailsScreen(
                     ),
                 ),
         )
+        AmbientBackdropGlow(
+            ambientColor = ambientColor,
+            alpha = 0.24f,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         @OptIn(ExperimentalFoundationApi::class)
         val verticalBringIntoViewSpec = rememberTvEdgeBringIntoViewSpec(
@@ -688,7 +733,7 @@ fun DetailsScreen(
         CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val episodeColumns = calculateGridColumns(
-                maxWidth = maxWidth - 72.dp,
+                maxWidth = maxWidth - (AniSpacing.ScreenHorizontal * 2),
                 minCardWidth = 172.dp,
                 spacing = 12.dp,
             )
@@ -710,7 +755,7 @@ fun DetailsScreen(
             LazyColumn(
                 state = savedState.listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 36.dp, vertical = 24.dp),
+                contentPadding = PaddingValues(horizontal = AniSpacing.ScreenHorizontal, vertical = AniSpacing.ScreenTop),
                 verticalArrangement = Arrangement.spacedBy(22.dp),
             ) {
                 // Compact non-focusable top metadata strip (hardware Back button returns cleanly without stealing initial focus)
@@ -1297,9 +1342,17 @@ fun DetailsScreen(
                                     items = recommendedItems,
                                     key = { rec -> rec.compositeKey },
                                 ) { rec ->
+                                    val recFocusRequester = remember(rec.compositeKey, recFocusRequesters) {
+                                        recFocusRequesters.getOrPut(rec.compositeKey) { FocusRequester() }
+                                    }
                                     AnimePosterCard(
                                         item = rec,
+                                        focusRequester = recFocusRequester,
                                         onClick = { onOpenAnime(rec.providerId, rec.id) },
+                                        onLongClick = {
+                                            lastQuickActionRecKey = rec.compositeKey
+                                            quickActionRec = rec
+                                        },
                                     )
                                 }
                             }
@@ -1502,6 +1555,44 @@ fun DetailsScreen(
                 },
             )
         }
+
+        quickActionRec?.let { rec ->
+            val recLibraryEntry = remember(rec, libraryByCanonical, canonicalMap, allLibrary) {
+                libraryByCanonical[
+                    AnimeIdentityLogic.lookupCanonicalId(
+                        providerId = rec.providerId,
+                        animeId = rec.id,
+                        canonicalByProviderKey = canonicalMap,
+                        fallbackKey = rec.compositeKey,
+                    ),
+                ] ?: libraryByCanonical[AnimeIdentityLogic.canonicalIdFor(rec)]
+                    ?: allLibrary.firstOrNull { it.providerId == rec.providerId && it.animeId == rec.id }
+            }
+            val recIsFavorite = recLibraryEntry?.isFavorite == true
+            val recListType = recLibraryEntry?.listType?.let { raw ->
+                runCatching { WatchListType.valueOf(raw) }.getOrNull()
+            }
+            AnimeQuickActionsDialog(
+                anime = rec,
+                isFavorite = recIsFavorite,
+                currentListType = recListType,
+                showNotInterested = false,
+                onPrimaryAction = {
+                    quickActionRec = null
+                    onOpenAnime(rec.providerId, rec.id)
+                },
+                onToggleFavorite = {
+                    scope.launch { repository.toggleFavorite(rec) }
+                },
+                onSetListType = { newListType ->
+                    scope.launch { repository.setAnimeListStatus(rec, newListType) }
+                },
+                onDismiss = {
+                    quickActionRec = null
+                    requestFocusLater(DetailsFocusTarget.LAST_RECOMMENDATION)
+                },
+            )
+        }
     }
 }
 
@@ -1542,7 +1633,7 @@ private fun WatchListPickerDialog(
                     .width(420.dp)
                     .heightIn(max = 460.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(24.dp),
@@ -1632,7 +1723,7 @@ private fun QualityPickerDialog(
                     .width(400.dp)
                     .heightIn(max = 460.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(24.dp),
@@ -1749,7 +1840,7 @@ private fun DubbingPickerDialog(
                     .width(700.dp)
                     .heightIn(max = 500.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1915,7 +2006,7 @@ private fun EpisodeRangePickerDialog(
                     .width(720.dp)
                     .heightIn(max = 460.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -2257,7 +2348,7 @@ private fun QuickJumpEpisodeOverlay(
                     .width(560.dp)
                     .heightIn(max = 460.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(18.dp),
@@ -2472,7 +2563,7 @@ private fun QuickJumpEpisodeOverlay(
                     modifier = Modifier
                         .width(460.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .background(AniColors.BgSurface)
+                        .background(AniColors.ModalFrostedBg)
                         .border(1.5.dp, AniColors.AccentCyan.copy(alpha = 0.6f), RoundedCornerShape(22.dp))
                         .padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -2545,7 +2636,7 @@ private fun ResetProgressConfirmDialog(
                 modifier = Modifier
                     .width(480.dp)
                     .clip(RoundedCornerShape(22.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.AccentCoral.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -2646,7 +2737,7 @@ private fun FullDescriptionDialog(
                         }
                     }
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),

@@ -14,21 +14,29 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -60,18 +68,23 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.domain.model.AnimeItem
+import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.ui.theme.AniColors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -111,15 +124,29 @@ private val PosterShape = RoundedCornerShape(14.dp)
 private val BadgeShape = RoundedCornerShape(6.dp)
 private val CwCardShape = RoundedCornerShape(16.dp)
 private val ProgressPillShape = RoundedCornerShape(999.dp)
+private val QuickActionsDialogShape = RoundedCornerShape(22.dp)
+private val QuickActionsThumbShape = RoundedCornerShape(10.dp)
 
 private val CoverFallbackGradient = Brush.linearGradient(
     colors = listOf(AniColors.BgCard, AniColors.BgSurface),
 )
-private val PosterVignetteGradient = Brush.verticalGradient(
-    colors = listOf(Color.Transparent, Color(0xCC090B12)),
+private val PosterMetaRevealGradient = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color(0xD9090B12)),
 )
 private val CwOverlayGradient = Brush.verticalGradient(
     colors = listOf(Color(0x55090B12), Color(0xDD090B12)),
+)
+private val RankedNumeralIdleBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.28f),
+        Color.White.copy(alpha = 0.06f),
+    ),
+)
+private val RankedNumeralFocusedBrush = Brush.verticalGradient(
+    colors = listOf(
+        Color.White.copy(alpha = 0.96f),
+        AniColors.FocusCoralStart.copy(alpha = 0.72f),
+    ),
 )
 
 /**
@@ -551,20 +578,31 @@ fun AnimePosterCard(
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val scaleState = animateFloatAsState(if (focused) 1.045f else 1f, tween(110), label = "posterScale")
+    val metaAlphaState = animateFloatAsState(if (focused) 1f else 0f, tween(160), label = "posterMetaAlpha")
     val latestOnFocused by rememberUpdatedState(onFocused)
     val ratingText = remember(item.rating) {
         item.rating?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f", it) }
     }
-    val bottomMeta = remember(item.year, item.status) {
+    val bottomMeta = remember(item.year, item.status, item.episodesAired, item.episodesTotal) {
         val normalizedStatus = item.status
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.replaceFirstChar { ch ->
                 if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
             }
+        val episodesText = when {
+            item.episodesAired != null && item.episodesTotal != null && item.episodesTotal > 0 ->
+                "${item.episodesAired}/${item.episodesTotal} сер."
+            item.episodesTotal != null && item.episodesTotal > 0 ->
+                "${item.episodesTotal} сер."
+            item.episodesAired != null && item.episodesAired > 0 ->
+                "${item.episodesAired} сер."
+            else -> null
+        }
         listOfNotNull(
             item.year?.toString(),
             normalizedStatus,
+            episodesText,
         ).joinToString(" • ")
     }
 
@@ -630,39 +668,11 @@ fun AnimePosterCard(
                 modifier = Modifier.fillMaxSize(),
             )
 
-            // Bottom subtle vignette
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(64.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(PosterVignetteGradient),
-            )
-
-            // Source badge top-left (hidden in unified catalog mode for clean cinema look)
-            if (showProviderBadge) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .clip(BadgeShape)
-                        .background(providerBadgeColor(item.providerId).copy(alpha = 0.9f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = providerShortName(item.providerId),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                    )
-                }
-            }
-
-            // Rating pill top-right
+            // Compact rating pill top-left (always visible for clean cinema artwork)
             if (ratingText != null) {
                 Row(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
+                        .align(Alignment.TopStart)
                         .padding(8.dp)
                         .clip(BadgeShape)
                         .background(Color(0xCC090B12))
@@ -685,46 +695,68 @@ fun AnimePosterCard(
                 }
             }
 
-            // Year / Status + New Episodes bottom bar (shared Row so they never collide)
-            if (bottomMeta.isNotBlank() || newEpisodesCount > 0) {
-                Row(
+            // Source badge top-right (hidden in unified catalog mode for clean cinema look)
+            if (showProviderBadge) {
+                Box(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .clip(BadgeShape)
+                        .background(providerBadgeColor(item.providerId).copy(alpha = 0.9f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
-                    if (bottomMeta.isNotBlank()) {
-                        Text(
-                            text = bottomMeta,
-                            fontSize = 10.5.sp,
-                            color = Color(0xFFE2E8F0),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        Spacer(Modifier.weight(1f))
-                    }
+                    Text(
+                        text = providerShortName(item.providerId),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                    )
+                }
+            }
 
-                    if (newEpisodesCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .clip(BadgeShape)
-                                .background(AniColors.AccentEmerald)
-                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = "+$newEpisodesCount нов.",
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = AniColors.BgObsidian,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
+            // Secondary bottom metadata strip + subtle dark gradient boost revealed smoothly on focus
+            if (bottomMeta.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = metaAlphaState.value }
+                        .background(PosterMetaRevealGradient)
+                        .padding(
+                            start = 8.dp,
+                            end = if (newEpisodesCount > 0) 76.dp else 8.dp,
+                            top = 26.dp,
+                            bottom = 7.dp,
+                        ),
+                ) {
+                    Text(
+                        text = bottomMeta,
+                        fontSize = 10.5.sp,
+                        color = Color(0xFFE2E8F0),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // New episodes emerald badge bottom-right (always visible when > 0)
+            if (newEpisodesCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .clip(BadgeShape)
+                        .background(AniColors.AccentEmerald)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "+$newEpisodesCount нов.",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = AniColors.BgObsidian,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
         }
@@ -953,7 +985,7 @@ fun ContinueWatchingCard(
     entry: AnimeWatchStateEntity,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    cardWidth: Dp? = 276.dp,
+    cardWidth: Dp? = 284.dp,
     showProviderBadge: Boolean = false,
     focusRequester: FocusRequester? = null,
     onLongClick: (() -> Unit)? = null,
@@ -961,6 +993,14 @@ fun ContinueWatchingCard(
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
     val scaleState = animateFloatAsState(if (focused) 1.03f else 1f, tween(110), label = "cwScale")
+    val remainingMinutes = remember(entry.positionMs, entry.durationMs, entry.isCompleted) {
+        if (!entry.isCompleted && entry.durationMs > 0L && entry.positionMs in 1L until entry.durationMs) {
+            val remainingMs = (entry.durationMs - entry.positionMs).coerceAtLeast(1L)
+            ((remainingMs + 30_000L) / 60_000L).coerceAtLeast(1L)
+        } else {
+            null
+        }
+    }
 
     Box(
         modifier = modifier
@@ -996,7 +1036,7 @@ fun ContinueWatchingCard(
             title = entry.title,
             providerId = entry.providerId,
             contentScale = ContentScale.Crop,
-            targetWidth = cardWidth ?: 276.dp,
+            targetWidth = cardWidth ?: 284.dp,
             targetHeight = 168.dp,
             showFallbackTitle = false,
             modifier = Modifier.fillMaxSize(),
@@ -1107,7 +1147,7 @@ fun ContinueWatchingCard(
                 }
             }
 
-            // Bottom info + progress bar
+            // Bottom info + remaining minutes + progress bar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1120,14 +1160,35 @@ fun ContinueWatchingCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (entry.lastTranslationName.isNotBlank()) {
-                    Text(
-                        text = entry.lastTranslationName,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0xFFCBD5E1),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                if (entry.lastTranslationName.isNotBlank() || remainingMinutes != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (entry.lastTranslationName.isNotBlank()) {
+                            Text(
+                                text = entry.lastTranslationName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFFCBD5E1),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        if (remainingMinutes != null) {
+                            Text(
+                                text = "Осталось $remainingMinutes мин",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFE2E8F0),
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Box(
@@ -1146,6 +1207,270 @@ fun ContinueWatchingCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+fun RankedAnimePosterCard(
+    rank: Int,
+    item: AnimeItem,
+    modifier: Modifier = Modifier,
+    newEpisodesCount: Int = 0,
+    onFocused: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    var isPosterFocused by remember { mutableStateOf(false) }
+    val numeralScaleState = animateFloatAsState(
+        targetValue = if (isPosterFocused) 1.06f else 1f,
+        animationSpec = tween(140),
+        label = "rankedNumeralScale",
+    )
+
+    Row(
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .width(if (rank >= 10) 64.dp else 46.dp)
+                .padding(bottom = 42.dp, end = 2.dp)
+                .graphicsLayer {
+                    val s = numeralScaleState.value
+                    scaleX = s
+                    scaleY = s
+                },
+            contentAlignment = Alignment.BottomEnd,
+        ) {
+            Text(
+                text = rank.toString(),
+                style = TextStyle(
+                    fontSize = if (rank >= 10) 58.sp else 72.sp,
+                    lineHeight = if (rank >= 10) 60.sp else 74.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = (-3).sp,
+                    brush = if (isPosterFocused) RankedNumeralFocusedBrush else RankedNumeralIdleBrush,
+                ),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+
+        AnimePosterCard(
+            item = item,
+            cardWidth = 148.dp,
+            newEpisodesCount = newEpisodesCount,
+            onFocused = onFocused,
+            onLongClick = onLongClick,
+            onClick = onClick,
+            modifier = modifier.onFocusChanged { isPosterFocused = it.hasFocus },
+        )
+    }
+}
+
+@Composable
+fun AnimeQuickActionsDialog(
+    anime: AnimeItem,
+    isFavorite: Boolean,
+    currentListType: WatchListType?,
+    showNotInterested: Boolean = false,
+    primaryActionLabel: String = "Открыть карточку",
+    onPrimaryAction: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onSetListType: (WatchListType?) -> Unit,
+    onNotInterested: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val primaryFocusRequester = remember { FocusRequester() }
+    val subtitleText = remember(anime.year, anime.rating, anime.status) {
+        listOfNotNull(
+            anime.year?.toString(),
+            anime.rating?.takeIf { it > 0.0 }?.let { "★ ${String.format(Locale.US, "%.1f", it)}" },
+            anime.status?.trim()?.takeIf { it.isNotEmpty() },
+        ).joinToString(" • ")
+    }
+    val quickListStatuses = remember {
+        listOf(
+            WatchListType.PLANNED,
+            WatchListType.WATCHING,
+            WatchListType.COMPLETED,
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        runCatching { primaryFocusRequester.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .consumeStaleSelectKeyEvents()
+                .widthIn(max = 460.dp)
+                .heightIn(max = 460.dp)
+                .clip(QuickActionsDialogShape)
+                .background(AniColors.ModalFrostedBg)
+                .border(1.5.dp, AniColors.GlassBorderSelected, QuickActionsDialogShape)
+                .testTag("anime_quick_actions_dialog")
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AnimeCoverImage(
+                    url = anime.posterUrl,
+                    title = anime.title,
+                    providerId = anime.providerId,
+                    targetWidth = 52.dp,
+                    targetHeight = 74.dp,
+                    showFallbackTitle = false,
+                    modifier = Modifier
+                        .width(52.dp)
+                        .height(74.dp)
+                        .clip(QuickActionsThumbShape),
+                )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = anime.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitleText.isNotBlank()) {
+                        Text(
+                            text = subtitleText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AniColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            TvActionButton(
+                text = primaryActionLabel,
+                icon = Icons.Rounded.PlayArrow,
+                primary = true,
+                onClick = onPrimaryAction,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(primaryFocusRequester)
+                    .testTag("quick_action_open"),
+            )
+
+            TvActionButton(
+                text = if (isFavorite) "Убрать из избранного" else "Добавить в избранное",
+                icon = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                selected = isFavorite,
+                onClick = onToggleFavorite,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("quick_action_favorite"),
+            )
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Список",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = AniColors.TextSecondary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    quickListStatuses.forEach { listType ->
+                        val isSelected = currentListType == listType
+                        TvChip(
+                            text = listType.labelRu,
+                            selected = isSelected,
+                            onClick = {
+                                onSetListType(if (isSelected) null else listType)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("quick_action_list_${listType.name.lowercase(Locale.ROOT)}"),
+                        )
+                    }
+                }
+            }
+
+            if (showNotInterested && onNotInterested != null) {
+                TvActionButton(
+                    text = "Не интересует",
+                    icon = Icons.Rounded.VisibilityOff,
+                    onClick = onNotInterested,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("quick_action_not_interested"),
+                )
+            }
+
+            TvActionButton(
+                text = "Закрыть",
+                onClick = onDismiss,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("quick_action_close"),
+            )
+        }
+    }
+}
+
+@Composable
+fun TvScreenHeader(
+    title: String,
+    subtitle: String? = null,
+    subtitleColor: Color = AniColors.TextSecondary,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = AniColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = subtitleColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (trailing != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                content = trailing,
+            )
         }
     }
 }

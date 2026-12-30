@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 object AniColors {
@@ -17,6 +18,11 @@ object AniColors {
     val BgCardFocused = Color(0xFF222A42)
     val BorderSubtle = Color(0xFF252E47)
     val BorderFocused = Color(0xFFFF4D6D)
+
+    // Unified 3-tier surface tokens (ADR-0013)
+    val RailOverlayScrim = Color(0xE6090B12)
+    val ModalFrostedBg = Color(0xF2121624)
+    val ElevatedGlass = Color(0x20FFFFFF)
 
     // Single-Spotlight Focus (Kinopoisk TV style) tokens
     val FocusCoralStart = Color(0xFFFF4D6D)
@@ -40,6 +46,12 @@ object AniColors {
     val TextPrimary = Color(0xFFF8FAFC)
     val TextSecondary = Color(0xFF94A3B8)
     val TextMuted = Color(0xFF7D8DA6)
+}
+
+object AniSpacing {
+    val ScreenHorizontal = 36.dp
+    val ScreenTop = 24.dp
+    val SectionGap = 20.dp
 }
 
 private val DarkScheme = darkColorScheme(

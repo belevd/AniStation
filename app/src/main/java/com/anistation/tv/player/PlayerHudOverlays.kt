@@ -13,17 +13,20 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -35,6 +38,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -58,10 +64,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -78,7 +86,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
@@ -93,11 +103,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.anistation.tv.data.local.EpisodeProgressEntity
 import com.anistation.tv.data.remote.NetworkHelper
 import com.anistation.tv.domain.model.EpisodeMetadataEnricher
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.EpisodeTag
+import com.anistation.tv.domain.model.TimelinePreviewTiles
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.formatTimeMs
+import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.theme.AniColors
 import kotlin.math.abs
 
@@ -175,6 +189,8 @@ internal fun PlayerQuickSeekHud(
     durationMsProvider: () -> Long,
     liftedAboveFloatingCta: Boolean,
     modifier: Modifier = Modifier,
+    previewSpec: TimelinePreviewTiles? = null,
+    previewLoader: TimelinePreviewLoader? = null,
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -191,52 +207,597 @@ internal fun PlayerQuickSeekHud(
         } else {
             0f
         }
+
+        val quickCoord = remember(previewSpec, targetMs) {
+            if (previewSpec != null) {
+                PlayerLogic.resolvePreviewTileCoordinate(previewSpec, targetMs)
+            } else {
+                null
+            }
+        }
+        var quickPreviewFrame by remember(previewLoader) {
+            mutableStateOf<TimelinePreviewFrame?>(null)
+        }
+        var isLoadingQuickPreview by remember(previewLoader) {
+            mutableStateOf(false)
+        }
+
+        LaunchedEffect(quickCoord, previewLoader) {
+            val coord = quickCoord
+            if (coord == null || previewLoader == null) {
+                quickPreviewFrame = null
+                isLoadingQuickPreview = false
+                return@LaunchedEffect
+            }
+            if (quickPreviewFrame?.frameIndex == coord.frameIndex && quickPreviewFrame?.bitmap?.isRecycled == false) {
+                isLoadingQuickPreview = false
+                return@LaunchedEffect
+            }
+            isLoadingQuickPreview = true
+            val loaded = previewLoader.loadFrame(coord)
+            if (loaded != null && loaded.frameIndex == coord.frameIndex && !loaded.bitmap.isRecycled) {
+                quickPreviewFrame = loaded
+            }
+            isLoadingQuickPreview = false
+        }
+
+        val matchingBitmap = quickPreviewFrame?.takeIf {
+            quickCoord != null && it.frameIndex == quickCoord.frameIndex && !it.bitmap.isRecycled
+        }?.bitmap
+        val matchingImageBitmap = remember(matchingBitmap) {
+            matchingBitmap?.asImageBitmap()
+        }
+
         Column(
-            modifier = Modifier
-                .width(340.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xDD090B12))
-                .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(16.dp))
-                .padding(horizontal = 18.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (previewSpec != null && previewLoader != null && durationMs > 0L) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 128.dp, height = 72.dp)
+                        .testTag("player_quick_seek_preview")
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xEE090B12))
+                        .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(10.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when {
+                        matchingImageBitmap != null -> {
+                            Image(
+                                bitmap = matchingImageBitmap,
+                                contentDescription = "Превью кадра ${formatTimeMs(targetMs)}",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                        isLoadingQuickPreview -> {
+                            CircularProgressIndicator(
+                                color = AniColors.AccentCoral,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .width(340.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xDD090B12))
+                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = hudText.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                        ),
+                        color = AniColors.AccentCoral,
+                    )
+                    Text(
+                        text = "${formatTimeMs(targetMs)} / ${formatTimeMs(durationMs)}",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                        ),
+                        color = Color.White,
+                    )
+                }
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.22f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(hudProgress)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(AniColors.FocusCoralBrush),
+                        )
+                    }
+                    if (durationMs > 0L) {
+                        val dotSize = 8.dp
+                        val dotX = (maxWidth * hudProgress - dotSize / 2f)
+                            .coerceIn(0.dp, (maxWidth - dotSize).coerceAtLeast(0.dp))
+                        Box(
+                            modifier = Modifier
+                                .offset(x = dotX)
+                                .size(dotSize)
+                                .clip(CircleShape)
+                                .background(Color.White),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PlayerCinematicPauseOverlay(
+    visible: Boolean,
+    animeTitle: String,
+    episodeNumber: String?,
+    episodeTitle: String?,
+    dubbingLabel: String?,
+    qualityBadge: String,
+    positionMsProvider: () -> Long,
+    durationMsProvider: () -> Long,
+    modifier: Modifier = Modifier,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(320)),
+        exit = fadeOut(animationSpec = tween(180)),
+        modifier = modifier.fillMaxSize(),
+    ) {
+        val positionMs = positionMsProvider()
+        val durationMs = durationMsProvider()
+        val progress = if (durationMs > 0L) {
+            (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("player_cinematic_pause_overlay")
+                .background(
+                    Brush.horizontalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color(0xD9090B12),
+                            0.52f to Color(0x66090B12),
+                            1.0f to Color(0x33090B12),
+                        ),
+                    ),
+                )
+                .padding(horizontal = 56.dp, vertical = 44.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .widthIn(max = 560.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "На паузе",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        letterSpacing = 0.8.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = AniColors.AccentCoral,
+                )
+
+                Text(
+                    text = animeTitle,
+                    style = MaterialTheme.typography.displaySmall,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                val epLine = buildList {
+                    episodeNumber?.takeIf { it.isNotBlank() }?.let { add("Серия $it") }
+                    episodeTitle?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                }.joinToString(" • ")
+                if (epLine.isNotEmpty()) {
+                    Text(
+                        text = epLine,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color(0xFFE2E8F0),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                val metaPillText = buildList {
+                    dubbingLabel?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    qualityBadge.takeIf { it.isNotBlank() }?.let { add(it) }
+                }.joinToString(" • ")
+                if (metaPillText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xB3121624))
+                            .border(1.dp, AniColors.GlassBorderSelected, RoundedCornerShape(999.dp))
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = metaPillText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFE2E8F0),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                Column(
+                    modifier = Modifier.width(320.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.22f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(AniColors.FocusCoralBrush),
+                        )
+                    }
+                    Text(
+                        text = "${formatTimeMs(positionMs)} / ${formatTimeMs(durationMs)}",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = Color(0xFFCBD5E1),
+                    )
+                }
+            }
+
+            Text(
+                text = "Нажмите любую кнопку для управления",
+                style = MaterialTheme.typography.bodySmall,
+                color = AniColors.TextSecondary.copy(alpha = 0.85f),
+                modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
+@Composable
+internal fun PlayerBottomEpisodeCarousel(
+    episodes: List<EpisodeSource>,
+    currentIndex: Int,
+    dubbingLabel: String?,
+    animeTitle: String,
+    otherTitles: List<String>,
+    episodeProgressByNumber: Map<String, EpisodeProgressEntity>,
+    onSelectEpisode: (Int) -> Unit,
+    onReturnToControls: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val initialIndex = (currentIndex - 1).coerceAtLeast(0)
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    val targetFocusIndex = remember(currentIndex, episodes.size) {
+        if (episodes.isEmpty()) 0 else (currentIndex + 1).coerceAtMost(episodes.lastIndex)
+    }
+    val targetFocusRequester = remember { FocusRequester() }
+    val horizontalBringIntoViewSpec = rememberTvEdgeBringIntoViewSpec(
+        leadingMargin = 32.dp,
+        trailingMargin = 48.dp,
+    )
+
+    LaunchedEffect(episodes.size, targetFocusIndex) {
+        if (episodes.isEmpty()) return@LaunchedEffect
+        listState.scrollToItem((targetFocusIndex - 1).coerceAtLeast(0))
+        withFrameNanos {}
+        val focused = runCatching { targetFocusRequester.requestFocus() }.isSuccess
+        if (!focused) {
+            listState.scrollToItem(targetFocusIndex)
+            withFrameNanos {}
+            runCatching { targetFocusRequester.requestFocus() }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("player_bottom_episode_carousel")
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Transparent,
+                        0.22f to Color(0xBF090B12),
+                        1.0f to Color(0xF5090B12),
+                    ),
+                ),
+            )
+            .padding(top = 18.dp, bottom = 14.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 32.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Серии (${episodes.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                )
+                if (!dubbingLabel.isNullOrBlank()) {
+                    Text(
+                        text = "•  $dubbingLabel",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFCBD5E1),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = "▲ или Назад — к управлению",
+                style = MaterialTheme.typography.bodySmall,
+                color = AniColors.TextSecondary,
+                maxLines = 1,
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+            LazyRow(
+                state = listState,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                itemsIndexed(episodes, key = { idx, ep -> "${idx}_${ep.id}" }) { idx, ep ->
+                    val isCurrent = idx == currentIndex
+                    val tag = EpisodeMetadataEnricher.resolveEpisodeTag(ep, animeTitle, otherTitles)
+                    val progress = episodeProgressByNumber[ep.numberLabel.trim()]
+                    PlayerBottomEpisodeCard(
+                        episode = ep,
+                        episodeTag = tag,
+                        isCurrent = isCurrent,
+                        progress = progress,
+                        modifier = Modifier
+                            .testTag("player_bottom_episode_card_${ep.numberLabel}")
+                            .then(if (idx == targetFocusIndex) Modifier.focusRequester(targetFocusRequester) else Modifier),
+                        onMoveUp = onReturnToControls,
+                        onClick = { onSelectEpisode(idx) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun PlayerBottomEpisodeCard(
+    episode: EpisodeSource,
+    episodeTag: EpisodeTag,
+    isCurrent: Boolean,
+    progress: EpisodeProgressEntity?,
+    onMoveUp: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (focused) 1.06f else 1f,
+        animationSpec = tween(130),
+        label = "bottomEpCardScale",
+    )
+    val badgeLabel = EpisodeMetadataEnricher.formatBadgeLabel(episodeTag)
+    val badgeColor = if (episodeTag.isFiller) AniColors.AccentGold else AniColors.AccentCyan
+    val hasProgress = progress != null && (progress.isWatched || progress.progressFraction > 0.01f)
+    val progressFraction = when {
+        progress == null -> 0f
+        progress.isWatched -> 1f
+        else -> progress.progressFraction.coerceIn(0.04f, 1f)
+    }
+
+    val idleBg = if (isCurrent) AniColors.GlassSurfaceSelected else AniColors.GlassSurface
+    val borderColor = when {
+        focused -> Color.White.copy(alpha = 0.35f)
+        isCurrent -> AniColors.GlassBorderSelected
+        else -> AniColors.GlassBorder
+    }
+
+    Column(
+        modifier = modifier
+            .size(width = 216.dp, height = 98.dp)
+            .focusProperties {
+                up = FocusRequester.Cancel
+                down = FocusRequester.Cancel
+            }
+            .onPreviewKeyEvent { event ->
+                if (
+                    event.type == KeyEventType.KeyDown &&
+                    (event.key == Key.DirectionUp || event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_UP) &&
+                    event.nativeKeyEvent.repeatCount == 0
+                ) {
+                    onMoveUp()
+                    true
+                } else {
+                    false
+                }
+            }
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(RoundedCornerShape(14.dp))
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(14.dp))
+                } else {
+                    Modifier.background(idleBg, RoundedCornerShape(14.dp))
+                },
+            )
+            .border(1.5.dp, borderColor, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = hudText.orEmpty(),
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                    ),
-                    color = AniColors.AccentCoral,
-                )
-                Text(
-                    text = "${formatTimeMs(targetMs)} / ${formatTimeMs(durationMs)}",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                    ),
+                    text = "Серия ${episode.numberLabel}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (isCurrent || focused) FontWeight.Bold else FontWeight.SemiBold,
                     color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (isCurrent || badgeLabel != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (isCurrent) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (focused) Color(0x38FFFFFF) else AniColors.AccentCoralSoft)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = null,
+                                    tint = if (focused) Color.White else AniColors.FocusCoralEnd,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                                Text(
+                                    text = "Сейчас",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (focused) Color.White else AniColors.FocusCoralEnd,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        if (badgeLabel != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        if (focused) Color(0x30FFFFFF)
+                                        else badgeColor.copy(alpha = 0.16f),
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (focused) Color(0x66FFFFFF) else badgeColor.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(6.dp),
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = badgeLabel,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (focused) Color.White else badgeColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val epTitle = episode.title?.trim().orEmpty()
+            if (epTitle.isNotEmpty()) {
+                Text(
+                    text = epTitle,
+                    fontSize = 12.sp,
+                    color = if (focused) Color.White.copy(alpha = 0.90f) else AniColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            } else if (progress?.isWatched == true) {
+                Text(
+                    text = "Просмотрено",
+                    fontSize = 11.sp,
+                    color = if (focused) Color.White.copy(alpha = 0.85f) else AniColors.AccentEmerald,
+                    maxLines = 1,
                 )
             }
+        }
+
+        if (hasProgress) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(5.dp)
+                    .height(3.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(Color.White.copy(alpha = 0.22f)),
+                    .background(if (focused) Color.White.copy(alpha = 0.30f) else Color.White.copy(alpha = 0.18f)),
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(hudProgress)
+                        .fillMaxWidth(progressFraction)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(999.dp))
-                        .background(AniColors.AccentCoral),
+                        .background(
+                            when {
+                                focused -> Color.White
+                                progress?.isWatched == true -> AniColors.AccentEmerald
+                                else -> AniColors.AccentCoral
+                            },
+                        ),
                 )
             }
         }
@@ -288,6 +849,8 @@ internal fun PlayerOsdOverlay(
     onOpenEpisodes: () -> Unit,
     onOpenSettings: () -> Unit,
     onCloseWebView: () -> Unit,
+    canOpenBottomCarousel: Boolean = false,
+    onOpenBottomCarousel: () -> Unit = {},
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -356,6 +919,8 @@ internal fun PlayerOsdOverlay(
                     onSkipNext = onSkipNext,
                     onOpenEpisodes = onOpenEpisodes,
                     onOpenSettings = onOpenSettings,
+                    canOpenBottomCarousel = canOpenBottomCarousel,
+                    onOpenBottomCarousel = onOpenBottomCarousel,
                     modifier = Modifier.align(Alignment.BottomStart),
                 )
             } else {
@@ -579,6 +1144,8 @@ private fun PlayerBottomOsdControls(
     onSkipNext: () -> Unit,
     onOpenEpisodes: () -> Unit,
     onOpenSettings: () -> Unit,
+    canOpenBottomCarousel: Boolean = false,
+    onOpenBottomCarousel: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val positionMs = positionMsProvider()
@@ -588,7 +1155,12 @@ private fun PlayerBottomOsdControls(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 32.dp, vertical = 24.dp),
+            .padding(
+                start = 32.dp,
+                end = 32.dp,
+                top = 24.dp,
+                bottom = if (canOpenBottomCarousel) 12.dp else 24.dp,
+            ),
     ) {
         // Fixed-height action caption slot above the timeline to prevent vertical layout shift
         Box(
@@ -633,6 +1205,27 @@ private fun PlayerBottomOsdControls(
         Spacer(Modifier.height(14.dp))
 
         val upTarget = if (timelineFocusable) timelineFocus else FocusRequester.Cancel
+        val transportDownModifier = if (canOpenBottomCarousel) {
+            Modifier
+                .focusProperties {
+                    up = upTarget
+                    down = FocusRequester.Cancel
+                }
+                .onPreviewKeyEvent { event ->
+                    if (
+                        event.type == KeyEventType.KeyDown &&
+                        (event.key == Key.DirectionDown || event.nativeKeyEvent.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) &&
+                        event.nativeKeyEvent.repeatCount == 0
+                    ) {
+                        onOpenBottomCarousel()
+                        true
+                    } else {
+                        false
+                    }
+                }
+        } else {
+            Modifier.focusProperties { up = upTarget }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -648,14 +1241,14 @@ private fun PlayerBottomOsdControls(
                     icon = Icons.Rounded.SkipPrevious,
                     contentDescription = "Предыдущая серия",
                     enabled = canSkipPrevious,
-                    modifier = Modifier.focusProperties { up = upTarget },
+                    modifier = transportDownModifier,
                     onFocused = { onFocusedControlLabelChange("Предыдущая серия") },
                     onClick = onSkipPrevious,
                 )
                 PlayerIconButton(
                     icon = Icons.Rounded.FastRewind,
                     contentDescription = "Назад −10 сек",
-                    modifier = Modifier.focusProperties { up = upTarget },
+                    modifier = transportDownModifier,
                     onFocused = { onFocusedControlLabelChange("Назад −10 сек") },
                     onClick = onRewind,
                 )
@@ -667,14 +1260,14 @@ private fun PlayerBottomOsdControls(
                     modifier = Modifier
                         .testTag("player_play_pause_button")
                         .focusRequester(playPauseFocus)
-                        .focusProperties { up = upTarget },
+                        .then(transportDownModifier),
                     onFocused = { onFocusedControlLabelChange(playPauseLabel) },
                     onClick = onTogglePlayPause,
                 )
                 PlayerIconButton(
                     icon = Icons.Rounded.FastForward,
                     contentDescription = "Вперёд +10 сек",
-                    modifier = Modifier.focusProperties { up = upTarget },
+                    modifier = transportDownModifier,
                     onFocused = { onFocusedControlLabelChange("Вперёд +10 сек") },
                     onClick = onFastForward,
                 )
@@ -682,7 +1275,7 @@ private fun PlayerBottomOsdControls(
                     icon = Icons.Rounded.SkipNext,
                     contentDescription = "Следующая серия",
                     enabled = hasNextEpisode,
-                    modifier = Modifier.focusProperties { up = upTarget },
+                    modifier = transportDownModifier,
                     onFocused = { onFocusedControlLabelChange("Следующая серия") },
                     onClick = onSkipNext,
                 )
@@ -711,6 +1304,18 @@ private fun PlayerBottomOsdControls(
                     onClick = onOpenSettings,
                 )
             }
+        }
+
+        if (canOpenBottomCarousel) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "▼ Серии",
+                style = MaterialTheme.typography.labelSmall,
+                color = AniColors.TextSecondary.copy(alpha = 0.72f),
+                modifier = Modifier
+                    .padding(start = 6.dp)
+                    .testTag("player_bottom_carousel_hint"),
+            )
         }
     }
 }

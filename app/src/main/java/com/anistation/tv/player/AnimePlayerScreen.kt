@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -448,6 +449,8 @@ fun AnimePlayerScreen(
     var pendingSeekMs by remember { mutableStateOf<Long?>(null) }
 
     var showControls by remember { mutableStateOf(true) }
+    var showCinematicPauseScreen by remember { mutableStateOf(false) }
+    var showBottomEpisodeCarousel by remember { mutableStateOf(false) }
     var showEpisodeDrawer by remember { mutableStateOf(false) }
     var showDubbingDrawer by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
@@ -517,11 +520,19 @@ fun AnimePlayerScreen(
         }
     }
 
+    val episodeProgressList by remember(request.anime.providerId, request.anime.id) {
+        repository.observeEpisodeProgress(request.anime.providerId, request.anime.id)
+    }.collectAsState(initial = emptyList())
+    val episodeProgressByNumber = remember(episodeProgressList) {
+        episodeProgressList.associateBy { it.episodeNumber.trim() }
+    }
+
     fun touchControls(target: ControlsFocusTarget? = null) {
         if (target != null) {
             controlsFocusTarget = target
         }
-        val wasHidden = !showControls
+        val wasHidden = !showControls || showCinematicPauseScreen
+        showCinematicPauseScreen = false
         showControls = true
         lastInteractionTs = System.currentTimeMillis()
         if (!wasHidden && target != null) {
@@ -534,6 +545,8 @@ fun AnimePlayerScreen(
         scrubBurstCount = 0
         isTimelineFocused = false
         focusedControlLabel = null
+        showCinematicPauseScreen = false
+        showBottomEpisodeCarousel = false
         showControls = false
     }
 
@@ -1376,6 +1389,7 @@ fun AnimePlayerScreen(
 
     val isAnyOverlayOpen = showDubbingDrawer ||
         showEpisodeDrawer ||
+        showBottomEpisodeCarousel ||
         showQualityMenu ||
         showVideoEnhanceMenu ||
         showAudioBoostMenu ||
@@ -1383,6 +1397,50 @@ fun AnimePlayerScreen(
         showSleepMenu ||
         showSettingsDrawer ||
         sleepTimerTriggered
+
+    // Cinematic Pause Screen (Netflix / Kinopoisk TV): after 6s idle while paused, fade controls
+    // into a clean title/progress pause view without disturbing playback state.
+    LaunchedEffect(
+        isPlaying,
+        isBuffering,
+        showControls,
+        isAnyOverlayOpen,
+        useWebViewFallback,
+        errorMessage,
+        isTimelineFocused,
+        lastInteractionTs,
+    ) {
+        val eligibleNow = PlayerLogic.shouldShowCinematicPauseScreen(
+            isPlaying = isPlaying,
+            isBuffering = isBuffering,
+            showControls = showControls,
+            isAnyOverlayOpen = isAnyOverlayOpen,
+            useWebViewFallback = useWebViewFallback,
+            hasError = errorMessage != null,
+            isTimelineFocused = isTimelineFocused,
+            idleMs = PlayerLogic.PAUSE_SCREEN_IDLE_MS,
+        )
+        if (!eligibleNow) {
+            showCinematicPauseScreen = false
+            return@LaunchedEffect
+        }
+        delay(PlayerLogic.PAUSE_SCREEN_IDLE_MS)
+        val elapsedMs = System.currentTimeMillis() - lastInteractionTs
+        if (
+            PlayerLogic.shouldShowCinematicPauseScreen(
+                isPlaying = isPlaying,
+                isBuffering = isBuffering,
+                showControls = showControls,
+                isAnyOverlayOpen = isAnyOverlayOpen,
+                useWebViewFallback = useWebViewFallback,
+                hasError = errorMessage != null,
+                isTimelineFocused = isTimelineFocused,
+                idleMs = elapsedMs,
+            )
+        ) {
+            showCinematicPauseScreen = true
+        }
+    }
 
     // Next episode countdown timer
     LaunchedEffect(
@@ -1501,6 +1559,14 @@ fun AnimePlayerScreen(
                 showEpisodeDrawer = false
                 touchControls(ControlsFocusTarget.EPISODES_BUTTON)
             }
+            showBottomEpisodeCarousel -> {
+                showBottomEpisodeCarousel = false
+                touchControls(ControlsFocusTarget.PLAY_PAUSE)
+            }
+            showCinematicPauseScreen -> {
+                showCinematicPauseScreen = false
+                hideControlsFromUser()
+            }
             isTimelineFocused || scrubPositionMs != null -> {
                 scrubPositionMs = null
                 isTimelineFocused = false
@@ -1530,6 +1596,7 @@ fun AnimePlayerScreen(
 
     LaunchedEffect(
         showControls,
+        showCinematicPauseScreen,
         isCountdownVisible,
         showQualityMenu,
         showVideoEnhanceMenu,
@@ -1540,6 +1607,7 @@ fun AnimePlayerScreen(
         sleepTimerTriggered,
         showDubbingDrawer,
         showEpisodeDrawer,
+        showBottomEpisodeCarousel,
         errorMessage,
         useWebViewFallback,
         focusRestoreSeq,
@@ -1586,10 +1654,14 @@ fun AnimePlayerScreen(
                 }
                 settingsRowFocusTarget = SettingsRowTarget.DEFAULT
             }
-            showDubbingDrawer || showEpisodeDrawer -> Unit
+            showDubbingDrawer || showEpisodeDrawer || showBottomEpisodeCarousel -> Unit
             errorMessage != null -> {
                 withFrameNanos {}
                 runCatching { focus.errorPrimary.requestFocus() }
+            }
+            showCinematicPauseScreen -> {
+                withFrameNanos {}
+                runCatching { focus.root.requestFocus() }
             }
             showControls && useWebViewFallback -> {
                 withFrameNanos {}
@@ -1685,6 +1757,7 @@ fun AnimePlayerScreen(
                 val code = event.nativeKeyEvent.keyCode
 
                 val noModalOpen = !showEpisodeDrawer &&
+                    !showBottomEpisodeCarousel &&
                     !showDubbingDrawer &&
                     !showQualityMenu &&
                     !showVideoEnhanceMenu &&
@@ -1693,6 +1766,32 @@ fun AnimePlayerScreen(
                     !showSleepMenu &&
                     !showSettingsDrawer &&
                     !sleepTimerTriggered
+
+                // Wake from Cinematic Pause Screen on any remote button press
+                if (showCinematicPauseScreen && noModalOpen && errorMessage == null) {
+                    when (code) {
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_SPACE,
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                        KeyEvent.KEYCODE_MEDIA_PLAY,
+                        -> {
+                            showCinematicPauseScreen = false
+                            exoPlayer.play()
+                            touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                            return@onPreviewKeyEvent true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP,
+                        KeyEvent.KEYCODE_DPAD_DOWN,
+                        KeyEvent.KEYCODE_DPAD_LEFT,
+                        KeyEvent.KEYCODE_DPAD_RIGHT,
+                        -> {
+                            showCinematicPauseScreen = false
+                            touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+                }
 
                 // Re-open top bar scrim in WebView fallback mode when hidden
                 if (!showControls && noModalOpen && useWebViewFallback && errorMessage == null) {
@@ -1835,12 +1934,16 @@ fun AnimePlayerScreen(
                 .testTag("player_root_focus")
                 .focusRequester(focus.root)
                 .focusProperties {
-                    canFocus = !showControls && !isAnyOverlayOpen && errorMessage == null && !isCountdownVisible
+                    canFocus = (!showControls || showCinematicPauseScreen) &&
+                        !isAnyOverlayOpen &&
+                        errorMessage == null &&
+                        !isCountdownVisible
                 }
                 .focusable(),
         )
 
         // 1. Video Surface (Native Media3 ExoPlayer OR WebView fallback)
+        PlayerBoxSlot {
         if (useWebViewFallback && fallbackIframeUrl != null) {
             if (!sleepTimerTriggered) {
                 EmbeddedWebViewPlayer(
@@ -1900,7 +2003,10 @@ fun AnimePlayerScreen(
                 modifier = Modifier.fillMaxSize(),
             )
         }
+        }
 
+        // 2–8. Playback HUD, Floating Actions, Carousel & Error Overlays
+        PlayerBoxSlot {
         // 2. Loading / Buffering indicator
         if ((isResolving || (isBuffering && !useWebViewFallback && errorMessage == null)) && !sleepTimerTriggered) {
             PlayerBufferingOverlay(
@@ -1927,19 +2033,34 @@ fun AnimePlayerScreen(
             )
         }
 
-        // 3b. Brief non-interactive Quick-Seek HUD when controls are hidden (#29)
+        // 3b. Brief non-interactive Quick-Seek HUD when controls are hidden (#29, ADR-0013)
         PlayerQuickSeekHud(
             visible = isQuickSeekVisible,
             hudText = quickSeekHudText,
             targetMsProvider = { quickSeekHudTargetMs },
             durationMsProvider = { durationMs },
             liftedAboveFloatingCta = !showControls && (showSkipOpening || showManualNext || isCountdownVisible),
+            previewSpec = previewTiles,
+            previewLoader = previewLoader,
             modifier = Modifier.align(Alignment.BottomCenter),
+        )
+
+        // 3c. Cinematic Pause Screen after 6s idle while paused (ADR-0013)
+        PlayerCinematicPauseOverlay(
+            visible = showCinematicPauseScreen && !isAnyOverlayOpen && errorMessage == null,
+            animeTitle = request.anime.title,
+            episodeNumber = activeEp?.numberLabel,
+            episodeTitle = activeEp?.title,
+            dubbingLabel = activeGroupLabel,
+            qualityBadge = currentQualityBadge,
+            positionMsProvider = { positionMs },
+            durationMsProvider = { durationMs },
+            modifier = Modifier.align(Alignment.Center),
         )
 
         // 4. Cinema Player OSD Controls
         PlayerOsdOverlay(
-            visible = showControls && !isAnyOverlayOpen && errorMessage == null,
+            visible = showControls && !showCinematicPauseScreen && !isAnyOverlayOpen && errorMessage == null,
             useWebViewFallback = useWebViewFallback,
             animeTitle = request.anime.title,
             activeEpisodeNumber = activeEp?.numberLabel,
@@ -2066,7 +2187,35 @@ fun AnimePlayerScreen(
                 persistProgressNow(pushCloud = true)
                 onClose()
             },
+            canOpenBottomCarousel = activeEpisodes.size > 1 && !useWebViewFallback,
+            onOpenBottomCarousel = {
+                showCinematicPauseScreen = false
+                showBottomEpisodeCarousel = true
+            },
         )
+
+        // 4b. YouTube TV-style Bottom Up-Next Episode Carousel (▼ from transport bar, ADR-0013)
+        if (showBottomEpisodeCarousel && !sleepTimerTriggered) {
+            PlayerBottomEpisodeCarousel(
+                episodes = activeEpisodes,
+                currentIndex = currentIndex,
+                dubbingLabel = activeGroupLabel,
+                animeTitle = request.anime.title,
+                otherTitles = allAltTitles,
+                episodeProgressByNumber = episodeProgressByNumber,
+                onSelectEpisode = { idx ->
+                    persistProgressNow(pushCloud = true)
+                    currentIndex = idx
+                    showBottomEpisodeCarousel = false
+                    touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                },
+                onReturnToControls = {
+                    showBottomEpisodeCarousel = false
+                    touchControls(ControlsFocusTarget.PLAY_PAUSE)
+                },
+                modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
 
         // 5. Netflix-style Skip Opening Floating Button
         PlayerFloatingSkipOpeningPill(
@@ -2208,7 +2357,10 @@ fun AnimePlayerScreen(
                 modifier = Modifier.align(Alignment.Center),
             )
         }
+        }
 
+        // 9–15. Modals & Drawers
+        PlayerBoxSlot {
         // 9. Quality Selector Modal
         if (showQualityMenu && !sleepTimerTriggered) {
             PlayerQualityModal(
@@ -2628,7 +2780,19 @@ fun AnimePlayerScreen(
                 },
             )
         }
+        }
     }
+}
+
+/**
+ * Non-inline Compose slot boundary so ART JIT-compiles [AnimePlayerScreen] and its
+ * overlay/modal subtrees independently (staying well under ART's 16,384-instruction JIT cap).
+ */
+@Composable
+private fun BoxScope.PlayerBoxSlot(
+    content: @Composable BoxScope.() -> Unit,
+) {
+    content()
 }
 
 internal fun pickPreferredStream(streams: List<VideoStream>, preferredQuality: Int): VideoStream? {

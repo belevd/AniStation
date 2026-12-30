@@ -57,15 +57,19 @@ import androidx.compose.ui.unit.dp
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.AppSettings
+import com.anistation.tv.domain.model.AnimeIdentityLogic
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.CatalogFilter
 import com.anistation.tv.domain.model.CatalogSort
 import com.anistation.tv.domain.model.CatalogStatus
 import com.anistation.tv.domain.model.CatalogType
+import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.ui.components.AnimePosterCard
+import com.anistation.tv.ui.components.AnimeQuickActionsDialog
 import com.anistation.tv.ui.components.ContinueWatchingCard
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
+import com.anistation.tv.ui.components.TvScreenHeader
 import com.anistation.tv.ui.components.calculateGridColumns
 import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.navigation.CatalogTabState
@@ -74,6 +78,7 @@ import com.anistation.tv.ui.navigation.LibraryTabSelection
 import com.anistation.tv.ui.navigation.LibraryTabState
 import com.anistation.tv.ui.navigation.YearFilterPreset
 import com.anistation.tv.ui.theme.AniColors
+import com.anistation.tv.ui.theme.AniSpacing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -129,6 +134,7 @@ fun LibraryScreen(
     var syncIsError by remember { mutableStateOf(false) }
     var isSyncing by remember { mutableStateOf(false) }
     var historyActionEntry by remember { mutableStateOf<AnimeWatchStateEntity?>(null) }
+    var quickActionTarget by remember { mutableStateOf<Pair<AnimeItem, String>?>(null) }
     var pendingFocusKeyAfterDialog by remember { mutableStateOf<String?>(null) }
 
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
@@ -182,9 +188,9 @@ fun LibraryScreen(
         }
     }
 
-    LaunchedEffect(pendingFocusKeyAfterDialog, historyActionEntry) {
+    LaunchedEffect(pendingFocusKeyAfterDialog, historyActionEntry, quickActionTarget) {
         val targetKey = pendingFocusKeyAfterDialog ?: return@LaunchedEffect
-        if (historyActionEntry != null) return@LaunchedEffect
+        if (historyActionEntry != null || quickActionTarget != null) return@LaunchedEffect
         withFrameNanos {}
         withFrameNanos {}
         val focused = runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
@@ -233,7 +239,7 @@ fun LibraryScreen(
             }
             .focusGroup(),
     ) {
-        val availableWidth = (maxWidth - 64.dp).coerceAtLeast(240.dp)
+        val availableWidth = (maxWidth - AniSpacing.ScreenHorizontal * 2).coerceAtLeast(240.dp)
         val historyCols = calculateGridColumns(availableWidth, minCardWidth = 240.dp, spacing = 16.dp)
         val posterCols = calculateGridColumns(availableWidth, minCardWidth = 148.dp, spacing = 16.dp)
         val historyRows = remember(filteredHistory, historyCols) { filteredHistory.chunked(historyCols) }
@@ -243,63 +249,47 @@ fun LibraryScreen(
             LazyColumn(
                 state = state.listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
+                contentPadding = PaddingValues(
+                    horizontal = AniSpacing.ScreenHorizontal,
+                    vertical = AniSpacing.ScreenTop,
+                ),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 item(key = "lib_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 16.dp),
-                        ) {
-                            Text(
-                                text = "Моя библиотека",
-                                style = MaterialTheme.typography.headlineMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            syncStatus?.let {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = it,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (syncIsError) AniColors.AccentCoral else AniColors.AccentEmerald,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
+                    TvScreenHeader(
+                        title = "Моя библиотека",
+                        subtitle = syncStatus,
+                        subtitleColor = if (syncIsError) AniColors.AccentCoral else AniColors.AccentEmerald,
+                        trailing = if (settings.yummyAccount.isLoggedIn) {
+                            {
+                                TvActionButton(
+                                    text = if (isSyncing) "Синхронизация..." else "Синхронизировать YummyAnime",
+                                    icon = Icons.Rounded.Sync,
+                                    primary = true,
+                                    onClick = {
+                                        if (!isSyncing) {
+                                            scope.launch {
+                                                isSyncing = true
+                                                repository.syncYummyCloudData().fold(
+                                                    onSuccess = {
+                                                        syncIsError = false
+                                                        syncStatus = it
+                                                    },
+                                                    onFailure = {
+                                                        syncIsError = true
+                                                        syncStatus = "Ошибка синхронизации: ${it.message}"
+                                                    },
+                                                )
+                                                isSyncing = false
+                                            }
+                                        }
+                                    },
                                 )
                             }
-                        }
-                        if (settings.yummyAccount.isLoggedIn) {
-                            TvActionButton(
-                                text = if (isSyncing) "Синхронизация..." else "Синхронизировать YummyAnime",
-                                icon = Icons.Rounded.Sync,
-                                primary = true,
-                                onClick = {
-                                    if (!isSyncing) {
-                                        scope.launch {
-                                            isSyncing = true
-                                            repository.syncYummyCloudData().fold(
-                                                onSuccess = {
-                                                    syncIsError = false
-                                                    syncStatus = it
-                                                },
-                                                onFailure = {
-                                                    syncIsError = true
-                                                    syncStatus = "Ошибка синхронизации: ${it.message}"
-                                                },
-                                            )
-                                            isSyncing = false
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
+                        } else {
+                            null
+                        },
+                    )
                 }
 
                 item(key = "lib_tabs") {
@@ -475,15 +465,16 @@ fun LibraryScreen(
                                         watchStateIndex = watchStateByKey,
                                         canonicalByProviderKey = canonicalMap,
                                     )?.newEpisodesCount ?: 0
+                                    val animeItem = AnimeItem(
+                                        providerId = entry.providerId,
+                                        id = entry.animeId,
+                                        title = entry.title,
+                                        posterUrl = entry.posterUrl,
+                                        year = entry.year,
+                                        rating = entry.rating,
+                                    )
                                     AnimePosterCard(
-                                        item = AnimeItem(
-                                            providerId = entry.providerId,
-                                            id = entry.animeId,
-                                            title = entry.title,
-                                            posterUrl = entry.posterUrl,
-                                            year = entry.year,
-                                            rating = entry.rating,
-                                        ),
+                                        item = animeItem,
                                         cardWidth = null,
                                         newEpisodesCount = newEps,
                                         modifier = Modifier
@@ -493,6 +484,9 @@ fun LibraryScreen(
                                         onClick = {
                                             state.lastFocusedKey = cardKey
                                             onOpenAnime(entry.providerId, entry.animeId)
+                                        },
+                                        onLongClick = {
+                                            quickActionTarget = animeItem to cardKey
                                         },
                                     )
                                 }
@@ -532,6 +526,41 @@ fun LibraryScreen(
             },
         )
     }
+
+    quickActionTarget?.let { (anime, cardKey) ->
+        val canonicalId = AnimeIdentityLogic.lookupCanonicalId(
+            providerId = anime.providerId,
+            animeId = anime.id,
+            canonicalByProviderKey = canonicalMap,
+            fallbackKey = anime.compositeKey,
+        )
+        val libEntry = libraryByKey[anime.compositeKey] ?: libraryByKey[canonicalId]
+        val isFav = libEntry?.isFavorite == true || libEntry?.listType == WatchListType.FAVORITE.name
+        val currentList = libEntry?.listType
+            ?.let { runCatching { WatchListType.valueOf(it) }.getOrNull() }
+            ?.takeIf { it != WatchListType.FAVORITE }
+
+        AnimeQuickActionsDialog(
+            anime = anime,
+            isFavorite = isFav,
+            currentListType = currentList,
+            onPrimaryAction = {
+                quickActionTarget = null
+                state.lastFocusedKey = cardKey
+                onOpenAnime(anime.providerId, anime.id)
+            },
+            onToggleFavorite = {
+                scope.launch { repository.toggleFavorite(anime) }
+            },
+            onSetListType = { newList ->
+                scope.launch { repository.setAnimeListStatus(anime, newList) }
+            },
+            onDismiss = {
+                quickActionTarget = null
+                pendingFocusKeyAfterDialog = cardKey
+            },
+        )
+    }
 }
 
 @Composable
@@ -565,6 +594,11 @@ fun CatalogScreen(
 ) {
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
+    val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
+    val canonicalMap by repository.canonicalByProviderKeyFlow.collectAsState(initial = emptyMap())
+    val libraryByKey = remember(allLibrary, canonicalMap) {
+        LibraryLogic.indexLibraryByCanonicalOrKey(allLibrary, canonicalMap)
+    }
     val enabledSignature = remember(settings.enabledProviders) {
         settings.enabledProviders.sorted().joinToString(",")
     }
@@ -572,6 +606,8 @@ fun CatalogScreen(
     var loadJob by remember { mutableStateOf<Job?>(null) }
     var requestSeq by remember { mutableIntStateOf(0) }
     var loadMoreHasFocus by remember { mutableStateOf(false) }
+    var quickActionTarget by remember { mutableStateOf<Pair<AnimeItem, String>?>(null) }
+    var pendingFocusKeyAfterDialog by remember { mutableStateOf<String?>(null) }
 
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
@@ -750,6 +786,18 @@ fun CatalogScreen(
         }
     }
 
+    LaunchedEffect(pendingFocusKeyAfterDialog, quickActionTarget) {
+        val targetKey = pendingFocusKeyAfterDialog ?: return@LaunchedEffect
+        if (quickActionTarget != null) return@LaunchedEffect
+        withFrameNanos {}
+        withFrameNanos {}
+        val focused = runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
+        if (!focused) {
+            runCatching { sortRequesters[state.sort]?.requestFocus() }
+        }
+        pendingFocusKeyAfterDialog = null
+    }
+
     val verticalBringIntoViewSpec = rememberTvEdgeBringIntoViewSpec(
         leadingMargin = 32.dp,
         trailingMargin = 48.dp,
@@ -789,7 +837,7 @@ fun CatalogScreen(
             }
             .focusGroup(),
     ) {
-        val availableWidth = (maxWidth - 64.dp).coerceAtLeast(240.dp)
+        val availableWidth = (maxWidth - AniSpacing.ScreenHorizontal * 2).coerceAtLeast(240.dp)
         val posterCols = calculateGridColumns(availableWidth, minCardWidth = 148.dp, spacing = 16.dp)
         val rows = remember(state.items, posterCols) { state.items.chunked(posterCols) }
 
@@ -797,32 +845,30 @@ fun CatalogScreen(
             LazyColumn(
                 state = state.listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
+                contentPadding = PaddingValues(
+                    horizontal = AniSpacing.ScreenHorizontal,
+                    vertical = AniSpacing.ScreenTop,
+                ),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 item(key = "cat_header") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Каталог аниме",
-                                style = MaterialTheme.typography.headlineMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (hasCustomFilters) {
-                                TvChip(
-                                    text = "Сбросить",
-                                    selected = false,
-                                    accentColor = AniColors.AccentCoral,
-                                    modifier = Modifier.testTag("cat_quick_reset"),
-                                    onClick = { resetFiltersAndFocusTop() },
-                                )
-                            }
-                        }
+                        TvScreenHeader(
+                            title = "Каталог аниме",
+                            trailing = if (hasCustomFilters) {
+                                {
+                                    TvChip(
+                                        text = "Сбросить",
+                                        selected = false,
+                                        accentColor = AniColors.AccentCoral,
+                                        modifier = Modifier.testTag("cat_quick_reset"),
+                                        onClick = { resetFiltersAndFocusTop() },
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                        )
 
                         // Sort & status filters
                         CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
@@ -1034,6 +1080,9 @@ fun CatalogScreen(
                                         state.lastFocusedKey = cardKey
                                         onOpenAnime(anime.providerId, anime.id)
                                     },
+                                    onLongClick = {
+                                        quickActionTarget = anime to cardKey
+                                    },
                                 )
                             }
                             repeat(posterCols - rowItems.size) {
@@ -1078,5 +1127,40 @@ fun CatalogScreen(
                 }
             }
         }
+    }
+
+    quickActionTarget?.let { (anime, cardKey) ->
+        val canonicalId = AnimeIdentityLogic.lookupCanonicalId(
+            providerId = anime.providerId,
+            animeId = anime.id,
+            canonicalByProviderKey = canonicalMap,
+            fallbackKey = anime.compositeKey,
+        )
+        val libEntry = libraryByKey[anime.compositeKey] ?: libraryByKey[canonicalId]
+        val isFav = libEntry?.isFavorite == true || libEntry?.listType == WatchListType.FAVORITE.name
+        val currentList = libEntry?.listType
+            ?.let { runCatching { WatchListType.valueOf(it) }.getOrNull() }
+            ?.takeIf { it != WatchListType.FAVORITE }
+
+        AnimeQuickActionsDialog(
+            anime = anime,
+            isFavorite = isFav,
+            currentListType = currentList,
+            onPrimaryAction = {
+                quickActionTarget = null
+                state.lastFocusedKey = cardKey
+                onOpenAnime(anime.providerId, anime.id)
+            },
+            onToggleFavorite = {
+                scope.launch { repository.toggleFavorite(anime) }
+            },
+            onSetListType = { newList ->
+                scope.launch { repository.setAnimeListStatus(anime, newList) }
+            },
+            onDismiss = {
+                quickActionTarget = null
+                pendingFocusKeyAfterDialog = cardKey
+            },
+        )
     }
 }

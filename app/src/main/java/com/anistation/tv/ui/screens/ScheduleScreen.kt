@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,13 +51,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anistation.tv.data.AnimeRepository
+import com.anistation.tv.domain.model.AnimeIdentityLogic
+import com.anistation.tv.domain.model.AnimeItem
+import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.ui.components.AnimePosterCard
+import com.anistation.tv.ui.components.AnimeQuickActionsDialog
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
+import com.anistation.tv.ui.components.TvScreenHeader
 import com.anistation.tv.ui.components.calculateGridColumns
 import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.navigation.ScheduleTabState
 import com.anistation.tv.ui.theme.AniColors
+import com.anistation.tv.ui.theme.AniSpacing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -100,8 +107,15 @@ fun ScheduleScreen(
 ) {
     val scope = rememberCoroutineScope()
     val today = remember { ScheduleTabState.todayIsoDayOfWeek() }
+    val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
+    val canonicalMap by repository.canonicalByProviderKeyFlow.collectAsState(initial = emptyMap())
+    val libraryByKey = remember(allLibrary, canonicalMap) {
+        LibraryLogic.indexLibraryByCanonicalOrKey(allLibrary, canonicalMap)
+    }
     var loadJob by remember { mutableStateOf<Job?>(null) }
     var requestSeq by remember { mutableIntStateOf(0) }
+    var quickActionTarget by remember { mutableStateOf<Pair<AnimeItem, String>?>(null) }
+    var pendingFocusKeyAfterDialog by remember { mutableStateOf<String?>(null) }
 
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
@@ -153,6 +167,18 @@ fun ScheduleScreen(
         }
     }
 
+    LaunchedEffect(pendingFocusKeyAfterDialog, quickActionTarget) {
+        val targetKey = pendingFocusKeyAfterDialog ?: return@LaunchedEffect
+        if (quickActionTarget != null) return@LaunchedEffect
+        withFrameNanos {}
+        withFrameNanos {}
+        val focused = runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
+        if (!focused) {
+            runCatching { dayTabRequesters[state.selectedDay]?.requestFocus() }
+        }
+        pendingFocusKeyAfterDialog = null
+    }
+
     val activeDayTab = SCHEDULE_DAYS.firstOrNull { it.dayOfWeek == state.selectedDay } ?: SCHEDULE_DAYS.first()
     val dayEntries = state.scheduleByDay[state.selectedDay].orEmpty()
 
@@ -195,7 +221,7 @@ fun ScheduleScreen(
             }
             .focusGroup(),
     ) {
-        val availableWidth = (maxWidth - 64.dp).coerceAtLeast(240.dp)
+        val availableWidth = (maxWidth - AniSpacing.ScreenHorizontal * 2).coerceAtLeast(240.dp)
         val posterCols = calculateGridColumns(availableWidth, minCardWidth = 148.dp, spacing = 16.dp)
         val rows = remember(dayEntries, posterCols) { dayEntries.chunked(posterCols) }
 
@@ -203,70 +229,50 @@ fun ScheduleScreen(
             LazyColumn(
                 state = state.listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(
+                    horizontal = AniSpacing.ScreenHorizontal,
+                    vertical = AniSpacing.ScreenTop,
+                ),
+                verticalArrangement = Arrangement.spacedBy(AniSpacing.SectionGap),
             ) {
                 item(key = "schedule_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                text = "Расписание онгоингов",
-                                style = MaterialTheme.typography.headlineMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val subtitle = buildString {
-                                append(activeDayTab.fullLabel)
-                                if (state.selectedDay == today) append(" • Сегодня")
-                                if (!state.isLoading && state.errorMsg == null) {
-                                    append(" • ${formatReleasesCount(dayEntries.size)}")
-                                }
-                            }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = AniColors.TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (state.errorMsg != null && state.scheduleByDay.isNotEmpty()) {
-                                Text(
-                                    text = "Не удалось обновить: ${state.errorMsg}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = AniColors.AccentCoral,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                    val daySubtitle = buildString {
+                        append(activeDayTab.fullLabel)
+                        if (state.selectedDay == today) append(" • Сегодня")
+                        if (!state.isLoading && state.errorMsg == null) {
+                            append(" • ${formatReleasesCount(dayEntries.size)}")
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            if (state.isLoading && state.scheduleByDay.isNotEmpty()) {
-                                CircularProgressIndicator(
-                                    color = AniColors.AccentCoral,
-                                    strokeWidth = 2.5.dp,
-                                    modifier = Modifier.size(20.dp),
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TvScreenHeader(
+                            title = "Расписание онгоингов",
+                            subtitle = daySubtitle,
+                            trailing = {
+                                if (state.isLoading && state.scheduleByDay.isNotEmpty()) {
+                                    CircularProgressIndicator(
+                                        color = AniColors.AccentCoral,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                TvActionButton(
+                                    text = if (state.isLoading) "Обновление..." else "Обновить",
+                                    icon = Icons.Rounded.Refresh,
+                                    onClick = {
+                                        if (!state.isLoading) {
+                                            reload(force = true)
+                                        }
+                                    },
                                 )
-                            }
-                            TvActionButton(
-                                text = if (state.isLoading) "Обновление..." else "Обновить",
-                                icon = Icons.Rounded.Refresh,
-                                onClick = {
-                                    if (!state.isLoading) {
-                                        reload(force = true)
-                                    }
-                                },
+                            },
+                        )
+                        if (state.errorMsg != null && state.scheduleByDay.isNotEmpty()) {
+                            Text(
+                                text = "Не удалось обновить: ${state.errorMsg}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AniColors.AccentCoral,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -408,6 +414,9 @@ fun ScheduleScreen(
                                         state.lastFocusedKey = cardKey
                                         onOpenAnime(entry.item.providerId, entry.item.id)
                                     },
+                                    onLongClick = {
+                                        quickActionTarget = entry.item to cardKey
+                                    },
                                 )
                             }
                             repeat(posterCols - rowItems.size) {
@@ -418,5 +427,40 @@ fun ScheduleScreen(
                 }
             }
         }
+    }
+
+    quickActionTarget?.let { (anime, cardKey) ->
+        val canonicalId = AnimeIdentityLogic.lookupCanonicalId(
+            providerId = anime.providerId,
+            animeId = anime.id,
+            canonicalByProviderKey = canonicalMap,
+            fallbackKey = anime.compositeKey,
+        )
+        val libEntry = libraryByKey[anime.compositeKey] ?: libraryByKey[canonicalId]
+        val isFav = libEntry?.isFavorite == true || libEntry?.listType == WatchListType.FAVORITE.name
+        val currentList = libEntry?.listType
+            ?.let { runCatching { WatchListType.valueOf(it) }.getOrNull() }
+            ?.takeIf { it != WatchListType.FAVORITE }
+
+        AnimeQuickActionsDialog(
+            anime = anime,
+            isFavorite = isFav,
+            currentListType = currentList,
+            onPrimaryAction = {
+                quickActionTarget = null
+                state.lastFocusedKey = cardKey
+                onOpenAnime(anime.providerId, anime.id)
+            },
+            onToggleFavorite = {
+                scope.launch { repository.toggleFavorite(anime) }
+            },
+            onSetListType = { newList ->
+                scope.launch { repository.setAnimeListStatus(anime, newList) }
+            },
+            onDismiss = {
+                quickActionTarget = null
+                pendingFocusKeyAfterDialog = cardKey
+            },
+        )
     }
 }
