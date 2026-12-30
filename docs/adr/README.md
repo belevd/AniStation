@@ -16,3 +16,4 @@
 | [0009](./0009-tv-ecosystem-workmanager-search-backup.md) | Фоновый трекер онгоингов (WorkManager), глобальный поиск Android TV и Wi-Fi бэкап JSON | Accepted | 2026-12-16 |
 | [0010](./0010-realtime-gpu-video-enhancement-and-quality-gate.md) | Real-Time GPU Video Enhancement (Upscaling) с автопропуском высокого качества | Accepted | 2026-12-27 |
 | [0011](./0011-unified-catalog-and-stream-sources.md) | Единый каталог тайтлов (`AnimeIdentity`), разделение каталога и видеоисточников | Accepted | 2026-12-30 |
+| [0012](./0012-personal-recommendations-engine.md) | Локальная гибридная рекомендательная система (Live Similar + Бинарный CF-индекс) | Accepted | 2026-12-30 |

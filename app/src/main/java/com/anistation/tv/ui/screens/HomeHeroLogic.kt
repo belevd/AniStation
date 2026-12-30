@@ -40,6 +40,7 @@ object HomeHeroLogic {
         sections: List<CatalogSection>,
         targetCount: Int = MAX_SLIDES,
         canonicalByProviderKey: Map<String, String> = emptyMap(),
+        personalRecommendations: List<AnimeItem> = emptyList(),
     ): List<HeroSlide> {
         val maxSlides = targetCount.coerceAtLeast(1)
         val libraryByKey = allLibrary.associateBy { it.compositeKey }
@@ -194,7 +195,30 @@ object HomeHeroLogic {
             }
         }
 
-        // 2. Fill remaining slots up to maxSlides with round-robin recommendations from filtered sections
+        // 2a. Prioritize personalized recommendations (ADR-0012) before generic catalog shelves
+        if (personalRecommendations.isNotEmpty() && selectedProviderFilter == null) {
+            for (item in personalRecommendations) {
+                if (slides.size >= maxSlides) break
+                if (item.compositeKey in seenKeys || item.compositeKey in excludedKeys) continue
+                val itemCanonical = canonicalForItem(item)
+                if (itemCanonical in seenCanonicals || itemCanonical in excludedCanonicals) continue
+                val normTitle = normalizeHeroTitle(item.title)
+                val normOrig = item.originalTitle?.let(::normalizeHeroTitle)
+                if (normTitle.isNotEmpty() && (normTitle in seenNormalizedTitles || normTitle in excludedTitles)) {
+                    continue
+                }
+                if (!normOrig.isNullOrEmpty() && (normOrig in seenNormalizedTitles || normOrig in excludedTitles)) {
+                    continue
+                }
+                seenKeys.add(item.compositeKey)
+                seenCanonicals.add(itemCanonical)
+                if (normTitle.isNotEmpty()) seenNormalizedTitles.add(normTitle)
+                if (!normOrig.isNullOrEmpty()) seenNormalizedTitles.add(normOrig)
+                slides.add(HeroSlide.Recommendation(item = item))
+            }
+        }
+
+        // 2b. Fill remaining slots up to maxSlides with round-robin recommendations from filtered sections
         val maxItemsInAnySection = filteredSections.maxOfOrNull { it.items.size } ?: 0
         for (idx in 0 until maxItemsInAnySection) {
             if (slides.size >= maxSlides) break

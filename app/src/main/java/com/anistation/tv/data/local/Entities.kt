@@ -135,3 +135,49 @@ data class AnimeIdentityLinkEntity(
     val year: Int? = null,
     val updatedAtMs: Long = 0L,
 )
+
+/**
+ * Persisted per-profile recommendation feedback (e.g. "Not interested" / DISMISSED) (ADR-0012).
+ */
+@Entity(
+    tableName = "recommendation_feedback",
+    primaryKeys = ["profileId", "canonicalId"],
+    indices = [Index(value = ["profileId"])],
+)
+data class RecommendationFeedbackEntity(
+    val profileId: String = "default",
+    val canonicalId: String,
+    val action: String, // "DISMISSED"
+    val title: String = "",
+    val updatedAtMs: Long = 0L,
+)
+
+/**
+ * Cached personalized recommendations snapshot per local profile for instant & offline Home rendering (ADR-0012).
+ */
+@Entity(
+    tableName = "recommendation_cache",
+    primaryKeys = ["profileId", "canonicalId"],
+    indices = [Index(value = ["profileId", "rankOrder"])],
+)
+data class RecommendationCacheEntity(
+    val profileId: String = "default",
+    val canonicalId: String,
+    val providerId: String,
+    val animeId: String,
+    val title: String,
+    val originalTitle: String? = null,
+    val posterUrl: String = "",
+    val backdropUrl: String? = null,
+    val year: Int? = null,
+    val rating: Double? = null,
+    val status: String? = null,
+    val shikimoriId: Int? = null,
+    val anilibriaAlias: String? = null,
+    val score: Float = 0f,
+    val reasonType: String, // SIMILAR_TO, COMMUNITY_TASTE, PREFERRED_GENRE, TRENDING
+    val reasonArg: String = "",
+    val rankOrder: Int = 0,
+    val computedAtMs: Long = 0L,
+    val modelVersion: String = "live",
+)

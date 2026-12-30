@@ -90,6 +90,7 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
             onWatchNextRemove = { compositeKey ->
                 WatchNextManager.removeWatchNext(this, compositeKey)
             },
+            cfModelStorageDir = java.io.File(applicationContext.filesDir, "recommendations"),
         )
     }
 

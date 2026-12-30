@@ -9,6 +9,7 @@ import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.EpisodeProgressEntity
 import com.anistation.tv.data.local.LibraryAnimeEntity
 import com.anistation.tv.data.local.LocalProfile
+import com.anistation.tv.data.local.RecommendationFeedbackEntity
 import com.anistation.tv.data.local.SettingsStore
 import com.anistation.tv.data.remote.DohProvider
 import com.anistation.tv.data.remote.NetworkHelper
@@ -153,6 +154,15 @@ data class BackupIdentityLink(
     val updatedAtMs: Long = 0L,
 )
 
+@Serializable
+data class BackupRecommendationFeedback(
+    val profileId: String = AppSettings.DEFAULT_PROFILE_ID,
+    val canonicalId: String,
+    val action: String,
+    val title: String = "",
+    val updatedAtMs: Long = 0L,
+)
+
 /**
  * Versioned portable backup payload (#49).
  * Secret yummyani.me credentials (yummyAppToken, yummyUserToken, userId/nickname/avatar) are strictly excluded.
@@ -170,6 +180,7 @@ data class AniStationBackup(
     val libraryEntries: List<BackupLibraryEntry> = emptyList(),
     val dubbingPreferences: List<BackupDubbingPreference> = emptyList(),
     val identityLinks: List<BackupIdentityLink> = emptyList(),
+    val recommendationFeedback: List<BackupRecommendationFeedback> = emptyList(),
 )
 
 @Serializable
@@ -216,6 +227,7 @@ class BackupManager(
         val libraryEntries = db.libraryDao().getAllEntries()
         val dubbingPreferences = db.watchHistoryDao().getAllDubbingPreferences()
         val identityLinks = db.animeIdentityDao().getAllLinks()
+        val recommendationFeedback = db.recommendationDao().getAllFeedback()
 
         return AniStationBackup(
             schemaVersion = CURRENT_BACKUP_SCHEMA_VERSION,
@@ -251,6 +263,7 @@ class BackupManager(
             libraryEntries = libraryEntries.map { it.toBackup() },
             dubbingPreferences = dubbingPreferences.map { it.toBackup() },
             identityLinks = identityLinks.map { it.toBackup() },
+            recommendationFeedback = recommendationFeedback.map { it.toBackup() },
         )
     }
 
@@ -326,11 +339,13 @@ class BackupManager(
             val importedLibrary = backup.libraryEntries.filter { it.isValid() }.map { it.toEntity() }
             val importedDubbings = backup.dubbingPreferences.filter { it.isValid() }.map { it.toEntity() }
             val importedIdentityLinks = backup.identityLinks.filter { it.isValid() }.map { it.toEntity() }
+            val importedRecFeedback = backup.recommendationFeedback.filter { it.isValid() }.map { it.toEntity() }
 
             db.withTransaction {
                 val watchDao = db.watchHistoryDao()
                 val libraryDao = db.libraryDao()
                 val identityDao = db.animeIdentityDao()
+                val recDao = db.recommendationDao()
 
                 when (mode) {
                     BackupImportMode.REPLACE -> {
@@ -339,12 +354,15 @@ class BackupManager(
                         watchDao.deleteAllDubbingPreferences()
                         libraryDao.deleteAllEntries()
                         identityDao.deleteAll()
+                        recDao.deleteAllCache()
+                        recDao.deleteAllFeedback()
 
                         if (importedWatchStates.isNotEmpty()) watchDao.upsertWatchStates(importedWatchStates)
                         if (importedEpisodes.isNotEmpty()) watchDao.upsertEpisodeProgressList(importedEpisodes)
                         if (importedDubbings.isNotEmpty()) watchDao.upsertDubbingPreferences(importedDubbings)
                         if (importedLibrary.isNotEmpty()) libraryDao.upsertAll(importedLibrary)
                         if (importedIdentityLinks.isNotEmpty()) identityDao.upsertAll(importedIdentityLinks)
+                        if (importedRecFeedback.isNotEmpty()) recDao.upsertFeedbackAll(importedRecFeedback)
                     }
 
                     BackupImportMode.MERGE -> {
@@ -429,6 +447,22 @@ class BackupManager(
                             }
                             if (linksToUpsert.isNotEmpty()) {
                                 identityDao.upsertAll(linksToUpsert)
+                            }
+                        }
+
+                        if (importedRecFeedback.isNotEmpty()) {
+                            val existingFbByKey = recDao.getAllFeedback()
+                                .associateBy { it.profileId to it.canonicalId }
+                            val fbToUpsert = importedRecFeedback.mapNotNull { imported ->
+                                val local = existingFbByKey[imported.profileId to imported.canonicalId]
+                                when {
+                                    local == null -> imported
+                                    imported.updatedAtMs > local.updatedAtMs -> imported
+                                    else -> null
+                                }
+                            }
+                            if (fbToUpsert.isNotEmpty()) {
+                                recDao.upsertFeedbackAll(fbToUpsert)
                             }
                         }
                     }
@@ -519,6 +553,9 @@ private fun BackupDubbingPreference.isValid(): Boolean =
 
 private fun BackupIdentityLink.isValid(): Boolean =
     providerId.isNotBlank() && animeId.isNotBlank() && canonicalId.isNotBlank()
+
+private fun BackupRecommendationFeedback.isValid(): Boolean =
+    canonicalId.isNotBlank() && action.isNotBlank()
 
 private fun AnimeWatchStateEntity.toBackup() = BackupWatchState(
     compositeKey = compositeKey,
@@ -657,5 +694,21 @@ private fun BackupIdentityLink.toEntity() = AnimeIdentityLinkEntity(
     anilibriaAlias = AnimeIdentityLogic.normalizeAlias(anilibriaAlias),
     normalizedTitle = normalizedTitle.trim(),
     year = year,
+    updatedAtMs = updatedAtMs,
+)
+
+private fun RecommendationFeedbackEntity.toBackup() = BackupRecommendationFeedback(
+    profileId = profileId,
+    canonicalId = canonicalId,
+    action = action,
+    title = title,
+    updatedAtMs = updatedAtMs,
+)
+
+private fun BackupRecommendationFeedback.toEntity() = RecommendationFeedbackEntity(
+    profileId = profileId.trim().ifBlank { AppSettings.DEFAULT_PROFILE_ID },
+    canonicalId = canonicalId.trim(),
+    action = action.trim(),
+    title = title,
     updatedAtMs = updatedAtMs,
 )

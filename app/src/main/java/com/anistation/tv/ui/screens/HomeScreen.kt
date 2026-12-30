@@ -83,6 +83,7 @@ import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.WatchListType
+import com.anistation.tv.domain.recommendation.RecommendationItem
 import com.anistation.tv.player.DubbingPickerLogic
 import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.player.PlayerLogic
@@ -133,6 +134,7 @@ fun HomeScreen(
     val allWatchStates by repository.allWatchStatesFlow.collectAsState(initial = emptyList())
     val allLibrary by repository.allLibraryFlow.collectAsState(initial = emptyList())
     val canonicalMap by repository.canonicalByProviderKeyFlow.collectAsState(initial = emptyMap())
+    val recommendations by repository.recommendationsFlow.collectAsState(initial = emptyList())
 
     val libraryByKey = remember(allLibrary, canonicalMap) {
         LibraryLogic.indexLibraryByCanonicalOrKey(allLibrary, canonicalMap)
@@ -150,6 +152,7 @@ fun HomeScreen(
         allLibrary,
         state.sections,
         canonicalMap,
+        recommendations,
     ) {
         HomeHeroLogic.buildHeroSlides(
             selectedProviderFilter = state.selectedProviderFilter,
@@ -158,6 +161,7 @@ fun HomeScreen(
             allLibrary = allLibrary,
             sections = state.sections,
             canonicalByProviderKey = canonicalMap,
+            personalRecommendations = recommendations.map { it.item },
         )
     }
 
@@ -184,13 +188,14 @@ fun HomeScreen(
     var heroHasFocus by remember { mutableStateOf(false) }
     var isLaunchingHeroEpisode by remember { mutableStateOf(false) }
     var cwActionEntry by remember { mutableStateOf<AnimeWatchStateEntity?>(null) }
+    var recActionItem by remember { mutableStateOf<RecommendationItem?>(null) }
     var pendingFocusKeyAfterDialog by remember { mutableStateOf<String?>(null) }
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
 
-    LaunchedEffect(pendingFocusKeyAfterDialog, cwActionEntry) {
+    LaunchedEffect(pendingFocusKeyAfterDialog, cwActionEntry, recActionItem) {
         val targetKey = pendingFocusKeyAfterDialog ?: return@LaunchedEffect
-        if (cwActionEntry != null) return@LaunchedEffect
+        if (cwActionEntry != null || recActionItem != null) return@LaunchedEffect
         withFrameNanos {}
         withFrameNanos {}
         val focused = runCatching { focusRequesters[targetKey]?.requestFocus() }.isSuccess
@@ -227,7 +232,7 @@ fun HomeScreen(
         heroHasFocus = heroHasFocus,
         isTopLayer = isTopLayer,
         isBannerVisible = isBannerVisible,
-        hasOpenDialog = cwActionEntry != null,
+        hasOpenDialog = cwActionEntry != null || recActionItem != null,
     )
 
     LaunchedEffect(shouldAutoRotate, state.heroSlideIndex, computedSlides.size) {
@@ -356,6 +361,17 @@ fun HomeScreen(
 
     LaunchedEffect(Unit) {
         runCatching { repository.checkForNewEpisodes() }
+    }
+
+    LaunchedEffect(
+        settings.activeProfileId,
+        allWatchStates.size,
+        allLibrary.size,
+        settings.enabledProviders,
+    ) {
+        if (allWatchStates.isNotEmpty() || allLibrary.isNotEmpty()) {
+            runCatching { repository.refreshRecommendations(force = false) }
+        }
     }
 
     LaunchedEffect(state.selectedProviderFilter, settings.enabledProviders) {
@@ -507,6 +523,63 @@ fun HomeScreen(
                                         },
                                         onLongClick = {
                                             cwActionEntry = entry
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Personal Recommendations Row (ADR-0012 — hidden on cold-start empty profile)
+            if (recommendations.isNotEmpty() && state.selectedProviderFilter == null) {
+                item(key = "personal_recommendations", contentType = "recommendations_row") {
+                    Column(modifier = Modifier.testTag("home_recommendations_section")) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 32.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(4.dp)
+                                    .height(22.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(AniColors.AccentCyan),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text("Рекомендуем вам", style = MaterialTheme.typography.headlineSmall)
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = "• Удерживайте OK — «Не интересует»",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AniColors.TextMuted,
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+                            LazyRow(
+                                state = state.rowStateFor("personal_recommendations"),
+                                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                items(
+                                    items = recommendations,
+                                    key = { "rec:${it.canonicalId}" },
+                                    contentType = { "rec_poster_card" },
+                                ) { rec ->
+                                    val cardKey = "rec:${rec.canonicalId}"
+                                    AnimePosterCard(
+                                        item = rec.item,
+                                        reasonCaption = rec.reason.labelRu(),
+                                        focusRequester = requesterFor(cardKey),
+                                        modifier = Modifier.testTag("home_rec_${rec.canonicalId}"),
+                                        onClick = {
+                                            state.lastFocusedKey = cardKey
+                                            onOpenAnime(rec.item.providerId, rec.item.id)
+                                        },
+                                        onLongClick = {
+                                            recActionItem = rec
                                         },
                                     )
                                 }
@@ -695,6 +768,124 @@ fun HomeScreen(
                 pendingFocusKeyAfterDialog = "cw:${entry.compositeKey}"
             },
         )
+    }
+
+    recActionItem?.let { rec ->
+        val nextRecFocusKey = remember(rec.canonicalId, recommendations) {
+            val idx = recommendations.indexOfFirst { it.canonicalId == rec.canonicalId }
+            val neighbor = recommendations.getOrNull(idx + 1) ?: recommendations.getOrNull(idx - 1)
+            neighbor?.let { "rec:${it.canonicalId}" } ?: "hero:watch"
+        }
+        RecommendationActionDialog(
+            recommendation = rec,
+            onOpen = {
+                recActionItem = null
+                state.lastFocusedKey = "rec:${rec.canonicalId}"
+                onOpenAnime(rec.item.providerId, rec.item.id)
+            },
+            onAddToPlanned = {
+                recActionItem = null
+                pendingFocusKeyAfterDialog = nextRecFocusKey
+                scope.launch {
+                    repository.setAnimeListStatus(rec.item, WatchListType.PLANNED)
+                    repository.refreshRecommendations(force = true)
+                }
+            },
+            onDismissNotInterested = {
+                recActionItem = null
+                pendingFocusKeyAfterDialog = nextRecFocusKey
+                scope.launch {
+                    repository.dismissRecommendation(rec)
+                }
+            },
+            onCancel = {
+                recActionItem = null
+                pendingFocusKeyAfterDialog = "rec:${rec.canonicalId}"
+            },
+        )
+    }
+}
+
+@Composable
+internal fun RecommendationActionDialog(
+    recommendation: RecommendationItem,
+    onOpen: () -> Unit,
+    onAddToPlanned: () -> Unit,
+    onDismissNotInterested: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val primaryFocus = remember(recommendation.canonicalId) { FocusRequester() }
+    LaunchedEffect(recommendation.canonicalId) {
+        withFrameNanos {}
+        runCatching { primaryFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onCancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .width(460.dp)
+                .consumeStaleSelectKeyEvents()
+                .testTag("rec_action_dialog"),
+            shape = RoundedCornerShape(20.dp),
+            color = AniColors.BgSurface,
+            border = BorderStroke(1.5.dp, AniColors.BorderSubtle),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = recommendation.item.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = recommendation.reason.labelRu(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AniColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(4.dp))
+                TvActionButton(
+                    text = "Открыть страницу аниме",
+                    icon = Icons.Rounded.PlayArrow,
+                    primary = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(primaryFocus)
+                        .testTag("rec_action_open"),
+                    onClick = onOpen,
+                )
+                TvActionButton(
+                    text = "Добавить в «В планах»",
+                    icon = Icons.Rounded.Bookmark,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rec_action_planned"),
+                    onClick = onAddToPlanned,
+                )
+                TvActionButton(
+                    text = "Не интересует",
+                    icon = Icons.Rounded.VisibilityOff,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rec_action_dismiss"),
+                    onClick = onDismissNotInterested,
+                )
+                TvActionButton(
+                    text = "Отмена",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rec_action_cancel"),
+                    onClick = onCancel,
+                )
+            }
+        }
     }
 }
 

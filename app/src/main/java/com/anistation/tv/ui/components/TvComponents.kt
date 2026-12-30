@@ -526,6 +526,8 @@ fun AnimePosterCard(
     cardWidth: Dp? = 156.dp,
     newEpisodesCount: Int = 0,
     showProviderBadge: Boolean = false,
+    reasonCaption: String? = null,
+    onLongClick: (() -> Unit)? = null,
     onFocused: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
 ) {
@@ -555,7 +557,17 @@ fun AnimePosterCard(
         modifier = modifier
             .then(if (cardWidth != null) Modifier.width(cardWidth) else Modifier)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.tvLongClickable(
+                        interactionSource = interactionSource,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                    )
+                } else {
+                    Modifier.clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+                },
+            )
             .graphicsLayer {
                 val s = scaleState.value
                 scaleX = s
@@ -684,6 +696,18 @@ fun AnimePosterCard(
             overflow = TextOverflow.Ellipsis,
             lineHeight = 17.sp,
         )
+        if (!reasonCaption.isNullOrBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = reasonCaption,
+                fontSize = 11.sp,
+                color = if (focused) AniColors.FocusCoralEnd else AniColors.TextMuted,
+                minLines = 1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                lineHeight = 14.sp,
+            )
+        }
     }
 }
 

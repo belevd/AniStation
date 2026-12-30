@@ -267,3 +267,48 @@ interface AnimeIdentityDao {
     @Query("DELETE FROM anime_identity_link")
     suspend fun deleteAll()
 }
+
+@Dao
+interface RecommendationDao {
+    @Query("SELECT * FROM recommendation_cache WHERE profileId = :profileId ORDER BY rankOrder ASC")
+    fun observeCacheForProfile(profileId: String = "default"): Flow<List<RecommendationCacheEntity>>
+
+    @Query("SELECT * FROM recommendation_cache WHERE profileId = :profileId ORDER BY rankOrder ASC")
+    suspend fun getCacheForProfile(profileId: String = "default"): List<RecommendationCacheEntity>
+
+    @Query("SELECT MAX(computedAtMs) FROM recommendation_cache WHERE profileId = :profileId")
+    suspend fun getLatestComputedAtMs(profileId: String = "default"): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCache(entries: List<RecommendationCacheEntity>)
+
+    @Query("DELETE FROM recommendation_cache WHERE profileId = :profileId AND canonicalId = :canonicalId")
+    suspend fun deleteCacheItem(profileId: String, canonicalId: String)
+
+    @Query("DELETE FROM recommendation_cache WHERE profileId = :profileId")
+    suspend fun deleteCacheForProfile(profileId: String)
+
+    @Query("DELETE FROM recommendation_cache")
+    suspend fun deleteAllCache()
+
+    @Query("SELECT * FROM recommendation_feedback WHERE profileId = :profileId ORDER BY updatedAtMs DESC")
+    fun observeFeedbackForProfile(profileId: String = "default"): Flow<List<RecommendationFeedbackEntity>>
+
+    @Query("SELECT * FROM recommendation_feedback WHERE profileId = :profileId")
+    suspend fun getFeedbackForProfile(profileId: String = "default"): List<RecommendationFeedbackEntity>
+
+    @Query("SELECT * FROM recommendation_feedback ORDER BY updatedAtMs DESC")
+    suspend fun getAllFeedback(): List<RecommendationFeedbackEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFeedback(entity: RecommendationFeedbackEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFeedbackAll(entities: List<RecommendationFeedbackEntity>)
+
+    @Query("DELETE FROM recommendation_feedback WHERE profileId = :profileId")
+    suspend fun deleteFeedbackForProfile(profileId: String)
+
+    @Query("DELETE FROM recommendation_feedback")
+    suspend fun deleteAllFeedback()
+}

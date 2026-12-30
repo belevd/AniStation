@@ -136,7 +136,7 @@ class AppDatabaseMigrationTest {
         openHelper.writableDatabase.close()
         openHelper.close()
 
-        // Open with Room v7 + explicit migrations ONLY (no destructive fallback!).
+        // Open with Room v8 + explicit migrations ONLY (no destructive fallback!).
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
             .addMigrations(
                 AppDatabase.MIGRATION_1_2,
@@ -145,6 +145,7 @@ class AppDatabaseMigrationTest {
                 AppDatabase.MIGRATION_4_5,
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8,
             )
             .allowMainThreadQueries()
             .build()
@@ -402,6 +403,7 @@ class AppDatabaseMigrationTest {
                 AppDatabase.MIGRATION_4_5,
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8,
             )
             .allowMainThreadQueries()
             .build()
@@ -732,6 +734,7 @@ class AppDatabaseMigrationTest {
             .addMigrations(
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
+                AppDatabase.MIGRATION_7_8,
             )
             .allowMainThreadQueries()
             .build()

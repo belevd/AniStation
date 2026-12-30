@@ -22,10 +22,18 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import java.io.IOException
 import java.net.URLEncoder
+import java.util.ArrayDeque
 import java.util.Calendar
+
+data class ShikimoriBatchAnime(
+    val item: AnimeItem,
+    val franchise: String? = null,
+)
 
 /**
  * Shikimori (shikimori.io/api) metadata, catalog, related & recommendations provider.
@@ -41,7 +49,8 @@ class ShikimoriProvider(
         const val ID = "shikimori"
         private const val PRIMARY_HOST = "https://shikimori.io"
         private const val FALLBACK_HOST = "https://shikimori.one"
-        private const val USER_AGENT = "AniStationTV/1.4 (Android TV)"
+        private const val USER_AGENT = "AniStationTV/1.12 (Android TV)"
+        private const val MAX_REQUESTS_PER_MINUTE = 80
         private const val NETWORK_ERROR_MESSAGE =
             "Shikimori (shikimori.io) недоступен в вашей сети. Попробуйте включить DNS-over-HTTPS (Cloudflare или AdGuard) в Настройках."
         private val BBCODE_TAG_REGEX = Regex("""\[/?[a-zA-Z0-9_]+(?:=[^\]]*)?\]""")
@@ -62,22 +71,49 @@ class ShikimoriProvider(
 
     private val rateLimitMutex = Mutex()
     private var lastRequestTs: Long = 0L
+    private val minuteRequestTimestamps = ArrayDeque<Long>()
 
-    private suspend fun executeRequest(host: String, path: String): Pair<Int, JsonElement?> {
-        repeat(2) { attempt ->
-            rateLimitMutex.withLock {
-                val now = System.currentTimeMillis()
-                val waitMs = 320L - (now - lastRequestTs)
-                if (waitMs > 0L) delay(waitMs)
-                lastRequestTs = System.currentTimeMillis()
+    private suspend fun awaitRateLimitSlot() {
+        rateLimitMutex.withLock {
+            val now = System.currentTimeMillis()
+            // Enforce sliding minute quota (80 req / 60s, safely under Shikimori's 90/min limit)
+            while (minuteRequestTimestamps.isNotEmpty() && now - minuteRequestTimestamps.first() >= 60_000L) {
+                minuteRequestTimestamps.removeFirst()
             }
+            if (minuteRequestTimestamps.size >= MAX_REQUESTS_PER_MINUTE) {
+                val oldest = minuteRequestTimestamps.first()
+                val minuteWaitMs = (60_050L - (now - oldest)).coerceAtLeast(0L)
+                if (minuteWaitMs > 0L) delay(minuteWaitMs)
+            }
+            val afterMinuteWait = System.currentTimeMillis()
+            val spacingWaitMs = 320L - (afterMinuteWait - lastRequestTs)
+            if (spacingWaitMs > 0L) delay(spacingWaitMs)
+
+            val ts = System.currentTimeMillis()
+            lastRequestTs = ts
+            while (minuteRequestTimestamps.isNotEmpty() && ts - minuteRequestTimestamps.first() >= 60_000L) {
+                minuteRequestTimestamps.removeFirst()
+            }
+            minuteRequestTimestamps.addLast(ts)
+        }
+    }
+
+    private suspend fun executeRequest(
+        host: String,
+        path: String,
+        method: String = "GET",
+        jsonBody: String? = null,
+    ): Pair<Int, JsonElement?> {
+        repeat(2) { attempt ->
+            awaitRateLimitSlot()
             val (code, elem) = NetworkHelper.requestJson(
-                method = "GET",
+                method = method,
                 url = "$host/api$path",
                 headers = mapOf(
                     "User-Agent" to USER_AGENT,
                     "Accept" to "application/json",
                 ),
+                jsonBody = jsonBody,
             )
             if (code == 429 && attempt == 0) {
                 delay(1_200L)
@@ -238,6 +274,87 @@ class ShikimoriProvider(
     override suspend fun getRecommendations(animeId: String): List<AnimeItem> {
         val elem = getJson("/animes/$animeId/similar")
         return parseAnimeArray(elem).take(12)
+    }
+
+    /**
+     * Batch-hydrates up to 30 anime by MAL/Shikimori IDs via Shikimori GraphQL in a single HTTP request,
+     * returning localized titles, posters, ratings, genres, and franchise keys for recommendation ranking (ADR-0012).
+     */
+    suspend fun fetchAnimesBatchGraphQl(ids: List<Int>): List<ShikimoriBatchAnime> {
+        val cleanIds = ids.filter { it > 0 }.distinct().take(30)
+        if (cleanIds.isEmpty()) return emptyList()
+
+        val idCsv = cleanIds.joinToString(",")
+        val query = """
+            query {
+              animes(ids: "$idCsv", limit: ${cleanIds.size}) {
+                id
+                name
+                russian
+                score
+                status
+                kind
+                episodes
+                episodesAired
+                franchise
+                airedOn { year }
+                poster { originalUrl mainUrl }
+                genres { russian name }
+              }
+            }
+        """.trimIndent()
+
+        val payload = buildJsonObject { put("query", query) }.toString()
+        val (code, elem) = try {
+            executeRequest(PRIMARY_HOST, "/graphql", method = "POST", jsonBody = payload)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            executeRequest(FALLBACK_HOST, "/graphql", method = "POST", jsonBody = payload)
+        }
+        if (code !in 200..299 || elem == null) return emptyList()
+
+        val dataObj = (elem as? JsonObject)?.get("data") as? JsonObject ?: return emptyList()
+        val arr = dataObj["animes"] as? JsonArray ?: return emptyList()
+        return arr.mapNotNull { entry ->
+            val obj = entry as? JsonObject ?: return@mapNotNull null
+            val shikiId = obj["id"]?.asIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            val russian = obj["russian"]?.asStringOrNull()?.trim().orEmpty()
+            val name = obj["name"]?.asStringOrNull()?.trim().orEmpty()
+            val title = russian.ifBlank { name }.ifBlank { "Аниме #$shikiId" }
+            val origTitle = name.takeIf { it.isNotBlank() && it != title }
+            val posterObj = obj["poster"] as? JsonObject
+            val posterPath = posterObj?.get("originalUrl")?.asStringOrNull()
+                ?: posterObj?.get("mainUrl")?.asStringOrNull()
+            val posterUrl = NetworkHelper.normalizeUrl(posterPath, activeHost)
+            val year = (obj["airedOn"] as? JsonObject)?.get("year")?.asIntOrNull()?.takeIf { it > 1900 }
+            val genres = (obj["genres"] as? JsonArray)?.mapNotNull { g ->
+                val gObj = g as? JsonObject ?: return@mapNotNull null
+                gObj["russian"]?.asStringOrNull()?.takeIf(String::isNotBlank)
+                    ?: gObj["name"]?.asStringOrNull()?.takeIf(String::isNotBlank)
+            }.orEmpty()
+            val franchise = obj["franchise"]?.asStringOrNull()?.trim()?.takeIf { it.isNotBlank() }
+
+            ShikimoriBatchAnime(
+                item = AnimeItem(
+                    providerId = ID,
+                    id = shikiId.toString(),
+                    title = title,
+                    originalTitle = origTitle,
+                    posterUrl = posterUrl,
+                    backdropUrl = posterUrl,
+                    year = year,
+                    rating = obj["score"]?.asDoubleOrNull()?.takeIf { it > 0.0 },
+                    episodesAired = obj["episodesAired"]?.asIntOrNull()?.takeIf { it > 0 },
+                    episodesTotal = obj["episodes"]?.asIntOrNull()?.takeIf { it > 0 },
+                    status = mapStatus(obj["status"]?.asStringOrNull()),
+                    type = mapKind(obj["kind"]?.asStringOrNull()),
+                    genres = genres,
+                    shikimoriId = shikiId,
+                ),
+                franchise = franchise,
+            )
+        }
     }
 
     override suspend fun getLatestEpisodeCount(animeId: String): Int? {

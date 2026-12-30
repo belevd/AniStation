@@ -7,6 +7,9 @@ import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.EpisodeProgressEntity
 import com.anistation.tv.data.local.LibraryAnimeEntity
 import com.anistation.tv.data.local.SettingsStore
+import com.anistation.tv.data.recommendation.CfIndexHeader
+import com.anistation.tv.data.recommendation.CfModelStore
+import com.anistation.tv.data.recommendation.RecommendationEngine
 import com.anistation.tv.data.remote.AniLibriaProvider
 import com.anistation.tv.data.remote.GitHubUpdateChecker
 import com.anistation.tv.data.remote.JikanAnimeMetadata
@@ -31,6 +34,8 @@ import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.model.YummyAccount
 import com.anistation.tv.domain.provider.AnimeProvider
 import com.anistation.tv.domain.provider.ProviderRegistry
+import com.anistation.tv.domain.recommendation.RecommendationItem
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,9 +93,17 @@ class AnimeRepository(
         GitHubUpdateChecker.checkLatestRelease(currentVersion)
     },
     val jikanMetadataService: JikanMetadataService = JikanMetadataService(cacheDao = db.jikanCacheDao()),
+    cfModelStorageDir: File? = null,
 ) {
     val backupManager: BackupManager = BackupManager(db = db, settingsStore = settingsStore)
     val identityStore: AnimeIdentityStore = AnimeIdentityStore(db = db)
+    val cfModelStore: CfModelStore = CfModelStore(storageDir = cfModelStorageDir)
+    val recommendationEngine: RecommendationEngine = RecommendationEngine(
+        registry = registry,
+        db = db,
+        identityStore = identityStore,
+        cfModelStore = cfModelStore,
+    )
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -199,6 +212,48 @@ class AnimeRepository(
 
     val favoritesFlow: Flow<List<LibraryAnimeEntity>> = allLibraryFlow.map { entries ->
         entries.filter { it.isFavorite }
+    }
+
+    val recommendationsFlow: Flow<List<RecommendationItem>> = activeProfileIdFlow.flatMapLatest { profileId ->
+        db.recommendationDao().observeCacheForProfile(profileId).map { rows ->
+            rows.map(RecommendationItem::fromCacheEntity)
+        }
+    }
+
+    suspend fun refreshRecommendations(force: Boolean = false): List<RecommendationItem> {
+        val settings = settingsStore.current()
+        return recommendationEngine.refreshForProfile(
+            profileId = settings.activeProfileId,
+            enabledProviders = settings.enabledProviders,
+            force = force,
+        )
+    }
+
+    suspend fun dismissRecommendation(item: RecommendationItem) {
+        val settings = settingsStore.current()
+        recommendationEngine.dismiss(
+            profileId = settings.activeProfileId,
+            item = item,
+        )
+        syncScope.launch {
+            runCatching {
+                recommendationEngine.refreshForProfile(
+                    profileId = settings.activeProfileId,
+                    enabledProviders = settings.enabledProviders,
+                    force = true,
+                )
+            }
+        }
+    }
+
+    suspend fun updateCfModelFromRelease(url: String = CfModelStore.DEFAULT_MODEL_URL): Result<CfIndexHeader> {
+        val result = cfModelStore.downloadAndInstall(url)
+        if (result.isSuccess) {
+            syncScope.launch {
+                runCatching { refreshRecommendations(force = true) }
+            }
+        }
+        return result
     }
 
     fun observeLibraryByList(listType: WatchListType): Flow<List<LibraryAnimeEntity>> =
@@ -310,6 +365,8 @@ class AnimeRepository(
         db.watchHistoryDao().deleteEpisodeProgressForProfile(profileId)
         db.watchHistoryDao().deleteDubbingPreferencesForProfile(profileId)
         db.libraryDao().deleteLibraryForProfile(profileId)
+        db.recommendationDao().deleteCacheForProfile(profileId)
+        db.recommendationDao().deleteFeedbackForProfile(profileId)
         settingsStore.deleteProfile(profileId)
     }
 
