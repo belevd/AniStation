@@ -881,9 +881,6 @@ fun DetailsScreen(
                             Row(
                                 modifier = Modifier.onFocusChanged { state ->
                                     isActionRowFocused = state.hasFocus
-                                    if (!state.hasFocus) {
-                                        focusedHeroAction = null
-                                    }
                                 },
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,

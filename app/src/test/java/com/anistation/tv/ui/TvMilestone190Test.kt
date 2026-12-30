@@ -350,6 +350,32 @@ class TvMilestone190Test {
         assertEquals(0, detailsState.listState.firstVisibleItemScrollOffset)
         composeRule.onNodeWithTag("details_action_caption").assertIsDisplayed()
 
+        // Moving focus across List -> Favorite -> More updates caption synchronously without flashing dubbing/quality summary
+        composeRule.onNodeWithTag("details_list_button").requestFocus()
+        composeRule.waitForIdle()
+        assertEquals(
+            "Добавить в список",
+            composeRule.onNodeWithTag("details_action_caption")
+                .fetchSemanticsNode().config[SemanticsProperties.Text]
+                .joinToString("") { it.text },
+        )
+        composeRule.onNodeWithTag("details_favorite_button").requestFocus()
+        composeRule.waitForIdle()
+        assertEquals(
+            "Добавить в избранное",
+            composeRule.onNodeWithTag("details_action_caption")
+                .fetchSemanticsNode().config[SemanticsProperties.Text]
+                .joinToString("") { it.text },
+        )
+        composeRule.onNodeWithTag("details_more_button").requestFocus()
+        composeRule.waitForIdle()
+        assertEquals(
+            "Ещё: качество, описание, трейлер и прогресс",
+            composeRule.onNodeWithTag("details_action_caption")
+                .fetchSemanticsNode().config[SemanticsProperties.Text]
+                .joinToString("") { it.text },
+        )
+
         // Focusing Favorite icon and toggling favorite state while button stays focused updates live caption reactively
         composeRule.onNodeWithTag("details_favorite_button").requestFocus()
         composeRule.waitUntil(timeoutMillis = 3_000) {
