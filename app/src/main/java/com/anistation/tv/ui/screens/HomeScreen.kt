@@ -394,7 +394,7 @@ fun HomeScreen(
                 val loaded = if (filterSnapshot != null) {
                     repository.loadHomeSections(filterSnapshot).filter { it.providerId == filterSnapshot }
                 } else {
-                    repository.loadUnifiedHomeSections()
+                    repository.loadUnifiedHomeSections(forceRefresh = force)
                 }
                 if (seq != requestSeq) return@launch
                 Snapshot.withMutableSnapshot {
@@ -1059,6 +1059,7 @@ fun HomeScreen(
                                             onFocused = {
                                                 focusedSectionKey = section.id
                                                 focusedAmbientImageUrl = anime.backdropUrl ?: anime.posterUrl
+                                                repository.prefetchAnimeDetails(anime.providerId, anime.id)
                                             },
                                             onLongClick = {
                                                 quickActionTarget = HomeQuickActionTarget.Catalog(anime, cardKey)
@@ -1082,6 +1083,7 @@ fun HomeScreen(
                                             onFocused = {
                                                 focusedSectionKey = section.id
                                                 focusedAmbientImageUrl = anime.backdropUrl ?: anime.posterUrl
+                                                repository.prefetchAnimeDetails(anime.providerId, anime.id)
                                             },
                                             onLongClick = {
                                                 quickActionTarget = HomeQuickActionTarget.Catalog(anime, cardKey)

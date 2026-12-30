@@ -47,6 +47,7 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -134,7 +135,7 @@ fun ScheduleScreen(
 
         loadJob = scope.launch {
             try {
-                val loaded = repository.loadSchedule()
+                val loaded = repository.loadSchedule(forceRefresh = force)
                 if (seq != requestSeq) return@launch
                 state.scheduleByDay = loaded
                 state.errorMsg = null
@@ -198,12 +199,7 @@ fun ScheduleScreen(
             .focusProperties {
                 enter = { direction ->
                     if (direction == FocusDirection.Right) {
-                        val daysVisible = state.listState.layoutInfo.visibleItemsInfo.any { it.key == "schedule_days" }
-                        if (daysVisible) {
-                            dayTabRequesters[state.selectedDay] ?: FocusRequester.Default
-                        } else {
-                            FocusRequester.Default
-                        }
+                        dayTabRequesters[state.selectedDay] ?: FocusRequester.Default
                     } else {
                         FocusRequester.Default
                     }
@@ -225,92 +221,114 @@ fun ScheduleScreen(
         val posterCols = calculateGridColumns(availableWidth, minCardWidth = 148.dp, spacing = 16.dp)
         val rows = remember(dayEntries, posterCols) { dayEntries.chunked(posterCols) }
 
-        CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
-            LazyColumn(
-                state = state.listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    horizontal = AniSpacing.ScreenHorizontal,
-                    vertical = AniSpacing.ScreenTop,
-                ),
-                verticalArrangement = Arrangement.spacedBy(AniSpacing.SectionGap),
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Pinned Header + Day Tabs so returning Up never leaves the header clipped off-screen
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = AniSpacing.ScreenHorizontal,
+                        end = AniSpacing.ScreenHorizontal,
+                        top = AniSpacing.ScreenTop,
+                        bottom = 10.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                item(key = "schedule_header") {
-                    val daySubtitle = buildString {
-                        append(activeDayTab.fullLabel)
-                        if (state.selectedDay == today) append(" • Сегодня")
-                        if (!state.isLoading && state.errorMsg == null) {
-                            append(" • ${formatReleasesCount(dayEntries.size)}")
-                        }
+                val daySubtitle = buildString {
+                    append(activeDayTab.fullLabel)
+                    if (state.selectedDay == today) append(" • Сегодня")
+                    if (!state.isLoading && state.errorMsg == null) {
+                        append(" • ${formatReleasesCount(dayEntries.size)}")
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TvScreenHeader(
-                            title = "Расписание онгоингов",
-                            subtitle = daySubtitle,
-                            trailing = {
-                                if (state.isLoading && state.scheduleByDay.isNotEmpty()) {
-                                    CircularProgressIndicator(
-                                        color = AniColors.AccentCoral,
-                                        strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                                TvActionButton(
-                                    text = if (state.isLoading) "Обновление..." else "Обновить",
-                                    icon = Icons.Rounded.Refresh,
-                                    onClick = {
-                                        if (!state.isLoading) {
-                                            reload(force = true)
-                                        }
-                                    },
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TvScreenHeader(
+                        title = "Расписание онгоингов",
+                        subtitle = daySubtitle,
+                        trailing = {
+                            if (state.isLoading && state.scheduleByDay.isNotEmpty()) {
+                                CircularProgressIndicator(
+                                    color = AniColors.AccentCoral,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(20.dp),
                                 )
-                            },
+                            }
+                            TvActionButton(
+                                text = if (state.isLoading) "Обновление..." else "Обновить",
+                                icon = Icons.Rounded.Refresh,
+                                onClick = {
+                                    if (!state.isLoading) {
+                                        reload(force = true)
+                                    }
+                                },
+                            )
+                        },
+                    )
+                    if (state.errorMsg != null && state.scheduleByDay.isNotEmpty()) {
+                        Text(
+                            text = "Не удалось обновить: ${state.errorMsg}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AniColors.AccentCoral,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        if (state.errorMsg != null && state.scheduleByDay.isNotEmpty()) {
-                            Text(
-                                text = "Не удалось обновить: ${state.errorMsg}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AniColors.AccentCoral,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                    }
+                }
+
+                CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { focusState ->
+                                if (focusState.hasFocus &&
+                                    (state.listState.firstVisibleItemIndex > 0 || state.listState.firstVisibleItemScrollOffset > 0)
+                                ) {
+                                    scope.launch { state.listState.animateScrollToItem(0, 0) }
+                                }
+                            }
+                            .focusProperties {
+                                enter = { direction ->
+                                    if (direction == FocusDirection.Up || direction == FocusDirection.Down) {
+                                        dayTabRequesters[state.selectedDay] ?: FocusRequester.Default
+                                    } else {
+                                        FocusRequester.Default
+                                    }
+                                }
+                            }
+                            .focusGroup(),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(SCHEDULE_DAYS, key = { it.dayOfWeek }) { day ->
+                            val count = state.scheduleByDay[day.dayOfWeek]?.size ?: 0
+                            val label = if (count > 0) "${day.shortLabel} ($count)" else day.shortLabel
+                            TvChip(
+                                text = label,
+                                selected = day.dayOfWeek == state.selectedDay,
+                                accentColor = if (day.dayOfWeek == today) AniColors.AccentEmerald else AniColors.AccentCoral,
+                                leadingDotColor = if (day.dayOfWeek == today) AniColors.AccentEmerald else null,
+                                modifier = Modifier.focusRequester(dayTabRequesters.getValue(day.dayOfWeek)),
+                                onClick = { state.selectedDay = day.dayOfWeek },
                             )
                         }
                     }
                 }
+            }
 
-                item(key = "schedule_days") {
-                    CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
-                        LazyRow(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusProperties {
-                                    enter = { direction ->
-                                        if (direction == FocusDirection.Up || direction == FocusDirection.Down) {
-                                            dayTabRequesters[state.selectedDay] ?: FocusRequester.Default
-                                        } else {
-                                            FocusRequester.Default
-                                        }
-                                    }
-                                }
-                                .focusGroup(),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(SCHEDULE_DAYS, key = { it.dayOfWeek }) { day ->
-                                val count = state.scheduleByDay[day.dayOfWeek]?.size ?: 0
-                                val label = if (count > 0) "${day.shortLabel} ($count)" else day.shortLabel
-                                TvChip(
-                                    text = label,
-                                    selected = day.dayOfWeek == state.selectedDay,
-                                    accentColor = if (day.dayOfWeek == today) AniColors.AccentEmerald else AniColors.AccentCoral,
-                                    leadingDotColor = if (day.dayOfWeek == today) AniColors.AccentEmerald else null,
-                                    modifier = Modifier.focusRequester(dayTabRequesters.getValue(day.dayOfWeek)),
-                                    onClick = { state.selectedDay = day.dayOfWeek },
-                                )
-                            }
-                        }
-                    }
-                }
+            CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
+                LazyColumn(
+                    state = state.listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(
+                        start = AniSpacing.ScreenHorizontal,
+                        end = AniSpacing.ScreenHorizontal,
+                        top = 6.dp,
+                        bottom = 28.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(AniSpacing.SectionGap),
+                ) {
 
                 if (state.isLoading && state.scheduleByDay.isEmpty() && state.errorMsg == null) {
                     item(key = "schedule_loading") {
@@ -410,6 +428,9 @@ fun ScheduleScreen(
                                     cardWidth = null,
                                     modifier = Modifier.weight(1f),
                                     focusRequester = requesterFor(cardKey),
+                                    onFocused = {
+                                        repository.prefetchAnimeDetails(entry.item.providerId, entry.item.id)
+                                    },
                                     onClick = {
                                         state.lastFocusedKey = cardKey
                                         onOpenAnime(entry.item.providerId, entry.item.id)
@@ -425,6 +446,7 @@ fun ScheduleScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

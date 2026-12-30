@@ -95,6 +95,8 @@ object UnifiedCatalogLogic {
                 ?: AnimeIdentityLogic.effectiveShikimoriId(secondary.providerId, secondary.id, secondary.shikimoriId),
             anilibriaAlias = AnimeIdentityLogic.normalizeAlias(primary.anilibriaAlias)
                 ?: AnimeIdentityLogic.normalizeAlias(secondary.anilibriaAlias),
+            kinopoiskId = primary.kinopoiskId?.takeIf { it > 0 }
+                ?: secondary.kinopoiskId?.takeIf { it > 0 },
         )
     }
 

@@ -17,6 +17,7 @@ data class AnimeItem(
     val description: String = "",
     val shikimoriId: Int? = null,
     val anilibriaAlias: String? = null,
+    val kinopoiskId: Int? = null,
 ) {
     val compositeKey: String get() = "$providerId:$id"
 }
@@ -119,6 +120,7 @@ data class TimelinePreviewTiles(
     val rows: Int,
     val tileWidthPx: Int = 160,
     val headers: Map<String, String> = emptyMap(),
+    val indexPadWidth: Int = 4,
 )
 
 sealed interface StreamResolution {
@@ -126,6 +128,10 @@ sealed interface StreamResolution {
         val streams: List<VideoStream>,
         val fallbackIframeUrl: String? = null,
         val previewTiles: TimelinePreviewTiles? = null,
+        val openingStartSec: Int? = null,
+        val openingEndSec: Int? = null,
+        val endingStartSec: Int? = null,
+        val endingEndSec: Int? = null,
     ) : StreamResolution
 
     data class NeedsWebViewSniff(

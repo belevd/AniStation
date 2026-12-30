@@ -671,9 +671,13 @@ class TvNavigationAndScreensTest {
                 composeRule.onAllNodesWithText("Провожающая в последний путь Фрирен").fetchSemanticsNodes().isNotEmpty()
         }
 
-        // Open JJK DetailsScreen -> "Вернуть в продолжение" is shown and restores it to Continue Watching
+        // Open JJK DetailsScreen -> "More" sheet shows "Вернуть в продолжение" and restores it
         currentScreen = "details"
         composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("details_more_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("details_more_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithTag("details_restore_continue_button").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("details_restore_continue_button").performClick()
@@ -1316,11 +1320,11 @@ class TvNavigationAndScreensTest {
         // Open Player while Debug HUD global setting is OFF -> no Debug HUD & no quick toggle in drawer (#44)
         showPlayer = true
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("Настройки").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("player_settings_button").fetchSemanticsNodes().isNotEmpty()
         }
         assertTrue(composeRule.onAllNodesWithTag("player_debug_hud").fetchSemanticsNodes().isEmpty())
 
-        composeRule.onNodeWithText("Настройки").performClick()
+        composeRule.onNodeWithTag("player_settings_button").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithTag("player_settings_audio_boost_row").fetchSemanticsNodes().isNotEmpty()
         }
@@ -1345,7 +1349,7 @@ class TvNavigationAndScreensTest {
         composeRule.onNodeWithTag("player_debug_hud").assertIsDisplayed()
 
         // Open player settings drawer -> quick toggle is now present and hides HUD on click
-        composeRule.onNodeWithText("Настройки").performClick()
+        composeRule.onNodeWithTag("player_settings_button").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithTag("player_settings_debug_hud_row").fetchSemanticsNodes().isNotEmpty()
         }
@@ -1635,9 +1639,9 @@ class TvNavigationAndScreensTest {
         // Open Player -> Settings Drawer -> Image Enhancement Live Side Panel
         showPlayer = true
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("Настройки").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("player_settings_button").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("Настройки").performClick()
+        composeRule.onNodeWithTag("player_settings_button").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithTag("player_settings_video_enhance_row").fetchSemanticsNodes().isNotEmpty()
         }

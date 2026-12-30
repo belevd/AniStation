@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -150,12 +151,10 @@ private const val RANGE_GRID_COLUMNS = 4
 private enum class DetailsFocusTarget {
     PRIMARY_CTA,
     LIST_BUTTON,
-    QUALITY_BUTTON,
-    DESCRIPTION_BUTTON,
+    MORE_BUTTON,
     DUB_BUTTON,
     RANGE_BUTTON,
     JUMP_BUTTON,
-    RESET_BUTTON,
     LAST_EPISODE,
     LAST_RECOMMENDATION,
 }
@@ -164,11 +163,7 @@ private enum class DetailsHeroAction {
     PRIMARY_CTA,
     LIST,
     FAVORITE,
-    QUALITY,
-    DESCRIPTION,
-    TRAILER,
-    CONTINUE_WATCHING_TOGGLE,
-    RESET_PROGRESS,
+    MORE,
 }
 
 private fun pluralEpisodesRu(count: Int): String {
@@ -222,6 +217,7 @@ fun DetailsScreen(
     var errorMsg by remember(providerId, animeId, savedState) { mutableStateOf<String?>(null) }
     var trailerFeedbackMsg by remember(providerId, animeId) { mutableStateOf<String?>(null) }
     var showListPicker by remember(providerId, animeId) { mutableStateOf(false) }
+    var showMoreDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var showQualityPicker by remember(providerId, animeId) { mutableStateOf(false) }
     var showDubbingDialog by remember(providerId, animeId) { mutableStateOf(false) }
     var showRangeDialog by remember(providerId, animeId) { mutableStateOf(false) }
@@ -240,12 +236,10 @@ fun DetailsScreen(
     val retryFocusRequester = remember(savedState) { FocusRequester() }
     val primaryCtaFocusRequester = remember(savedState) { FocusRequester() }
     val listButtonFocusRequester = remember(savedState) { FocusRequester() }
-    val qualityButtonFocusRequester = remember(savedState) { FocusRequester() }
-    val descriptionButtonFocusRequester = remember(savedState) { FocusRequester() }
+    val moreButtonFocusRequester = remember(savedState) { FocusRequester() }
     val dubButtonFocusRequester = remember(savedState) { FocusRequester() }
     val rangeButtonFocusRequester = remember(savedState) { FocusRequester() }
     val jumpButtonFocusRequester = remember(savedState) { FocusRequester() }
-    val resetButtonFocusRequester = remember(savedState) { FocusRequester() }
     val episodeFocusRequesters = remember(providerId, animeId, savedState) {
         mutableMapOf<String, FocusRequester>()
     }
@@ -261,6 +255,7 @@ fun DetailsScreen(
     BackHandler(
         enabled = isTopLayer &&
             !showListPicker &&
+            !showMoreDialog &&
             !showQualityPicker &&
             !showJumpDialog &&
             !showDubbingDialog &&
@@ -295,9 +290,9 @@ fun DetailsScreen(
         }
     }
 
-    LaunchedEffect(savedState.details?.item?.compositeKey, settings.enabledProviders) {
+    LaunchedEffect(savedState.details?.item?.compositeKey, settings.enabledProviders, settings.enabledStreamSources) {
         val loaded = savedState.details ?: return@LaunchedEffect
-        val aggKey = "${loaded.item.compositeKey}|${settings.enabledProviders.sorted().joinToString(",")}"
+        val aggKey = "${loaded.item.compositeKey}|${settings.enabledProviders.sorted().joinToString(",")}|${settings.enabledStreamSources.sorted().joinToString(",")}"
         if (savedState.aggregatedForKey == aggKey) return@LaunchedEffect
 
         val prevMerged = UnifiedCatalogLogic.mergeEpisodeGroups(
@@ -480,9 +475,8 @@ fun DetailsScreen(
         when (target) {
             DetailsFocusTarget.PRIMARY_CTA -> runCatching { primaryCtaFocusRequester.requestFocus() }
             DetailsFocusTarget.LIST_BUTTON -> runCatching { listButtonFocusRequester.requestFocus() }
-            DetailsFocusTarget.QUALITY_BUTTON -> runCatching { qualityButtonFocusRequester.requestFocus() }
-            DetailsFocusTarget.DESCRIPTION_BUTTON -> {
-                val focused = runCatching { descriptionButtonFocusRequester.requestFocus() }.isSuccess
+            DetailsFocusTarget.MORE_BUTTON -> {
+                val focused = runCatching { moreButtonFocusRequester.requestFocus() }.isSuccess
                 if (!focused) {
                     runCatching { primaryCtaFocusRequester.requestFocus() }
                 }
@@ -505,15 +499,6 @@ fun DetailsScreen(
                 if (!focused) {
                     val dubFocused = runCatching { dubButtonFocusRequester.requestFocus() }.isSuccess
                     if (!dubFocused) runCatching { primaryCtaFocusRequester.requestFocus() }
-                }
-            }
-            DetailsFocusTarget.RESET_BUTTON -> {
-                val focused = runCatching { resetButtonFocusRequester.requestFocus() }.isSuccess
-                if (!focused) {
-                    val dubFocused = runCatching { dubButtonFocusRequester.requestFocus() }.isSuccess
-                    if (!dubFocused) {
-                        runCatching { primaryCtaFocusRequester.requestFocus() }
-                    }
                 }
             }
             DetailsFocusTarget.LAST_EPISODE -> {
@@ -624,7 +609,9 @@ fun DetailsScreen(
             groups.mapNotNullTo(ids) { it.sourceProviderId }
             if (ids.isEmpty()) ids.add(currentDetails.item.providerId)
             ids.map { id ->
-                repository.registry.get(id)?.displayName ?: providerShortName(id)
+                repository.registry.get(id)?.displayName
+                    ?: repository.streamSourceRegistry.get(id)?.displayName
+                    ?: providerShortName(id)
             }.distinct()
         }
         val trailerLaunchIntent = remember(effectiveTrailerUrl, context) {
@@ -891,7 +878,7 @@ fun DetailsScreen(
                                     activeListStatus == WatchListType.DROPPED
                                 )
 
-                            FlowRow(
+                            Row(
                                 modifier = Modifier.onFocusChanged { state ->
                                     isActionRowFocused = state.hasFocus
                                     if (!state.hasFocus) {
@@ -899,7 +886,7 @@ fun DetailsScreen(
                                     }
                                 },
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 TvActionButton(
                                     text = ctaLabel,
@@ -907,7 +894,6 @@ fun DetailsScreen(
                                     primary = true,
                                     muted = episodes.isEmpty(),
                                     modifier = Modifier
-                                        .align(Alignment.CenterVertically)
                                         .focusRequester(primaryCtaFocusRequester)
                                         .testTag("details_primary_cta"),
                                     onFocused = { focusedHeroAction = DetailsHeroAction.PRIMARY_CTA },
@@ -938,6 +924,7 @@ fun DetailsScreen(
                                         .testTag("details_list_button"),
                                     onFocused = { focusedHeroAction = DetailsHeroAction.LIST },
                                     onClick = {
+                                        showMoreDialog = false
                                         showQualityPicker = false
                                         showListPicker = true
                                     },
@@ -953,82 +940,18 @@ fun DetailsScreen(
                                     },
                                 )
                                 TvIconActionButton(
-                                    icon = Icons.Rounded.HighQuality,
-                                    contentDescription = qualityButtonText,
-                                    selected = settings.preferredQuality > 0,
+                                    icon = Icons.Rounded.MoreHoriz,
+                                    contentDescription = "Ещё действия",
                                     modifier = Modifier
-                                        .focusRequester(qualityButtonFocusRequester)
-                                        .testTag("details_quality_button"),
-                                    onFocused = { focusedHeroAction = DetailsHeroAction.QUALITY },
+                                        .focusRequester(moreButtonFocusRequester)
+                                        .testTag("details_more_button"),
+                                    onFocused = { focusedHeroAction = DetailsHeroAction.MORE },
                                     onClick = {
                                         showListPicker = false
-                                        showQualityPicker = true
+                                        showQualityPicker = false
+                                        showMoreDialog = true
                                     },
                                 )
-                                if (hasLongDescription) {
-                                    TvIconActionButton(
-                                        icon = Icons.Rounded.Description,
-                                        contentDescription = "Полное описание",
-                                        modifier = Modifier
-                                            .focusRequester(descriptionButtonFocusRequester)
-                                            .testTag("details_description_button"),
-                                        onFocused = { focusedHeroAction = DetailsHeroAction.DESCRIPTION },
-                                        onClick = { showDescriptionDialog = true },
-                                    )
-                                }
-                                if (trailerLaunchIntent != null) {
-                                    TvIconActionButton(
-                                        icon = Icons.Rounded.OndemandVideo,
-                                        contentDescription = "Трейлер",
-                                        modifier = Modifier.testTag("details_trailer_button"),
-                                        onFocused = { focusedHeroAction = DetailsHeroAction.TRAILER },
-                                        onClick = {
-                                            trailerFeedbackMsg = null
-                                            TrailerUtils.launchTrailer(context, trailerLaunchIntent)
-                                                .onFailure {
-                                                    trailerFeedbackMsg = "Не удалось открыть приложение для просмотра трейлера"
-                                                }
-                                        },
-                                    )
-                                }
-                                if (currentWatch != null && !currentWatch.isSeriesCompleted) {
-                                    TvIconActionButton(
-                                        icon = if (isExcludedFromContinue) Icons.Rounded.Restore else Icons.Rounded.VisibilityOff,
-                                        contentDescription = if (isExcludedFromContinue) {
-                                            "Вернуть в продолжение"
-                                        } else {
-                                            "Убрать из продолжения"
-                                        },
-                                        modifier = Modifier.testTag(
-                                            if (isExcludedFromContinue) {
-                                                "details_restore_continue_button"
-                                            } else {
-                                                "details_dismiss_continue_button"
-                                            },
-                                        ),
-                                        onFocused = { focusedHeroAction = DetailsHeroAction.CONTINUE_WATCHING_TOGGLE },
-                                        onClick = {
-                                            scope.launch {
-                                                if (isExcludedFromContinue) {
-                                                    repository.restoreToContinueWatching(item)
-                                                } else {
-                                                    repository.setDismissedFromContinueWatching(item.providerId, item.id, true)
-                                                }
-                                            }
-                                        },
-                                    )
-                                }
-                                if (hasTitleProgress) {
-                                    TvIconActionButton(
-                                        icon = Icons.Rounded.DeleteSweep,
-                                        contentDescription = "Сбросить прогресс",
-                                        modifier = Modifier
-                                            .focusRequester(resetButtonFocusRequester)
-                                            .testTag("details_reset_progress_button"),
-                                        onFocused = { focusedHeroAction = DetailsHeroAction.RESET_PROGRESS },
-                                        onClick = { showResetProgressDialog = true },
-                                    )
-                                }
                             }
 
                             // Reactive live caption for icon-only actions (updates immediately on toggle like Favorite)
@@ -1045,15 +968,7 @@ fun DetailsScreen(
                             val captionText = when (if (isActionRowFocused) focusedHeroAction else null) {
                                 DetailsHeroAction.LIST -> listActionCaption
                                 DetailsHeroAction.FAVORITE -> if (isFav) "В избранном • нажмите OK, чтобы убрать" else "Добавить в избранное"
-                                DetailsHeroAction.QUALITY -> qualityButtonText
-                                DetailsHeroAction.DESCRIPTION -> "Полное описание"
-                                DetailsHeroAction.TRAILER -> "Смотреть трейлер"
-                                DetailsHeroAction.CONTINUE_WATCHING_TOGGLE -> if (isExcludedFromContinue) {
-                                    "Вернуть в «Продолжить просмотр»"
-                                } else {
-                                    "Убрать из «Продолжить просмотр»"
-                                }
-                                DetailsHeroAction.RESET_PROGRESS -> "Сбросить прогресс"
+                                DetailsHeroAction.MORE -> "Ещё: качество, описание, трейлер и прогресс"
                                 DetailsHeroAction.PRIMARY_CTA, null -> idleStatusSummary
                             }
                             Text(
@@ -1391,11 +1306,11 @@ fun DetailsScreen(
                     scope.launch {
                         repository.settingsStore.setPreferredQuality(rank)
                     }
-                    requestFocusLater(DetailsFocusTarget.QUALITY_BUTTON)
+                    requestFocusLater(DetailsFocusTarget.MORE_BUTTON)
                 },
                 onDismiss = {
                     showQualityPicker = false
-                    requestFocusLater(DetailsFocusTarget.QUALITY_BUTTON)
+                    requestFocusLater(DetailsFocusTarget.MORE_BUTTON)
                 },
             )
         }
@@ -1540,7 +1455,66 @@ fun DetailsScreen(
                 },
                 onDismiss = {
                     showResetProgressDialog = false
-                    requestFocusLater(DetailsFocusTarget.RESET_BUTTON)
+                    requestFocusLater(DetailsFocusTarget.MORE_BUTTON)
+                },
+            )
+        }
+
+        if (showMoreDialog) {
+            val qualityLabel = when {
+                settings.preferredQuality <= 0 -> "Качество: Авто"
+                settings.preferredQuality >= 2160 -> "Качество: Макс (4K)"
+                settings.preferredQuality >= 1440 -> "Качество: 2K"
+                else -> "Качество: ${settings.preferredQuality}p"
+            }
+            val currentWatch = watchState
+            val isExcludedFromContinue = currentWatch != null && (
+                currentWatch.isDismissedFromContinueWatching ||
+                    activeListStatus == WatchListType.DROPPED
+                )
+            DetailsMoreActionsDialog(
+                title = item.title,
+                qualityLabel = qualityLabel,
+                hasLongDescription = item.description.trim().length > 180,
+                hasTrailer = trailerLaunchIntent != null,
+                canToggleContinueWatching = currentWatch != null && !currentWatch.isSeriesCompleted,
+                isExcludedFromContinue = isExcludedFromContinue,
+                hasTitleProgress = hasTitleProgress,
+                onSelectQuality = {
+                    showMoreDialog = false
+                    showQualityPicker = true
+                },
+                onOpenDescription = {
+                    showMoreDialog = false
+                    showDescriptionDialog = true
+                },
+                onOpenTrailer = {
+                    showMoreDialog = false
+                    trailerFeedbackMsg = null
+                    trailerLaunchIntent?.let { intent ->
+                        TrailerUtils.launchTrailer(context, intent)
+                            .onFailure {
+                                trailerFeedbackMsg = "Не удалось открыть приложение для просмотра трейлера"
+                            }
+                    }
+                    requestFocusLater(DetailsFocusTarget.MORE_BUTTON)
+                },
+                onToggleContinueWatching = {
+                    scope.launch {
+                        if (isExcludedFromContinue) {
+                            repository.restoreToContinueWatching(item)
+                        } else {
+                            repository.setDismissedFromContinueWatching(item.providerId, item.id, true)
+                        }
+                    }
+                },
+                onResetProgress = {
+                    showMoreDialog = false
+                    showResetProgressDialog = true
+                },
+                onDismiss = {
+                    showMoreDialog = false
+                    requestFocusLater(DetailsFocusTarget.MORE_BUTTON)
                 },
             )
         }
@@ -1551,7 +1525,7 @@ fun DetailsScreen(
                 description = item.description,
                 onDismiss = {
                     showDescriptionDialog = false
-                    requestFocusLater(DetailsFocusTarget.DESCRIPTION_BUTTON)
+                    requestFocusLater(DetailsFocusTarget.MORE_BUTTON)
                 },
             )
         }
@@ -3094,5 +3068,139 @@ private fun RelatedAnimeCard(
             overflow = TextOverflow.Ellipsis,
             lineHeight = 17.sp,
         )
+    }
+}
+
+@Composable
+private fun DetailsMoreActionsDialog(
+    title: String,
+    qualityLabel: String,
+    hasLongDescription: Boolean,
+    hasTrailer: Boolean,
+    canToggleContinueWatching: Boolean,
+    isExcludedFromContinue: Boolean,
+    hasTitleProgress: Boolean,
+    onSelectQuality: () -> Unit,
+    onOpenDescription: () -> Unit,
+    onOpenTrailer: () -> Unit,
+    onToggleContinueWatching: () -> Unit,
+    onResetProgress: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        runCatching { firstFocusRequester.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0x9904060C))
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(min = 380.dp, max = 460.dp)
+                    .heightIn(max = 460.dp)
+                    .testTag("details_more_actions_dialog")
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(AniColors.ModalFrostedBg)
+                    .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
+                    .padding(22.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Ещё действия",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = Color.White,
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AniColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+
+                TvActionButton(
+                    text = qualityLabel,
+                    icon = Icons.Rounded.HighQuality,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(firstFocusRequester)
+                        .testTag("details_quality_button"),
+                    onClick = onSelectQuality,
+                )
+
+                if (hasLongDescription) {
+                    TvActionButton(
+                        text = "Полное описание",
+                        icon = Icons.Rounded.Description,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("details_description_button"),
+                        onClick = onOpenDescription,
+                    )
+                }
+
+                if (hasTrailer) {
+                    TvActionButton(
+                        text = "Смотреть трейлер",
+                        icon = Icons.Rounded.OndemandVideo,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("details_trailer_button"),
+                        onClick = onOpenTrailer,
+                    )
+                }
+
+                if (canToggleContinueWatching) {
+                    TvActionButton(
+                        text = if (isExcludedFromContinue) {
+                            "Вернуть в «Продолжить просмотр»"
+                        } else {
+                            "Убрать из «Продолжить просмотр»"
+                        },
+                        icon = if (isExcludedFromContinue) Icons.Rounded.Restore else Icons.Rounded.VisibilityOff,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag(
+                                if (isExcludedFromContinue) {
+                                    "details_restore_continue_button"
+                                } else {
+                                    "details_dismiss_continue_button"
+                                },
+                            ),
+                        onClick = onToggleContinueWatching,
+                    )
+                }
+
+                if (hasTitleProgress) {
+                    TvActionButton(
+                        text = "Сбросить прогресс тайтла",
+                        icon = Icons.Rounded.DeleteSweep,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("details_reset_progress_button"),
+                        onClick = onResetProgress,
+                    )
+                }
+
+                Spacer(Modifier.height(2.dp))
+                TvActionButton(
+                    text = "Закрыть",
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = onDismiss,
+                )
+            }
+        }
     }
 }

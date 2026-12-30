@@ -38,6 +38,7 @@ data class LocalProfile(
 
 data class AppSettings(
     val enabledProviders: Set<String> = setOf("yummy", "anilibria", "shikimori"),
+    val enabledStreamSources: Set<String> = DEFAULT_STREAM_SOURCES,
     val preferredQuality: Int = 2160,
     val autoSkipOpening: Boolean = false,
     val autoPlayNextEpisode: Boolean = true,
@@ -140,6 +141,8 @@ data class AppSettings(
             }
         }
 
+        val DEFAULT_STREAM_SOURCES: Set<String> = setOf("aniboom", "sameband")
+
         fun serializeProfiles(profiles: List<LocalProfile>): String {
             val normalized = if (profiles.any { it.id == DEFAULT_PROFILE_ID }) {
                 profiles
@@ -155,6 +158,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
     constructor(context: Context) : this(context.dataStore)
     private object Keys {
         val ENABLED_PROVIDERS = stringSetPreferencesKey("enabled_providers")
+        val ENABLED_STREAM_SOURCES = stringSetPreferencesKey("enabled_stream_sources")
         val PREFERRED_QUALITY = intPreferencesKey("preferred_quality")
         val AUTO_SKIP_OPENING = booleanPreferencesKey("auto_skip_opening")
         val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
@@ -189,6 +193,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
     val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
         AppSettings(
             enabledProviders = prefs[Keys.ENABLED_PROVIDERS] ?: setOf("yummy", "anilibria", "shikimori"),
+            enabledStreamSources = prefs[Keys.ENABLED_STREAM_SOURCES] ?: AppSettings.DEFAULT_STREAM_SOURCES,
             preferredQuality = prefs[Keys.PREFERRED_QUALITY] ?: 2160,
             autoSkipOpening = prefs[Keys.AUTO_SKIP_OPENING] ?: false,
             autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
@@ -247,6 +252,18 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
                 current.remove(providerId)
             }
             prefs[Keys.ENABLED_PROVIDERS] = current
+        }
+    }
+
+    suspend fun toggleStreamSource(sourceId: String, enabled: Boolean) {
+        dataStore.edit { prefs ->
+            val current = (prefs[Keys.ENABLED_STREAM_SOURCES] ?: AppSettings.DEFAULT_STREAM_SOURCES).toMutableSet()
+            if (enabled) {
+                current.add(sourceId)
+            } else {
+                current.remove(sourceId)
+            }
+            prefs[Keys.ENABLED_STREAM_SOURCES] = current
         }
     }
 
@@ -463,6 +480,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         profiles: List<LocalProfile>,
         activeProfileId: String,
         enabledProviders: Set<String>?,
+        enabledStreamSources: Set<String>? = null,
         preferredQuality: Int?,
         autoSkipOpening: Boolean?,
         autoPlayNextEpisode: Boolean?,
@@ -506,6 +524,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
 
                 if (enabledProviders != null && enabledProviders.isNotEmpty()) {
                     prefs[Keys.ENABLED_PROVIDERS] = enabledProviders
+                }
+                if (enabledStreamSources != null) {
+                    prefs[Keys.ENABLED_STREAM_SOURCES] = enabledStreamSources
                 }
                 if (preferredQuality != null) prefs[Keys.PREFERRED_QUALITY] = preferredQuality
                 if (autoSkipOpening != null) prefs[Keys.AUTO_SKIP_OPENING] = autoSkipOpening
@@ -551,6 +572,10 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
                 if (!enabledProviders.isNullOrEmpty()) {
                     val currentEnabled = prefs[Keys.ENABLED_PROVIDERS] ?: setOf("yummy", "anilibria", "shikimori")
                     prefs[Keys.ENABLED_PROVIDERS] = currentEnabled + enabledProviders
+                }
+                if (enabledStreamSources != null) {
+                    val currentStreams = prefs[Keys.ENABLED_STREAM_SOURCES] ?: AppSettings.DEFAULT_STREAM_SOURCES
+                    prefs[Keys.ENABLED_STREAM_SOURCES] = currentStreams + enabledStreamSources
                 }
                 val currentHistory = AppSettings.parseSearchHistory(prefs[Keys.SEARCH_HISTORY_JSON].orEmpty())
                 val mergedHistory = buildList {

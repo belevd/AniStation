@@ -93,6 +93,7 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -141,6 +142,7 @@ import com.anistation.tv.data.remote.ReleaseNotesDocument
 import com.anistation.tv.data.remote.ReleaseNotesFormatter
 import com.anistation.tv.data.remote.ReleaseUpdateInfo
 import com.anistation.tv.domain.provider.AnimeProvider
+import com.anistation.tv.domain.provider.StreamSourceProvider
 import com.anistation.tv.player.AudioBoostPreset
 import com.anistation.tv.player.SubtitleBgPreset
 import com.anistation.tv.player.SubtitleSizePreset
@@ -532,7 +534,9 @@ fun AccountSettingsScreen(
             }
             .focusGroup(),
     ) {
-        // Pinned Header + Horizontal Category Tabs
+        val tabListState = state.listStateFor(state.selectedTab)
+
+        // Pinned Minimalist Header + Horizontal Category Tabs
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -540,48 +544,21 @@ fun AccountSettingsScreen(
                     start = AniSpacing.ScreenHorizontal,
                     end = AniSpacing.ScreenHorizontal,
                     top = AniSpacing.ScreenTop,
-                    bottom = 12.dp,
+                    bottom = 10.dp,
                 ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            val headerSubtitle = when (state.selectedTab) {
-                SettingsTabSelection.ACCOUNT -> "Профили, облачная синхронизация и резервные копии"
-                SettingsTabSelection.PLAYER -> "Качество, улучшение видео, субтитры и автоматизация"
-                SettingsTabSelection.PROVIDERS -> "Источники каталога и объединение озвучек"
-                SettingsTabSelection.NETWORK -> "Шифрованный DNS (DoH) и диагностика серверов"
-                SettingsTabSelection.UPDATES -> "Обновления приложения, база рекомендаций и трекер онгоингов"
-            }
             TvScreenHeader(
-                title = "Аккаунт и настройки",
-                subtitle = headerSubtitle,
+                title = "Настройки",
                 trailing = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        HeaderStatusBadge(
-                            dotColor = if (account.isLoggedIn) AniColors.AccentEmerald else AniColors.TextMuted,
-                            text = if (account.isLoggedIn) {
-                                "${activeProfile.name} • ${account.nickname}"
-                            } else {
-                                activeProfile.name
-                            },
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(AniColors.GlassSurface)
-                                .border(1.dp, AniColors.GlassBorder, RoundedCornerShape(999.dp))
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                        ) {
-                            Text(
-                                text = "v${BuildConfig.VERSION_NAME}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = AniColors.TextSecondary,
-                                maxLines = 1,
-                            )
-                        }
-                    }
+                    HeaderStatusBadge(
+                        dotColor = if (account.isLoggedIn) AniColors.AccentEmerald else AniColors.TextMuted,
+                        text = if (account.isLoggedIn) {
+                            "${activeProfile.name} • ${account.nickname}"
+                        } else {
+                            activeProfile.name
+                        },
+                    )
                 },
             )
 
@@ -595,6 +572,15 @@ fun AccountSettingsScreen(
                 LazyRow(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onFocusChanged { focusState ->
+                            // Returning Up onto the tab bar always scrolls the tab list back to top
+                            // so non-focusable top items (version card, hints, banners) stay visible.
+                            if (focusState.hasFocus &&
+                                (tabListState.firstVisibleItemIndex > 0 || tabListState.firstVisibleItemScrollOffset > 0)
+                            ) {
+                                scope.launch { tabListState.animateScrollToItem(0, 0) }
+                            }
+                        }
                         .focusProperties {
                             enter = { direction ->
                                 if (direction == FocusDirection.Up) {
@@ -605,8 +591,8 @@ fun AccountSettingsScreen(
                             }
                         }
                         .focusGroup(),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(
                         items = SettingsTabSelection.entries,
@@ -630,11 +616,10 @@ fun AccountSettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(1.dp)
-                .background(AniColors.BorderSubtle),
+                .background(AniColors.BorderSubtle.copy(alpha = 0.55f)),
         )
 
-        // Active Tab Content (compact single-focus rows, minimal or zero scrolling)
-        val tabListState = state.listStateFor(state.selectedTab)
+        // Active Tab Content (minimalist TV rows)
 
         LaunchedEffect(diagnosticsResults) {
             if (state.selectedTab == SettingsTabSelection.NETWORK && diagnosticsResults.isNotEmpty()) {
@@ -676,8 +661,8 @@ fun AccountSettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentPadding = PaddingValues(horizontal = AniSpacing.ScreenHorizontal, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(horizontal = AniSpacing.ScreenHorizontal, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             when (state.selectedTab) {
                 SettingsTabSelection.ACCOUNT -> {
@@ -1095,6 +1080,35 @@ fun AccountSettingsScreen(
                             },
                         )
                     }
+
+                    if (repository.streamSourceRegistry.allSources.isNotEmpty()) {
+                        item(key = "stream_sources_section") {
+                            Spacer(Modifier.height(8.dp))
+                            SettingsSectionLabel("Дополнительные HD-источники видео")
+                            Text(
+                                text = "Подгружают дополнительные 1080p-озвучки в фоне внутри карточки аниме без изменения каталога.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AniColors.TextSecondary,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                            )
+                        }
+
+                        items(
+                            items = repository.streamSourceRegistry.allSources,
+                            key = { "stream_${it.id}" },
+                        ) { source ->
+                            val enabled = source.id in settings.enabledStreamSources
+                            SettingsStreamSourceRow(
+                                source = source,
+                                enabled = enabled,
+                                onToggle = {
+                                    scope.launch {
+                                        repository.settingsStore.toggleStreamSource(source.id, !enabled)
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
 
                 SettingsTabSelection.NETWORK -> {
@@ -1115,7 +1129,7 @@ fun AccountSettingsScreen(
                     item(key = "network_diagnostics_run") {
                         SettingsActionRow(
                             title = "Проверить доступность серверов",
-                            subtitle = "Диагностика API каталогов и видеобалансера Kodik",
+                            subtitle = "Диагностика API каталогов, Kodik, AnimeGO/Aniboom и SameBand",
                             icon = Icons.Rounded.NetworkCheck,
                             valueText = if (isRunningDiagnostics) "Проверка..." else "Запустить",
                             valueAccent = diagnosticsResults.isEmpty(),
@@ -1985,22 +1999,18 @@ private fun SettingsCategoryTab(
     val focused by interactionSource.collectIsFocusedAsState()
     val scaleState = animateFloatAsState(if (focused) 1.04f else 1f, tween(120), label = "tabScale")
 
-    val idleBg = if (selected) AniColors.GlassSurfaceSelected else AniColors.GlassSurface
+    val idleBg = if (selected) Color(0x1EFFFFFF) else Color.Transparent
     val iconColor = when {
         focused -> Color.White
         selected -> AniColors.FocusCoralEnd
-        else -> AniColors.TextSecondary
+        else -> AniColors.TextMuted
     }
     val textColor = when {
         focused -> Color.White
         selected -> Color.White
-        else -> Color(0xFFD8E0EE)
+        else -> AniColors.TextSecondary
     }
-    val borderColor = when {
-        focused -> Color.White.copy(alpha = 0.28f)
-        selected -> AniColors.GlassBorderSelected
-        else -> AniColors.GlassBorder
-    }
+    val borderColor = if (focused) Color.White.copy(alpha = 0.28f) else Color.Transparent
 
     Row(
         modifier = modifier
@@ -2010,16 +2020,16 @@ private fun SettingsCategoryTab(
                 scaleX = s
                 scaleY = s
             }
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .then(
                 if (focused) {
-                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(12.dp))
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(10.dp))
                 } else {
-                    Modifier.background(idleBg, RoundedCornerShape(12.dp))
+                    Modifier.background(idleBg, RoundedCornerShape(10.dp))
                 },
             )
-            .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
     ) {
@@ -2098,12 +2108,12 @@ private fun SettingsActionRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "rowScale")
+    val scaleState = animateFloatAsState(if (focused) 1.015f else 1f, tween(110), label = "rowScale")
 
-    val borderColor = if (focused) Color.White.copy(alpha = 0.28f) else AniColors.GlassBorder
-    val titleColor = Color.White
-    val subtitleColor = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary
-    val iconTint = if (focused) Color.White else Color(0xFFCBD5E1)
+    val borderColor = if (focused) Color.White.copy(alpha = 0.26f) else Color.Transparent
+    val titleColor = if (focused) Color.White else AniColors.TextPrimary
+    val subtitleColor = if (focused) Color.White.copy(alpha = 0.85f) else AniColors.TextMuted
+    val iconTint = if (focused) Color.White else AniColors.TextSecondary
 
     Row(
         modifier = modifier
@@ -2114,45 +2124,38 @@ private fun SettingsActionRow(
                 scaleX = s
                 scaleY = s
             }
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .then(
                 if (focused) {
-                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(16.dp))
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(12.dp))
                 } else {
-                    Modifier.background(AniColors.BgSurface, RoundedCornerShape(16.dp))
+                    Modifier.background(Color(0x0DFFFFFF), RoundedCornerShape(12.dp))
                 },
             )
-            .border(1.5.dp, borderColor, RoundedCornerShape(16.dp))
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (icon != null) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (focused) Color(0x30FFFFFF) else AniColors.BgCard),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconTint,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(19.dp),
+                )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontSize = 15.sp,
+                    fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2160,9 +2163,9 @@ private fun SettingsActionRow(
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = subtitleColor,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -2176,38 +2179,25 @@ private fun SettingsActionRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (!valueText.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .widthIn(max = 220.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(
-                            when {
-                                focused -> Color(0x30FFFFFF)
-                                valueAccent -> AniColors.GlassSurfaceSelected
-                                else -> AniColors.BgCard
-                            },
-                        )
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = valueText,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = when {
-                            focused -> Color.White
-                            valueAccent -> AniColors.FocusCoralEnd
-                            else -> AniColors.TextPrimary
-                        },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    text = valueText,
+                    fontSize = 13.sp,
+                    fontWeight = if (focused || valueAccent) FontWeight.SemiBold else FontWeight.Medium,
+                    color = when {
+                        focused -> Color.White
+                        valueAccent -> AniColors.FocusCoralEnd
+                        else -> AniColors.TextSecondary
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 220.dp),
+                )
             }
             Icon(
                 imageVector = Icons.Rounded.ChevronRight,
                 contentDescription = null,
-                tint = if (focused) Color.White else AniColors.TextMuted,
-                modifier = Modifier.size(20.dp),
+                tint = if (focused) Color.White else AniColors.TextMuted.copy(alpha = 0.7f),
+                modifier = Modifier.size(18.dp),
             )
         }
     }
@@ -2226,12 +2216,12 @@ private fun SettingsToggleRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "toggleRowScale")
+    val scaleState = animateFloatAsState(if (focused) 1.015f else 1f, tween(110), label = "toggleRowScale")
 
-    val borderColor = if (focused) Color.White.copy(alpha = 0.28f) else AniColors.GlassBorder
-    val titleColor = Color.White
-    val subtitleColor = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary
-    val iconTint = if (focused) Color.White else Color(0xFFCBD5E1)
+    val borderColor = if (focused) Color.White.copy(alpha = 0.26f) else Color.Transparent
+    val titleColor = if (focused) Color.White else AniColors.TextPrimary
+    val subtitleColor = if (focused) Color.White.copy(alpha = 0.85f) else AniColors.TextMuted
+    val iconTint = if (focused) Color.White else AniColors.TextSecondary
 
     Row(
         modifier = modifier
@@ -2242,45 +2232,38 @@ private fun SettingsToggleRow(
                 scaleX = s
                 scaleY = s
             }
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .then(
                 if (focused) {
-                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(16.dp))
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(12.dp))
                 } else {
-                    Modifier.background(AniColors.BgSurface, RoundedCornerShape(16.dp))
+                    Modifier.background(Color(0x0DFFFFFF), RoundedCornerShape(12.dp))
                 },
             )
-            .border(1.5.dp, borderColor, RoundedCornerShape(16.dp))
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .padding(horizontal = 16.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(
             modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (icon != null) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (focused) Color(0x30FFFFFF) else AniColors.BgCard),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = iconTint,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(19.dp),
+                )
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontSize = 15.sp,
+                    fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium,
                     color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2288,9 +2271,9 @@ private fun SettingsToggleRow(
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = subtitleColor,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -2377,16 +2360,12 @@ private fun SettingsProviderRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
-    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "provScale")
+    val scaleState = animateFloatAsState(if (focused) 1.015f else 1f, tween(110), label = "provScale")
     val accent = Color(provider.accentColorHex)
 
-    val borderColor = when {
-        focused -> Color.White.copy(alpha = 0.28f)
-        enabled -> AniColors.GlassBorderSelected
-        else -> AniColors.GlassBorder
-    }
-    val titleColor = Color.White
-    val subtitleColor = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary
+    val borderColor = if (focused) Color.White.copy(alpha = 0.26f) else Color.Transparent
+    val titleColor = if (focused) Color.White else AniColors.TextPrimary
+    val subtitleColor = if (focused) Color.White.copy(alpha = 0.85f) else AniColors.TextMuted
 
     Row(
         modifier = Modifier
@@ -2397,16 +2376,16 @@ private fun SettingsProviderRow(
                 scaleX = s
                 scaleY = s
             }
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(12.dp))
             .then(
                 if (focused) {
-                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(16.dp))
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(12.dp))
                 } else {
-                    Modifier.background(AniColors.BgSurface, RoundedCornerShape(16.dp))
+                    Modifier.background(Color(0x0DFFFFFF), RoundedCornerShape(12.dp))
                 },
             )
-            .border(1.5.dp, borderColor, RoundedCornerShape(16.dp))
-            .padding(horizontal = 18.dp, vertical = 15.dp),
+            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -2456,6 +2435,90 @@ private fun SettingsProviderRow(
             enabledLabel = "Включён",
             disabledLabel = "Выключен",
             locked = isLastEnabled,
+        )
+    }
+}
+
+@Composable
+private fun SettingsStreamSourceRow(
+    source: StreamSourceProvider,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(if (focused) 1.02f else 1f, tween(120), label = "streamSrcScale")
+    val accent = Color(source.accentColorHex)
+
+    val borderColor = when {
+        focused -> Color.White.copy(alpha = 0.28f)
+        enabled -> AniColors.GlassBorderSelected
+        else -> AniColors.GlassBorder
+    }
+    val subtitleColor = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onToggle)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(RoundedCornerShape(16.dp))
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(16.dp))
+                } else {
+                    Modifier.background(AniColors.BgSurface, RoundedCornerShape(16.dp))
+                },
+            )
+            .border(1.5.dp, borderColor, RoundedCornerShape(16.dp))
+            .padding(horizontal = 18.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (focused) Color.White else accent),
+                )
+                Text(
+                    text = source.displayName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
+                    color = Color.White,
+                )
+                Text(
+                    text = "• ${source.maxQualityBadge}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (focused) Color.White.copy(alpha = 0.92f) else accent,
+                )
+            }
+            Text(
+                text = source.description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = subtitleColor,
+            )
+        }
+        Spacer(Modifier.width(16.dp))
+        ToggleStatePill(
+            enabled = enabled,
+            focused = focused,
+            enabledLabel = "Включён",
+            disabledLabel = "Выключен",
+            locked = false,
         )
     }
 }

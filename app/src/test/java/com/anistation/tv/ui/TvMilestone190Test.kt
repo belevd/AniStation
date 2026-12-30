@@ -375,7 +375,11 @@ class TvMilestone190Test {
             composeRule.onAllNodesWithTag("details_list_picker_dialog").fetchSemanticsNodes().isEmpty()
         }
 
-        // Compact quality icon button opens modal QualityPickerDialog
+        // Compact "More" icon button -> Quality picker opens modal QualityPickerDialog
+        composeRule.onNodeWithTag("details_more_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("details_quality_button").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("details_quality_button").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithTag("details_quality_picker_dialog").fetchSemanticsNodes().isNotEmpty()

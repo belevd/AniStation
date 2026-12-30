@@ -57,6 +57,7 @@ data class BackupProfile(
 @Serializable
 data class BackupSettings(
     val enabledProviders: List<String> = listOf("yummy", "anilibria", "shikimori"),
+    val enabledStreamSources: List<String>? = null,
     val preferredQuality: Int = 2160,
     val autoSkipOpening: Boolean = false,
     val autoPlayNextEpisode: Boolean = true,
@@ -237,6 +238,7 @@ class BackupManager(
             profiles = settings.profiles.map { BackupProfile(id = it.id, name = it.name) },
             settings = BackupSettings(
                 enabledProviders = settings.enabledProviders.sorted(),
+                enabledStreamSources = settings.enabledStreamSources.sorted(),
                 preferredQuality = settings.preferredQuality,
                 autoSkipOpening = settings.autoSkipOpening,
                 autoPlayNextEpisode = settings.autoPlayNextEpisode,
@@ -473,6 +475,10 @@ class BackupManager(
                 profiles = sanitizedProfiles,
                 activeProfileId = backup.activeProfileId,
                 enabledProviders = backup.settings.enabledProviders.map { it.trim() }.filter { it.isNotEmpty() }.toSet(),
+                enabledStreamSources = backup.settings.enabledStreamSources
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.toSet(),
                 preferredQuality = backup.settings.preferredQuality,
                 autoSkipOpening = backup.settings.autoSkipOpening,
                 autoPlayNextEpisode = backup.settings.autoPlayNextEpisode,

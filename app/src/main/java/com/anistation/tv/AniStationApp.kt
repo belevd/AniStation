@@ -16,13 +16,17 @@ import com.anistation.tv.data.local.AppDatabase
 import com.anistation.tv.data.local.SettingsStore
 import com.anistation.tv.data.remote.AksorStreamExtractor
 import com.anistation.tv.data.remote.AniLibriaProvider
+import com.anistation.tv.data.remote.AniboomStreamExtractor
+import com.anistation.tv.data.remote.AnimeGoStreamSource
 import com.anistation.tv.data.remote.CvhStreamExtractor
 import com.anistation.tv.data.remote.DohProvider
 import com.anistation.tv.data.remote.KodikStreamExtractor
 import com.anistation.tv.data.remote.NetworkHelper
+import com.anistation.tv.data.remote.SameBandStreamSource
 import com.anistation.tv.data.remote.ShikimoriProvider
 import com.anistation.tv.data.remote.YummyAnimeProvider
 import com.anistation.tv.domain.provider.ProviderRegistry
+import com.anistation.tv.domain.provider.StreamSourceRegistry
 import com.anistation.tv.tv.WatchNextManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +65,7 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
         val kodikExtractor = KodikStreamExtractor()
         val cvhExtractor = CvhStreamExtractor()
         val aksorExtractor = AksorStreamExtractor()
+        val aniboomExtractor = AniboomStreamExtractor()
         val aniLibriaProvider = AniLibriaProvider()
         val yummyProvider = YummyAnimeProvider(
             settingsStore = settingsStore,
@@ -81,9 +86,16 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
                 shikimoriProvider,
             ),
         )
+        val streamSourceRegistry = StreamSourceRegistry(
+            allSources = listOf(
+                AnimeGoStreamSource(aniboomExtractor = aniboomExtractor),
+                SameBandStreamSource(),
+            ),
+        )
 
         repository = AnimeRepository(
             registry = registry,
+            streamSourceRegistry = streamSourceRegistry,
             db = database,
             settingsStore = settingsStore,
             onWatchNextUpdate = { anime, ep, pos, dur, completed ->
@@ -111,7 +123,7 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
             .diskCache {
                 DiskCache.Builder()
                     .directory(context.cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(64L * 1024L * 1024L)
+                    .maxSizeBytes(128L * 1024L * 1024L)
                     .build()
             }
             .components {
@@ -137,6 +149,11 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
                                             host == "shikimori.one" || host.endsWith(".shikimori.one") ||
                                             host.startsWith("shikimori.") || host.contains(".shikimori.") ->
                                             "https://shikimori.io/"
+                                        host == "sameband.studio" || host.endsWith(".sameband.studio") ->
+                                            "https://sameband.studio/"
+                                        host == "aniboom.one" || host.endsWith(".aniboom.one") ||
+                                            host.endsWith(".boom-img.com") ->
+                                            "https://aniboom.one/"
                                         else -> null
                                     }
                                     if (referer != null) {

@@ -372,6 +372,10 @@ fun AnimePlayerScreen(
     var availableStreams by remember { mutableStateOf<List<VideoStream>>(emptyList()) }
     var selectedStream by remember { mutableStateOf<VideoStream?>(null) }
     var previewTiles by remember { mutableStateOf<TimelinePreviewTiles?>(null) }
+    var resolvedOpeningStartSec by remember { mutableStateOf<Int?>(null) }
+    var resolvedOpeningEndSec by remember { mutableStateOf<Int?>(null) }
+    var resolvedEndingStartSec by remember { mutableStateOf<Int?>(null) }
+    var resolvedEndingEndSec by remember { mutableStateOf<Int?>(null) }
     val previewLoader = remember(previewTiles) { previewTiles?.let { TimelinePreviewLoader(it) } }
     DisposableEffect(previewLoader) {
         onDispose { previewLoader?.clear() }
@@ -1057,6 +1061,10 @@ fun AnimePlayerScreen(
             availableStreams = emptyList()
             selectedStream = null
             previewTiles = null
+            resolvedOpeningStartSec = null
+            resolvedOpeningEndSec = null
+            resolvedEndingStartSec = null
+            resolvedEndingEndSec = null
             scrubPositionMs = null
             isTimelineFocused = false
             loadedPreviewFrame = null
@@ -1112,6 +1120,10 @@ fun AnimePlayerScreen(
                 is StreamResolution.Direct -> {
                     availableStreams = resolution.streams
                     previewTiles = resolution.previewTiles
+                    resolvedOpeningStartSec = resolution.openingStartSec
+                    resolvedOpeningEndSec = resolution.openingEndSec
+                    resolvedEndingStartSec = resolution.endingStartSec
+                    resolvedEndingEndSec = resolution.endingEndSec
                     fallbackIframeUrl = resolution.fallbackIframeUrl ?: fallbackIframeUrl
                     val chosen = pickPreferredStream(resolution.streams, settings.preferredQuality)
                     selectedStream = chosen
@@ -1249,15 +1261,18 @@ fun AnimePlayerScreen(
                     if (dur > 0L) durationMs = dur
 
                     val posSec = (positionMs / 1000L).toInt()
+                    val effOpeningStart = ep.openingStartSec ?: resolvedOpeningStartSec
+                    val effOpeningEnd = ep.openingEndSec ?: resolvedOpeningEndSec
+                    val effEndingStart = ep.endingStartSec ?: resolvedEndingStartSec
                     if (
                         settings.autoSkipOpening &&
                         !openingSkippedForEpisode &&
-                        ep.openingStartSec != null &&
-                        ep.openingEndSec != null &&
-                        posSec in ep.openingStartSec until ep.openingEndSec
+                        effOpeningStart != null &&
+                        effOpeningEnd != null &&
+                        posSec in effOpeningStart until effOpeningEnd
                     ) {
                         openingSkippedForEpisode = true
-                        exoPlayer.seekTo(ep.openingEndSec * 1000L)
+                        exoPlayer.seekTo(effOpeningEnd * 1000L)
                         showToast("Опенинг пропущен")
                     }
 
@@ -1267,7 +1282,7 @@ fun AnimePlayerScreen(
                         PlayerLogic.shouldPrefetchNextEpisode(
                             positionSec = posSec,
                             durationSec = (durationMs / 1000L).toInt(),
-                            endingStartSec = ep.endingStartSec,
+                            endingStartSec = effEndingStart,
                             hasNextEpisode = true,
                             isPlaybackReady = true,
                             isWebViewMode = useWebViewFallback,
@@ -1336,12 +1351,14 @@ fun AnimePlayerScreen(
         derivedStateOf {
             val ep = currentEpisode
             val posSec = (positionMs / 1000L).toInt()
+            val opStart = ep?.openingStartSec ?: resolvedOpeningStartSec
+            val opEnd = ep?.openingEndSec ?: resolvedOpeningEndSec
             !isResolving &&
                 loadedEpisodeId == ep?.id &&
                 errorMessage == null &&
-                ep?.openingStartSec != null &&
-                ep.openingEndSec != null &&
-                posSec in ep.openingStartSec until ep.openingEndSec
+                opStart != null &&
+                opEnd != null &&
+                posSec in opStart until opEnd
         }
     }
     val inEndingWindow by remember {
@@ -1349,14 +1366,16 @@ fun AnimePlayerScreen(
             val ep = currentEpisode
             val posSec = (positionMs / 1000L).toInt()
             val durSec = (durationMs / 1000L).toInt()
+            val endStart = ep?.endingStartSec ?: resolvedEndingStartSec
+            val endEnd = ep?.endingEndSec ?: resolvedEndingEndSec
             !isResolving &&
                 loadedEpisodeId == ep?.id &&
                 errorMessage == null &&
                 PlayerLogic.isInEndingWindow(
                     positionSec = posSec,
                     durationSec = durSec,
-                    endingStartSec = ep?.endingStartSec,
-                    endingEndSec = ep?.endingEndSec,
+                    endingStartSec = endStart,
+                    endingEndSec = endEnd,
                 )
         }
     }
@@ -1833,8 +1852,9 @@ fun AnimePlayerScreen(
                             return@onPreviewKeyEvent true
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE -> {
-                            if (inOpeningWindow && activeEp?.openingEndSec != null) {
-                                val targetMs = activeEp.openingEndSec * 1000L
+                            val effectiveOpeningEnd = activeEp?.openingEndSec ?: resolvedOpeningEndSec
+                            if (inOpeningWindow && effectiveOpeningEnd != null) {
+                                val targetMs = effectiveOpeningEnd * 1000L
                                 exoPlayer.seekTo(targetMs)
                                 positionMs = targetMs
                                 openingSkippedForEpisode = true
@@ -2187,6 +2207,7 @@ fun AnimePlayerScreen(
                 persistProgressNow(pushCloud = true)
                 onClose()
             },
+            episodesCount = activeEpisodes.size,
             canOpenBottomCarousel = activeEpisodes.size > 1 && !useWebViewFallback,
             onOpenBottomCarousel = {
                 showCinematicPauseScreen = false
@@ -2232,7 +2253,7 @@ fun AnimePlayerScreen(
                 }
             },
             onClick = {
-                activeEp?.openingEndSec?.let { endSec ->
+                (activeEp?.openingEndSec ?: resolvedOpeningEndSec)?.let { endSec ->
                     val targetMs = endSec * 1000L
                     exoPlayer.seekTo(targetMs)
                     positionMs = targetMs
@@ -2740,6 +2761,12 @@ fun AnimePlayerScreen(
                             showToast("Нативный поток недоступен для этой озвучки")
                         }
                     }
+                },
+                episodesCount = activeEpisodes.size,
+                onOpenEpisodes = {
+                    returnToSettingsOnSubClose = false
+                    showSettingsDrawer = false
+                    showEpisodeDrawer = true
                 },
                 onExitPlayer = {
                     showSettingsDrawer = false

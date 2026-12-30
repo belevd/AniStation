@@ -42,7 +42,8 @@ class CvhStreamExtractor {
         private const val PLAYLIST_API_BASE = "https://plapi.cdnvideohub.com/api/v1/player/sv/playlist"
         private const val VIDEO_API_BASE = "https://plapi.cdnvideohub.com/api/v1/player/sv/video"
         private const val PUBLISHER_ID = "745"
-        private const val AGGREGATOR = "mali"
+        private const val AGGREGATOR_MAL = "mali"
+        private const val AGGREGATOR_KP = "kp"
         private const val PLAYLIST_TTL_MS = 15L * 60L * 1000L
         private const val MAX_CACHED_PLAYLISTS = 32
 
@@ -129,20 +130,34 @@ class CvhStreamExtractor {
      */
     suspend fun fetchGroupsByMalId(malId: Int): List<EpisodeGroup> = withContext(Dispatchers.IO) {
         if (malId <= 0) return@withContext emptyList()
-        val items = getOrFetchPlaylist(malId.toString())
+        val items = getOrFetchPlaylist(malId.toString(), aggregator = AGGREGATOR_MAL)
         buildEpisodeGroups(items)
     }
 
-    private suspend fun getOrFetchPlaylist(animeId: String): List<CvhPlaylistItem> {
+    /**
+     * Fallback CVH lookup by Kinopoisk ID (`aggr=kp`) — catches anime movies and classics
+     * (e.g., Ghibli, Makoto Shinkai) that CVH indexes under Kinopoisk instead of MAL.
+     */
+    suspend fun fetchGroupsByKinopoiskId(kinopoiskId: Int): List<EpisodeGroup> = withContext(Dispatchers.IO) {
+        if (kinopoiskId <= 0) return@withContext emptyList()
+        val items = getOrFetchPlaylist(kinopoiskId.toString(), aggregator = AGGREGATOR_KP)
+        buildEpisodeGroups(items)
+    }
+
+    private suspend fun getOrFetchPlaylist(
+        animeId: String,
+        aggregator: String = AGGREGATOR_MAL,
+    ): List<CvhPlaylistItem> {
+        val cacheKey = "$aggregator:$animeId"
         val now = System.currentTimeMillis()
-        playlistCache[animeId]?.let { cached ->
+        playlistCache[cacheKey]?.let { cached ->
             if (now - cached.fetchedAtMs < PLAYLIST_TTL_MS && cached.items.isNotEmpty()) {
                 return cached.items
             }
         }
 
         val encodedId = URLEncoder.encode(animeId, "UTF-8")
-        val url = "$PLAYLIST_API_BASE?pub=$PUBLISHER_ID&aggr=$AGGREGATOR&id=$encodedId"
+        val url = "$PLAYLIST_API_BASE?pub=$PUBLISHER_ID&aggr=$aggregator&id=$encodedId"
         val (code, root) = runCatching {
             NetworkHelper.requestJson(method = "GET", url = url, headers = API_HEADERS)
         }.getOrNull() ?: return emptyList()
@@ -154,7 +169,7 @@ class CvhStreamExtractor {
                 val oldestKey = playlistCache.entries.minByOrNull { it.value.fetchedAtMs }?.key
                 if (oldestKey != null) playlistCache.remove(oldestKey)
             }
-            playlistCache[animeId] = CachedPlaylist(parsed, now)
+            playlistCache[cacheKey] = CachedPlaylist(parsed, now)
         }
         return parsed
     }

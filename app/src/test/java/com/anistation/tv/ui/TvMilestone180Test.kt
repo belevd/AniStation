@@ -515,6 +515,10 @@ class TvMilestone180Test {
         }
 
         composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("details_more_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("details_more_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithTag("details_trailer_button").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("details_trailer_button").assertIsDisplayed()
@@ -565,7 +569,9 @@ class TvMilestone180Test {
         composeRule.onNodeWithTag("bulk_mark_confirm_button").performClick()
 
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithTag("details_reset_progress_button").fetchSemanticsNodes().isNotEmpty()
+            runBlocking {
+                harness.database.watchHistoryDao().getEpisodeProgressList("yummy:frieren").size >= 4
+            }
         }
         val progressAfterBulk = runBlocking {
             harness.database.watchHistoryDao().getEpisodeProgressList("yummy:frieren")
@@ -574,7 +580,11 @@ class TvMilestone180Test {
         assertTrue(progressAfterBulk["4"]?.isWatched == true)
         assertFalse(progressAfterBulk["5"]?.isWatched == true)
 
-        // Reset full title progress via confirmation dialog
+        // Reset full title progress via "More actions" -> confirmation dialog
+        composeRule.onNodeWithTag("details_more_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithTag("details_reset_progress_button").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithTag("details_reset_progress_button").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithTag("reset_progress_confirm_dialog").fetchSemanticsNodes().isNotEmpty()
@@ -582,7 +592,11 @@ class TvMilestone180Test {
         composeRule.onNodeWithTag("reset_progress_confirm_button").performClick()
 
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithTag("details_reset_progress_button").fetchSemanticsNodes().isEmpty()
+            runBlocking {
+                val dao = harness.database.watchHistoryDao()
+                dao.getEpisodeProgressList("yummy:frieren").isEmpty() &&
+                    dao.getAnimeWatchState("yummy:frieren") == null
+            }
         }
         runBlocking {
             val dao = harness.database.watchHistoryDao()
