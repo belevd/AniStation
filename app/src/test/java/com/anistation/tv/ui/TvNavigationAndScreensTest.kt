@@ -1794,4 +1794,51 @@ class TvNavigationAndScreensTest {
             }.getOrDefault(false),
         )
     }
+
+    @Test
+    fun adr0013_ambientColorExtractorClampsDominantHueAndFallsBackOnGrays() {
+        val fallback = com.anistation.tv.ui.theme.AniColors.AccentCoral
+        assertEquals(
+            fallback,
+            com.anistation.tv.ui.theme.computeAmbientColorFromPixels(IntArray(0), fallback),
+        )
+        val grays = IntArray(16) { 0xFF202020.toInt() }
+        assertEquals(
+            fallback,
+            com.anistation.tv.ui.theme.computeAmbientColorFromPixels(grays, fallback),
+        )
+        val brightCyan = IntArray(16) { 0xFF00E5FF.toInt() }
+        val ambient = com.anistation.tv.ui.theme.computeAmbientColorFromPixels(brightCyan, fallback)
+        assertTrue("Ambient blue channel must dominate for cyan artwork", ambient.blue > ambient.red)
+        assertTrue("Ambient luminance must stay cinema-dark (<= 0.65)", ambient.blue <= 0.65f)
+    }
+
+    @Test
+    fun adr0013_searchTvKeyboardSwitchesModesTypesAndTriggersLiveSearch() {
+        val state = SearchTabState()
+        composeRule.setContent {
+            AniStationTheme {
+                SearchScreen(
+                    repository = harness.repository,
+                    state = state,
+                    onOpenAnime = { _, _ -> },
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("search_tv_keyboard").assertIsDisplayed()
+        composeRule.onNodeWithTag("search_kb_mode_en").performClick()
+        composeRule.onNodeWithTag("search_kb_key_o").performClick()
+        composeRule.onNodeWithTag("search_kb_key_n").performClick()
+        composeRule.onNodeWithTag("search_kb_key_e").performClick()
+        assertEquals("one", state.query)
+
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            state.hasSearched
+        }
+        composeRule.onNodeWithTag("search_kb_backspace").performClick()
+        assertEquals("on", state.query)
+        composeRule.onNodeWithTag("search_kb_clear").performClick()
+        assertEquals("", state.query)
+    }
 }

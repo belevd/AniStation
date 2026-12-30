@@ -149,10 +149,12 @@ import com.anistation.tv.player.VideoEnhanceMaxSource
 import com.anistation.tv.player.VideoEnhanceMode
 import com.anistation.tv.ui.components.TvActionButton
 import com.anistation.tv.ui.components.TvChip
+import com.anistation.tv.ui.components.TvScreenHeader
 import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.navigation.SettingsTabSelection
 import com.anistation.tv.ui.navigation.SettingsTabState
 import com.anistation.tv.ui.theme.AniColors
+import com.anistation.tv.ui.theme.AniSpacing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -534,35 +536,54 @@ fun AccountSettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 32.dp, end = 32.dp, top = 22.dp, bottom = 12.dp),
+                .padding(
+                    start = AniSpacing.ScreenHorizontal,
+                    end = AniSpacing.ScreenHorizontal,
+                    top = AniSpacing.ScreenTop,
+                    bottom = 12.dp,
+                ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Настройки", style = MaterialTheme.typography.headlineMedium)
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    HeaderStatusBadge(
-                        dotColor = if (account.isLoggedIn) AniColors.AccentEmerald else AniColors.TextMuted,
-                        text = if (account.isLoggedIn) {
-                            "${activeProfile.name} • ${account.nickname}"
-                        } else {
-                            activeProfile.name
-                        },
-                    )
-                    Text(
-                        text = "v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AniColors.TextMuted,
-                    )
-                }
+            val headerSubtitle = when (state.selectedTab) {
+                SettingsTabSelection.ACCOUNT -> "Профили, облачная синхронизация и резервные копии"
+                SettingsTabSelection.PLAYER -> "Качество, улучшение видео, субтитры и автоматизация"
+                SettingsTabSelection.PROVIDERS -> "Источники каталога и объединение озвучек"
+                SettingsTabSelection.NETWORK -> "Шифрованный DNS (DoH) и диагностика серверов"
+                SettingsTabSelection.UPDATES -> "Обновления приложения, база рекомендаций и трекер онгоингов"
             }
+            TvScreenHeader(
+                title = "Аккаунт и настройки",
+                subtitle = headerSubtitle,
+                trailing = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        HeaderStatusBadge(
+                            dotColor = if (account.isLoggedIn) AniColors.AccentEmerald else AniColors.TextMuted,
+                            text = if (account.isLoggedIn) {
+                                "${activeProfile.name} • ${account.nickname}"
+                            } else {
+                                activeProfile.name
+                            },
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(AniColors.GlassSurface)
+                                .border(1.dp, AniColors.GlassBorder, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "v${BuildConfig.VERSION_NAME}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AniColors.TextSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                },
+            )
 
             @OptIn(ExperimentalFoundationApi::class)
             val tabsBringIntoViewSpec = rememberTvEdgeBringIntoViewSpec(
@@ -655,7 +676,7 @@ fun AccountSettingsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentPadding = PaddingValues(horizontal = 32.dp, vertical = 18.dp),
+            contentPadding = PaddingValues(horizontal = AniSpacing.ScreenHorizontal, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             when (state.selectedTab) {
@@ -2556,7 +2577,7 @@ private fun <T> SettingsOptionPickerDialog(
                     .width(560.dp)
                     .heightIn(max = 460.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -2720,7 +2741,7 @@ private fun ProfileManagerDialog(
                     .width(580.dp)
                     .heightIn(max = 470.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -2841,7 +2862,7 @@ private fun CreateProfileDialog(
                 modifier = Modifier
                     .width(560.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -2935,7 +2956,7 @@ private fun QrCompanionDialog(
                 modifier = Modifier
                     .width(660.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.AccentCoral.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
                     .padding(26.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
@@ -3072,7 +3093,7 @@ private fun RemoteLoginDialog(
                     .width(560.dp)
                     .heightIn(max = 460.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(24.dp),
@@ -3318,7 +3339,7 @@ private fun ReleaseNotesDialog(
                         }
                     }
                     .clip(RoundedCornerShape(24.dp))
-                    .background(AniColors.BgSurface)
+                    .background(AniColors.ModalFrostedBg)
                     .border(1.5.dp, AniColors.BorderSubtle, RoundedCornerShape(24.dp))
                     .padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),

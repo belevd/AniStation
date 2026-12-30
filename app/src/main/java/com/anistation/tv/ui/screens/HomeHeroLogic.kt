@@ -30,7 +30,7 @@ object HomeHeroLogic {
 
     const val MAX_SLIDES = 6
     const val AUTO_ROTATE_INTERVAL_MS = 9_000L
-    const val HERO_HEIGHT_DP = 220
+    const val HERO_HEIGHT_DP = 280
 
     fun buildHeroSlides(
         selectedProviderFilter: String?,

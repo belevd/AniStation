@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -88,6 +89,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.AppSettings
+import com.anistation.tv.domain.model.AnimeIdentityLogic
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.recommendation.RecommendationItem
@@ -96,33 +98,61 @@ import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.player.PlayerLogic
 import com.anistation.tv.ui.components.AnimeCoverImage
 import com.anistation.tv.ui.components.AnimePosterCard
+import com.anistation.tv.ui.components.AnimeQuickActionsDialog
 import com.anistation.tv.ui.components.ContinueWatchingCard
+import com.anistation.tv.ui.components.RankedAnimePosterCard
 import com.anistation.tv.ui.components.TvActionButton
-import com.anistation.tv.ui.components.TvChip
 import com.anistation.tv.ui.components.consumeStaleSelectKeyEvents
 import com.anistation.tv.ui.components.providerBadgeColor
-import com.anistation.tv.ui.components.providerShortName
 import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.navigation.HomeTabState
+import com.anistation.tv.ui.theme.AmbientBackdropGlow
 import com.anistation.tv.ui.theme.AniColors
+import com.anistation.tv.ui.theme.AniSpacing
+import com.anistation.tv.ui.theme.rememberAmbientColor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-private val HeroCardShape = RoundedCornerShape(22.dp)
 private val HeroHorizontalGradient = Brush.horizontalGradient(
     colorStops = arrayOf(
-        0.0f to Color(0xF5090B12),
-        0.55f to Color(0xD8090B12),
-        0.84f to Color(0x55090B12),
-        1.0f to Color(0x22090B12),
+        0.0f to Color(0xFA090B12),
+        0.38f to Color(0xDD090B12),
+        0.66f to Color(0x88090B12),
+        0.88f to Color(0x28090B12),
+        1.0f to Color(0x14090B12),
     ),
 )
 private val HeroVerticalGradient = Brush.verticalGradient(
-    colors = listOf(Color.Transparent, Color(0xCC090B12)),
+    colorStops = arrayOf(
+        0.0f to Color(0x55090B12),
+        0.24f to Color(0x00090B12),
+        0.64f to Color(0x8A090B12),
+        0.88f to Color(0xEB090B12),
+        1.0f to Color(0xFF090B12),
+    ),
 )
+
+private val ShelfTitleInactiveColor = Color(0xA8F8FAFC)
+
+private sealed interface HomeQuickActionTarget {
+    val anime: AnimeItem
+    val cardKey: String
+
+    data class Catalog(
+        override val anime: AnimeItem,
+        override val cardKey: String,
+    ) : HomeQuickActionTarget
+
+    data class Recommendation(
+        val rec: RecommendationItem,
+        override val cardKey: String,
+    ) : HomeQuickActionTarget {
+        override val anime: AnimeItem get() = rec.item
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -234,10 +264,19 @@ fun HomeScreen(
     var hasAutoFocusedHero by remember { mutableStateOf(false) }
     var isLaunchingHeroEpisode by remember { mutableStateOf(false) }
     var cwActionEntry by remember { mutableStateOf<AnimeWatchStateEntity?>(null) }
-    var recActionItem by remember { mutableStateOf<RecommendationItem?>(null) }
+    var quickActionTarget by remember { mutableStateOf<HomeQuickActionTarget?>(null) }
     var pendingFocusKeyAfterDialog by remember { mutableStateOf<String?>(null) }
+    var focusedAmbientImageUrl by remember { mutableStateOf<String?>(null) }
+    var focusedSectionKey by remember { mutableStateOf<String?>(null) }
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
+
+    val activeHeroImageUrl = computedSlides.getOrNull(state.heroSlideIndex)?.item?.let {
+        it.backdropUrl ?: it.posterUrl
+    }
+    val ambientColor by rememberAmbientColor(
+        imageUrl = focusedAmbientImageUrl ?: activeHeroImageUrl,
+    )
 
     fun isFocusKeyAttached(key: String): Boolean {
         val visibleRows = state.listState.layoutInfo.visibleItemsInfo
@@ -266,9 +305,9 @@ fun HomeScreen(
         }
     }
 
-    LaunchedEffect(pendingFocusKeyAfterDialog, cwActionEntry, recActionItem) {
+    LaunchedEffect(pendingFocusKeyAfterDialog, cwActionEntry, quickActionTarget) {
         val targetKey = pendingFocusKeyAfterDialog ?: return@LaunchedEffect
-        if (cwActionEntry != null || recActionItem != null) return@LaunchedEffect
+        if (cwActionEntry != null || quickActionTarget != null) return@LaunchedEffect
         withFrameNanos {}
         withFrameNanos {}
         if (targetKey == "hero:watch" &&
@@ -289,9 +328,11 @@ fun HomeScreen(
     }
 
     // #34: Whenever D-pad focus enters HeroBanner from below, scroll smoothly to (0, 0)
-    // so the full banner is visible immediately on the first Up press.
+    // so the full banner is visible immediately on the first Up press, and reset ambient/section state.
     LaunchedEffect(heroHasFocus) {
         if (heroHasFocus) {
+            focusedAmbientImageUrl = null
+            focusedSectionKey = null
             withFrameNanos {}
             if (state.listState.firstVisibleItemIndex > 0 || state.listState.firstVisibleItemScrollOffset > 0) {
                 state.listState.animateScrollToItem(index = 0, scrollOffset = 0)
@@ -315,7 +356,7 @@ fun HomeScreen(
         heroHasFocus = heroHasFocus,
         isTopLayer = isTopLayer,
         isBannerVisible = isBannerVisible,
-        hasOpenDialog = cwActionEntry != null || recActionItem != null,
+        hasOpenDialog = cwActionEntry != null || quickActionTarget != null,
     )
 
     LaunchedEffect(shouldAutoRotate, computedSlides) {
@@ -449,6 +490,59 @@ fun HomeScreen(
         }
     }
 
+    fun launchHeroRecommendedEpisode(item: AnimeItem) {
+        if (isLaunchingHeroEpisode) return
+        state.lastFocusedKey = "hero:watch"
+        isLaunchingHeroEpisode = true
+        scope.launch {
+            try {
+                val details = runCatching {
+                    repository.getAnimeDetails(item.providerId, item.id)
+                }.getOrNull()
+                if (details == null || details.episodeGroups.isEmpty()) {
+                    onOpenAnime(item.providerId, item.id)
+                    return@launch
+                }
+
+                val pref = runCatching {
+                    repository.getDubbingPreference(item.providerId, item.id)
+                }.getOrNull()
+
+                val groups = details.episodeGroups
+                val preferredIdx = when {
+                    pref != null -> PlayerLogic.findPreferredEpisodeGroupIndex(
+                        groups = groups,
+                        preferredGroupId = pref.groupId,
+                        preferredTranslation = pref.translationName,
+                        preferredPlayer = pref.playerName,
+                    )
+                    else -> DubbingPickerLogic.findDefaultGroupIndexForFilter(
+                        groups = groups,
+                        savedFilter = settings.dubbingFilterState,
+                    )
+                }.let { idx -> if (idx >= 0) idx else 0 }
+
+                val targetGroup = groups.getOrNull(preferredIdx)
+                if (targetGroup != null && targetGroup.episodes.isNotEmpty()) {
+                    onPlay(
+                        PlaybackRequest(
+                            anime = details.item,
+                            episodes = targetGroup.episodes,
+                            startIndex = 0,
+                            episodeGroups = groups,
+                            initialGroupIndex = preferredIdx,
+                            otherTitles = details.otherTitles,
+                        ),
+                    )
+                } else {
+                    onOpenAnime(item.providerId, item.id)
+                }
+            } finally {
+                isLaunchingHeroEpisode = false
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         runCatching { repository.checkForNewEpisodes() }
     }
@@ -553,21 +647,26 @@ fun HomeScreen(
             }
             .focusGroup(),
     ) {
+        AmbientBackdropGlow(
+            ambientColor = ambientColor,
+            modifier = Modifier.fillMaxSize(),
+        )
+
         CompositionLocalProvider(LocalBringIntoViewSpec provides verticalBringIntoViewSpec) {
             LazyColumn(
                 state = state.listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 18.dp, bottom = 48.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
+                contentPadding = PaddingValues(top = 0.dp, bottom = 48.dp),
+                verticalArrangement = Arrangement.spacedBy(AniSpacing.SectionGap),
             ) {
-                // 1. Cinematic Hero Banner Carousel (unified catalog — no provider switcher clutter)
+                // 1. Frameless Edge-to-Edge Cinematic Hero Banner Carousel
                 item(key = "hero", contentType = "hero") {
                     HeroBanner(
                         slides = computedSlides,
                         slideIndexProvider = { state.heroSlideIndex },
                         isLoading = isLoading && computedSlides.isEmpty(),
                         isPlannedForItem = { item ->
-                            val cid = com.anistation.tv.domain.model.AnimeIdentityLogic.lookupCanonicalId(
+                            val cid = AnimeIdentityLogic.lookupCanonicalId(
                                 providerId = item.providerId,
                                 animeId = item.id,
                                 canonicalByProviderKey = canonicalMap,
@@ -579,6 +678,7 @@ fun HomeScreen(
                         primaryFocusRequester = requesterFor("hero:watch"),
                         onFocusAreaChanged = { hasFocus -> heroHasFocus = hasFocus },
                         onWatchNewEpisode = { newSlide -> launchHeroNewEpisode(newSlide) },
+                        onWatchRecommended = { item -> launchHeroRecommendedEpisode(item) },
                         onOpenDetails = { item ->
                             state.lastFocusedKey = "hero:watch"
                             onOpenAnime(item.providerId, item.id)
@@ -595,11 +695,13 @@ fun HomeScreen(
                             val nextIdx = HomeHeroLogic.prevSlideIndex(state.heroSlideIndex, computedSlides.size)
                             state.heroSlideIndex = nextIdx
                             state.heroItem = computedSlides.getOrNull(nextIdx)?.item
+                            focusedAmbientImageUrl = null
                         },
                         onNextSlide = {
                             val nextIdx = HomeHeroLogic.nextSlideIndex(state.heroSlideIndex, computedSlides.size)
                             state.heroSlideIndex = nextIdx
                             state.heroItem = computedSlides.getOrNull(nextIdx)?.item
+                            focusedAmbientImageUrl = null
                         },
                         onOpenSearch = onOpenSearch,
                     )
@@ -608,14 +710,16 @@ fun HomeScreen(
                 // 2. Continue Watching Row (filtered by selected provider when active)
                 if (visibleContinue.isNotEmpty()) {
                     item(key = "continue_watching", contentType = "continue_watching") {
+                        val cwActive = focusedSectionKey == "continue_watching"
                         Column {
                             Row(
-                                modifier = Modifier.padding(horizontal = 32.dp),
+                                modifier = Modifier.padding(horizontal = AniSpacing.ScreenHorizontal),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = "Продолжить просмотр",
                                     style = MaterialTheme.typography.headlineSmall,
+                                    color = if (cwActive) AniColors.TextPrimary else ShelfTitleInactiveColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -639,14 +743,24 @@ fun HomeScreen(
                             CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
                                 LazyRow(
                                     state = state.rowStateFor("continue_watching"),
-                                    contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = AniSpacing.ScreenHorizontal,
+                                        vertical = 8.dp,
+                                    ),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 ) {
                                     items(visibleContinue, key = { it.compositeKey }, contentType = { "cw_card" }) { entry ->
                                         val cardKey = "cw:${entry.compositeKey}"
                                         ContinueWatchingCard(
                                             entry = entry,
-                                            modifier = Modifier.testTag("cw_card_${entry.compositeKey}"),
+                                            modifier = Modifier
+                                                .onFocusChanged { focusState ->
+                                                    if (focusState.isFocused) {
+                                                        focusedSectionKey = "continue_watching"
+                                                        focusedAmbientImageUrl = entry.posterUrl
+                                                    }
+                                                }
+                                                .testTag("cw_card_${entry.compositeKey}"),
                                             focusRequester = requesterFor(cardKey),
                                             onClick = {
                                                 state.lastFocusedKey = cardKey
@@ -666,9 +780,10 @@ fun HomeScreen(
                 // 3. Personal Recommendations Row (ADR-0012 — hidden on cold-start empty profile)
                 if (uniqueRecommendations.isNotEmpty() && state.selectedProviderFilter == null) {
                     item(key = "personal_recommendations", contentType = "recommendations_row") {
+                        val recActive = focusedSectionKey == "personal_recommendations"
                         Column(modifier = Modifier.testTag("home_recommendations_section")) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 32.dp),
+                                modifier = Modifier.padding(horizontal = AniSpacing.ScreenHorizontal),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Box(
@@ -682,12 +797,13 @@ fun HomeScreen(
                                 Text(
                                     text = "Рекомендуем вам",
                                     style = MaterialTheme.typography.headlineSmall,
+                                    color = if (recActive) AniColors.TextPrimary else ShelfTitleInactiveColor,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Text(
-                                    text = "• Удерживайте OK — «Не интересует»",
+                                    text = "• Удерживайте OK для действий",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = AniColors.TextMuted,
                                     maxLines = 1,
@@ -698,7 +814,10 @@ fun HomeScreen(
                             CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
                                 LazyRow(
                                     state = state.rowStateFor("personal_recommendations"),
-                                    contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
+                                    contentPadding = PaddingValues(
+                                        horizontal = AniSpacing.ScreenHorizontal,
+                                        vertical = 8.dp,
+                                    ),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 ) {
                                     items(
@@ -712,13 +831,23 @@ fun HomeScreen(
                                             reasonCaption = rec.reason.labelRu(),
                                             reserveReasonCaptionSpace = true,
                                             focusRequester = requesterFor(cardKey),
-                                            modifier = Modifier.testTag("home_rec_${rec.canonicalId}"),
+                                            modifier = Modifier
+                                                .onFocusChanged { focusState ->
+                                                    if (focusState.isFocused) {
+                                                        focusedSectionKey = "personal_recommendations"
+                                                    }
+                                                }
+                                                .testTag("home_rec_${rec.canonicalId}"),
+                                            onFocused = {
+                                                focusedSectionKey = "personal_recommendations"
+                                                focusedAmbientImageUrl = rec.item.backdropUrl ?: rec.item.posterUrl
+                                            },
                                             onClick = {
                                                 state.lastFocusedKey = cardKey
                                                 onOpenAnime(rec.item.providerId, rec.item.id)
                                             },
                                             onLongClick = {
-                                                recActionItem = rec
+                                                quickActionTarget = HomeQuickActionTarget.Recommendation(rec, cardKey)
                                             },
                                         )
                                     }
@@ -836,14 +965,16 @@ fun HomeScreen(
                     }
                 }
 
-                // 5. Provider Catalog Sections (no longer overwrites HeroBanner on focus!)
-                items(sections, key = { it.id }, contentType = { "section_row" }) { section ->
+                // 5. Provider Catalog Sections (first row renders Top-10 ranked cards; never overwrites HeroBanner on focus)
+                itemsIndexed(sections, key = { _, it -> it.id }, contentType = { _, _ -> "section_row" }) { sectionIdx, section ->
                     val uniqueItems = remember(section.items) { section.items.distinctBy { it.compositeKey } }
+                    val isTopRankedSection = sectionIdx == 0 && uniqueItems.size >= 3
+                    val sectionActive = focusedSectionKey == section.id
                     Column {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 32.dp),
+                                .padding(horizontal = AniSpacing.ScreenHorizontal),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
@@ -854,9 +985,33 @@ fun HomeScreen(
                                     .background(providerBadgeColor(section.providerId)),
                             )
                             Spacer(Modifier.width(10.dp))
+                            if (isTopRankedSection) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(AniColors.AccentCoralSoft)
+                                        .border(
+                                            width = 1.dp,
+                                            color = AniColors.AccentCoral.copy(alpha = 0.55f),
+                                            shape = RoundedCornerShape(6.dp),
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "ТОП-10",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = AniColors.AccentCoral,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
                             Text(
                                 text = section.title,
                                 style = MaterialTheme.typography.headlineSmall,
+                                color = if (sectionActive) AniColors.TextPrimary else ShelfTitleInactiveColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -875,20 +1030,68 @@ fun HomeScreen(
                         CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
                             LazyRow(
                                 state = state.rowStateFor(section.id),
-                                contentPadding = PaddingValues(horizontal = 32.dp, vertical = 8.dp),
+                                contentPadding = PaddingValues(
+                                    horizontal = AniSpacing.ScreenHorizontal,
+                                    vertical = 8.dp,
+                                ),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                items(uniqueItems, key = { it.compositeKey }, contentType = { "poster_card" }) { anime ->
+                                itemsIndexed(
+                                    items = uniqueItems,
+                                    key = { _, it -> it.compositeKey },
+                                    contentType = { idx, _ ->
+                                        if (isTopRankedSection && idx < 10) "ranked_poster_card" else "poster_card"
+                                    },
+                                ) { idx, anime ->
                                     val cardKey = "sec:${section.id}:${anime.compositeKey}"
-                                    AnimePosterCard(
-                                        item = anime,
-                                        focusRequester = requesterFor(cardKey),
-                                        modifier = Modifier.testTag("home_poster_${anime.compositeKey}"),
-                                        onClick = {
-                                            state.lastFocusedKey = cardKey
-                                            onOpenAnime(anime.providerId, anime.id)
-                                        },
-                                    )
+                                    if (isTopRankedSection && idx < 10) {
+                                        RankedAnimePosterCard(
+                                            rank = idx + 1,
+                                            item = anime,
+                                            modifier = Modifier
+                                                .focusRequester(requesterFor(cardKey))
+                                                .onFocusChanged { focusState ->
+                                                    if (focusState.isFocused) {
+                                                        focusedSectionKey = section.id
+                                                    }
+                                                }
+                                                .testTag("home_poster_${anime.compositeKey}"),
+                                            onFocused = {
+                                                focusedSectionKey = section.id
+                                                focusedAmbientImageUrl = anime.backdropUrl ?: anime.posterUrl
+                                            },
+                                            onLongClick = {
+                                                quickActionTarget = HomeQuickActionTarget.Catalog(anime, cardKey)
+                                            },
+                                            onClick = {
+                                                state.lastFocusedKey = cardKey
+                                                onOpenAnime(anime.providerId, anime.id)
+                                            },
+                                        )
+                                    } else {
+                                        AnimePosterCard(
+                                            item = anime,
+                                            focusRequester = requesterFor(cardKey),
+                                            modifier = Modifier
+                                                .onFocusChanged { focusState ->
+                                                    if (focusState.isFocused) {
+                                                        focusedSectionKey = section.id
+                                                    }
+                                                }
+                                                .testTag("home_poster_${anime.compositeKey}"),
+                                            onFocused = {
+                                                focusedSectionKey = section.id
+                                                focusedAmbientImageUrl = anime.backdropUrl ?: anime.posterUrl
+                                            },
+                                            onLongClick = {
+                                                quickActionTarget = HomeQuickActionTarget.Catalog(anime, cardKey)
+                                            },
+                                            onClick = {
+                                                state.lastFocusedKey = cardKey
+                                                onOpenAnime(anime.providerId, anime.id)
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -955,37 +1158,59 @@ fun HomeScreen(
         )
     }
 
-    recActionItem?.let { rec ->
-        val nextRecFocusKey = remember(rec.canonicalId, uniqueRecommendations) {
+    quickActionTarget?.let { target ->
+        val anime = target.anime
+        val canonicalId = AnimeIdentityLogic.lookupCanonicalId(
+            providerId = anime.providerId,
+            animeId = anime.id,
+            canonicalByProviderKey = canonicalMap,
+            fallbackKey = anime.compositeKey,
+        )
+        val libEntry = libraryByKey[anime.compositeKey] ?: libraryByKey[canonicalId]
+        val isFav = libEntry?.isFavorite == true || libEntry?.listType == WatchListType.FAVORITE.name
+        val currentList = libEntry?.listType
+            ?.let { runCatching { WatchListType.valueOf(it) }.getOrNull() }
+            ?.takeIf { it != WatchListType.FAVORITE }
+
+        val recTarget = target as? HomeQuickActionTarget.Recommendation
+        val nextRecFocusKey = remember(recTarget?.rec?.canonicalId, uniqueRecommendations) {
+            val rec = recTarget?.rec ?: return@remember "hero:watch"
             val idx = uniqueRecommendations.indexOfFirst { it.canonicalId == rec.canonicalId }
             val neighbor = uniqueRecommendations.getOrNull(idx + 1) ?: uniqueRecommendations.getOrNull(idx - 1)
             neighbor?.let { "rec:${it.canonicalId}" } ?: "hero:watch"
         }
-        RecommendationActionDialog(
-            recommendation = rec,
-            onOpen = {
-                recActionItem = null
-                state.lastFocusedKey = "rec:${rec.canonicalId}"
-                onOpenAnime(rec.item.providerId, rec.item.id)
+
+        AnimeQuickActionsDialog(
+            anime = anime,
+            isFavorite = isFav,
+            currentListType = currentList,
+            showNotInterested = recTarget != null,
+            onPrimaryAction = {
+                quickActionTarget = null
+                state.lastFocusedKey = target.cardKey
+                onOpenAnime(anime.providerId, anime.id)
             },
-            onAddToPlanned = {
-                recActionItem = null
-                pendingFocusKeyAfterDialog = nextRecFocusKey
+            onToggleFavorite = {
+                scope.launch { repository.toggleFavorite(anime) }
+            },
+            onSetListType = { newList ->
                 scope.launch {
-                    repository.setAnimeListStatus(rec.item, WatchListType.PLANNED)
-                    repository.refreshRecommendations(force = true)
+                    repository.setAnimeListStatus(anime, newList)
+                    if (recTarget != null && newList != null) {
+                        repository.refreshRecommendations(force = true)
+                    }
                 }
             },
-            onDismissNotInterested = {
-                recActionItem = null
-                pendingFocusKeyAfterDialog = nextRecFocusKey
-                scope.launch {
-                    repository.dismissRecommendation(rec)
+            onNotInterested = recTarget?.let { r ->
+                {
+                    quickActionTarget = null
+                    pendingFocusKeyAfterDialog = nextRecFocusKey
+                    scope.launch { repository.dismissRecommendation(r.rec) }
                 }
             },
-            onCancel = {
-                recActionItem = null
-                pendingFocusKeyAfterDialog = "rec:${rec.canonicalId}"
+            onDismiss = {
+                quickActionTarget = null
+                pendingFocusKeyAfterDialog = target.cardKey
             },
         )
     }
@@ -1171,6 +1396,7 @@ private fun HeroBanner(
     primaryFocusRequester: FocusRequester,
     onFocusAreaChanged: (Boolean) -> Unit,
     onWatchNewEpisode: (HeroSlide.NewEpisode) -> Unit,
+    onWatchRecommended: (AnimeItem) -> Unit,
     onOpenDetails: (AnimeItem) -> Unit,
     onTogglePlanned: (AnimeItem, Boolean) -> Unit,
     onPrevSlide: () -> Unit,
@@ -1187,13 +1413,9 @@ private fun HeroBanner(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 32.dp)
             .height(HomeHeroLogic.HERO_HEIGHT_DP.dp)
             .testTag("home_hero_banner")
-            .onFocusChanged { onFocusAreaChanged(it.hasFocus) }
-            .clip(HeroCardShape)
-            .background(AniColors.BgSurface)
-            .border(1.dp, AniColors.BorderSubtle, HeroCardShape),
+            .onFocusChanged { onFocusAreaChanged(it.hasFocus) },
     ) {
         when {
             slide != null -> {
@@ -1210,7 +1432,7 @@ private fun HeroBanner(
                             title = item.title,
                             providerId = item.providerId,
                             contentScale = ContentScale.Crop,
-                            targetWidth = 640.dp,
+                            targetWidth = 960.dp,
                             targetHeight = HomeHeroLogic.HERO_HEIGHT_DP.dp,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -1229,8 +1451,13 @@ private fun HeroBanner(
                             modifier = Modifier
                                 .fillMaxWidth(0.70f)
                                 .align(Alignment.BottomStart)
-                                .padding(start = 26.dp, end = 20.dp, top = 14.dp, bottom = 70.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                .padding(
+                                    start = AniSpacing.ScreenHorizontal,
+                                    end = 20.dp,
+                                    top = 20.dp,
+                                    bottom = 78.dp,
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1356,7 +1583,7 @@ private fun HeroBanner(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomStart)
-                        .padding(horizontal = 26.dp, vertical = 16.dp),
+                        .padding(horizontal = AniSpacing.ScreenHorizontal, vertical = 18.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1388,13 +1615,13 @@ private fun HeroBanner(
                             }
                             is HeroSlide.Recommendation -> {
                                 TvActionButton(
-                                    text = "Подробнее",
-                                    icon = Icons.Rounded.Info,
+                                    text = if (isLaunchingEpisode) "Открытие..." else "Смотреть",
+                                    icon = Icons.Rounded.PlayArrow,
                                     primary = true,
                                     modifier = Modifier
                                         .focusRequester(primaryFocusRequester)
                                         .testTag("home_hero_watch_button"),
-                                    onClick = { onOpenDetails(slide.item) },
+                                    onClick = { onWatchRecommended(slide.item) },
                                 )
                                 TvActionButton(
                                     text = if (isPlanned) "✓ В планах" else "В планы",
@@ -1402,6 +1629,12 @@ private fun HeroBanner(
                                     selected = isPlanned,
                                     modifier = Modifier.testTag("home_hero_secondary_button"),
                                     onClick = { onTogglePlanned(slide.item, isPlanned) },
+                                )
+                                TvActionButton(
+                                    text = "Подробнее",
+                                    icon = Icons.Rounded.Info,
+                                    modifier = Modifier.testTag("home_hero_details_button"),
+                                    onClick = { onOpenDetails(slide.item) },
                                 )
                             }
                         }
@@ -1486,7 +1719,7 @@ private fun HeroBanner(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 26.dp, vertical = 22.dp)
+                        .padding(horizontal = AniSpacing.ScreenHorizontal, vertical = 28.dp)
                         .testTag("home_hero_loading"),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -1535,7 +1768,7 @@ private fun HeroBanner(
                 Column(
                     modifier = Modifier
                         .align(Alignment.CenterStart)
-                        .padding(26.dp)
+                        .padding(horizontal = AniSpacing.ScreenHorizontal, vertical = 26.dp)
                         .testTag("home_hero_empty"),
                 ) {
                     Text(

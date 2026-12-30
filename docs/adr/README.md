@@ -17,3 +17,4 @@
 | [0010](./0010-realtime-gpu-video-enhancement-and-quality-gate.md) | Real-Time GPU Video Enhancement (Upscaling) с автопропуском высокого качества | Accepted | 2026-12-27 |
 | [0011](./0011-unified-catalog-and-stream-sources.md) | Единый каталог тайтлов (`AnimeIdentity`), разделение каталога и видеоисточников | Accepted | 2026-12-30 |
 | [0012](./0012-personal-recommendations-engine.md) | Локальная гибридная рекомендательная система (Live Similar + Бинарный CF-индекс) | Accepted | 2026-12-30 |
+| [0013](./0013-cinematic-tv-ui-redesign.md) | Киношный TV-редизайн оболочки, поиска и плеера (Кинопоиск, Netflix, YouTube TV) | Accepted | 2026-12-30 |

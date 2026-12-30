@@ -1013,5 +1013,69 @@ class PlayerLogicTest {
         )
     }
 
+    @Test
+    fun shouldShowCinematicPauseScreen_requiresPausedIdleNativeControlsWithNoOverlays() {
+        assertTrue(
+            PlayerLogic.shouldShowCinematicPauseScreen(
+                isPlaying = false,
+                isBuffering = false,
+                showControls = true,
+                isAnyOverlayOpen = false,
+                useWebViewFallback = false,
+                hasError = false,
+                isTimelineFocused = false,
+                idleMs = PlayerLogic.PAUSE_SCREEN_IDLE_MS,
+            ),
+        )
+        assertFalse(
+            PlayerLogic.shouldShowCinematicPauseScreen(
+                isPlaying = false,
+                isBuffering = false,
+                showControls = true,
+                isAnyOverlayOpen = false,
+                useWebViewFallback = false,
+                hasError = false,
+                isTimelineFocused = false,
+                idleMs = PlayerLogic.PAUSE_SCREEN_IDLE_MS - 1L,
+            ),
+        )
+        assertFalse(
+            PlayerLogic.shouldShowCinematicPauseScreen(
+                isPlaying = true,
+                isBuffering = false,
+                showControls = true,
+                isAnyOverlayOpen = false,
+                useWebViewFallback = false,
+                hasError = false,
+                isTimelineFocused = false,
+                idleMs = 20_000L,
+            ),
+        )
+        assertFalse(
+            PlayerLogic.shouldShowCinematicPauseScreen(
+                isPlaying = false,
+                isBuffering = false,
+                showControls = true,
+                isAnyOverlayOpen = true,
+                useWebViewFallback = false,
+                hasError = false,
+                isTimelineFocused = false,
+                idleMs = 20_000L,
+            ),
+        )
+        assertFalse(
+            PlayerLogic.shouldShowCinematicPauseScreen(
+                isPlaying = false,
+                isBuffering = false,
+                showControls = true,
+                isAnyOverlayOpen = false,
+                useWebViewFallback = false,
+                hasError = false,
+                isTimelineFocused = true,
+                idleMs = 20_000L,
+            ),
+        )
+    }
+
     // endregion
 }

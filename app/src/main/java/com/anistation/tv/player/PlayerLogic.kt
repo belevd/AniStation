@@ -54,6 +54,33 @@ object PlayerLogic {
     const val WEBVIEW_CONTROLS_AUTO_HIDE_MS = 6_000L
 
     /**
+     * Idle timeout (in milliseconds) while paused before showing the minimal cinematic pause overlay.
+     */
+    const val PAUSE_SCREEN_IDLE_MS = 6_000L
+
+    /**
+     * Returns `true` when the player has been paused and idle long enough with no active overlay,
+     * error, or timeline scrub to transition into the clean cinematic pause screen.
+     */
+    fun shouldShowCinematicPauseScreen(
+        isPlaying: Boolean,
+        isBuffering: Boolean,
+        showControls: Boolean,
+        isAnyOverlayOpen: Boolean,
+        useWebViewFallback: Boolean,
+        hasError: Boolean,
+        isTimelineFocused: Boolean,
+        idleMs: Long,
+    ): Boolean = !isPlaying &&
+        !isBuffering &&
+        showControls &&
+        !isAnyOverlayOpen &&
+        !useWebViewFallback &&
+        !hasError &&
+        !isTimelineFocused &&
+        idleMs >= PAUSE_SCREEN_IDLE_MS
+
+    /**
      * Dynamic subtitle bottom padding fraction so subtitles lift cleanly above the active HUD.
      */
     fun computeSubtitleBottomPaddingFraction(

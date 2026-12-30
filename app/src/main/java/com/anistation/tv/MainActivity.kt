@@ -6,6 +6,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -45,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -57,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
@@ -64,6 +68,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -72,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -100,6 +106,15 @@ import kotlinx.coroutines.launch
 
 private val RailBrandShape = RoundedCornerShape(10.dp)
 private val RailItemShape = RoundedCornerShape(12.dp)
+private val RailCollapsedWidth = 72.dp
+private val RailExpandedWidth = 224.dp
+private val RailScrimBrush = Brush.horizontalGradient(
+    colors = listOf(
+        Color(0xD9090B12),
+        Color(0x88090B12),
+        Color.Transparent,
+    ),
+)
 
 private enum class NavSection(val label: String, val icon: ImageVector) {
     HOME("Главная", Icons.Rounded.Home),
@@ -296,13 +311,103 @@ internal fun AniStationRoot(
         }
 
         else -> {
-            Row(
+            val railExpandProgressState = animateFloatAsState(
+                targetValue = if (isRailFocused) 1f else 0f,
+                animationSpec = tween(180),
+                label = "railScrimAlpha",
+            )
+
+            fun openNetworkSettings() {
+                navState.settings.selectedTab = SettingsTabSelection.NETWORK
+                activeNav = NavSection.SETTINGS
+            }
+
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(AniColors.BgObsidian),
             ) {
+                // Layer 1: Content with permanent collapsed-rail inset so content NEVER shifts on rail expansion
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = RailCollapsedWidth),
+                ) {
+                    Crossfade(
+                        targetState = activeNav,
+                        animationSpec = tween(170),
+                        label = "navSectionCrossfade",
+                    ) { tab ->
+                        val isCurrentTab = tab == activeNav
+                        when (tab) {
+                            NavSection.HOME -> HomeScreen(
+                                repository = repository,
+                                state = navState.home,
+                                isTopLayer = isCurrentTab,
+                                autoFocusHeroOnFirstLoad = true,
+                                onOpenAnime = ::openAnime,
+                                onPlay = { req -> activePlayback = req },
+                                onOpenSearch = { activeNav = NavSection.SEARCH },
+                                onOpenSettings = ::openNetworkSettings,
+                            )
+
+                            NavSection.SEARCH -> SearchScreen(
+                                repository = repository,
+                                state = navState.search,
+                                isTopLayer = isCurrentTab,
+                                initialQuery = externalSearchQuery,
+                                onConsumeInitialQuery = { externalSearchQuery = "" },
+                                onOpenAnime = ::openAnime,
+                                onOpenSettings = ::openNetworkSettings,
+                            )
+
+                            NavSection.LIBRARY -> LibraryScreen(
+                                repository = repository,
+                                state = navState.library,
+                                isTopLayer = isCurrentTab,
+                                onOpenAnime = ::openAnime,
+                            )
+
+                            NavSection.CATALOG -> CatalogScreen(
+                                repository = repository,
+                                state = navState.catalog,
+                                isTopLayer = isCurrentTab,
+                                onOpenAnime = ::openAnime,
+                                onOpenSettings = ::openNetworkSettings,
+                            )
+
+                            NavSection.SCHEDULE -> ScheduleScreen(
+                                repository = repository,
+                                state = navState.schedule,
+                                isTopLayer = isCurrentTab,
+                                onOpenAnime = ::openAnime,
+                                onOpenSettings = { activeNav = NavSection.SETTINGS },
+                            )
+
+                            NavSection.SETTINGS -> AccountSettingsScreen(
+                                repository = repository,
+                                state = navState.settings,
+                                initialAvailableUpdate = availableUpdate,
+                            )
+                        }
+                    }
+                }
+
+                // Layer 2: Non-interactive cinema gradient scrim behind/beside the expanded floating rail
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxHeight()
+                        .width(360.dp)
+                        .zIndex(1f)
+                        .graphicsLayer { alpha = railExpandProgressState.value }
+                        .background(RailScrimBrush),
+                )
+
+                // Layer 3: Floating glass overlay navigation rail
                 TvNavigationRail(
                     selected = activeNav,
+                    isExpanded = isRailFocused,
                     profileName = settings.activeProfile.name,
                     isLoggedIn = settings.yummyAccount.isLoggedIn,
                     nickname = settings.yummyAccount.nickname,
@@ -322,70 +427,10 @@ internal fun AniStationRoot(
                         navState.settings.selectedTab = SettingsTabSelection.ACCOUNT
                         activeNav = NavSection.SETTINGS
                     },
-                )
-
-                fun openNetworkSettings() {
-                    navState.settings.selectedTab = SettingsTabSelection.NETWORK
-                    activeNav = NavSection.SETTINGS
-                }
-
-                Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                ) {
-                    when (activeNav) {
-                        NavSection.HOME -> HomeScreen(
-                            repository = repository,
-                            state = navState.home,
-                            isTopLayer = true,
-                            autoFocusHeroOnFirstLoad = true,
-                            onOpenAnime = ::openAnime,
-                            onPlay = { req -> activePlayback = req },
-                            onOpenSearch = { activeNav = NavSection.SEARCH },
-                            onOpenSettings = ::openNetworkSettings,
-                        )
-
-                        NavSection.SEARCH -> SearchScreen(
-                            repository = repository,
-                            state = navState.search,
-                            isTopLayer = true,
-                            initialQuery = externalSearchQuery,
-                            onConsumeInitialQuery = { externalSearchQuery = "" },
-                            onOpenAnime = ::openAnime,
-                            onOpenSettings = ::openNetworkSettings,
-                        )
-
-                        NavSection.LIBRARY -> LibraryScreen(
-                            repository = repository,
-                            state = navState.library,
-                            isTopLayer = true,
-                            onOpenAnime = ::openAnime,
-                        )
-
-                        NavSection.CATALOG -> CatalogScreen(
-                            repository = repository,
-                            state = navState.catalog,
-                            isTopLayer = true,
-                            onOpenAnime = ::openAnime,
-                            onOpenSettings = ::openNetworkSettings,
-                        )
-
-                        NavSection.SCHEDULE -> ScheduleScreen(
-                            repository = repository,
-                            state = navState.schedule,
-                            isTopLayer = true,
-                            onOpenAnime = ::openAnime,
-                            onOpenSettings = { activeNav = NavSection.SETTINGS },
-                        )
-
-                        NavSection.SETTINGS -> AccountSettingsScreen(
-                            repository = repository,
-                            state = navState.settings,
-                            initialAvailableUpdate = availableUpdate,
-                        )
-                    }
-                }
+                        .align(Alignment.CenterStart)
+                        .zIndex(2f),
+                )
             }
         }
     }
@@ -395,6 +440,7 @@ internal fun AniStationRoot(
 @Composable
 private fun TvNavigationRail(
     selected: NavSection,
+    isExpanded: Boolean,
     profileName: String,
     isLoggedIn: Boolean,
     nickname: String,
@@ -404,21 +450,33 @@ private fun TvNavigationRail(
     onRailFocusChanged: (Boolean) -> Unit = {},
     onSelect: (NavSection) -> Unit,
     onOpenProfileSettings: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     DisposableEffect(Unit) {
         onDispose { onRailFocusChanged(false) }
     }
 
+    val railWidth by animateDpAsState(
+        targetValue = if (isExpanded) RailExpandedWidth else RailCollapsedWidth,
+        animationSpec = tween(180),
+        label = "railWidth",
+    )
+    val labelAlphaState = animateFloatAsState(
+        targetValue = if (isExpanded) 1f else 0f,
+        animationSpec = tween(150),
+        label = "railLabelAlpha",
+    )
+
     Column(
-        modifier = Modifier
-            .width(184.dp)
+        modifier = modifier
+            .width(railWidth)
             .fillMaxHeight()
-            .background(AniColors.BgSurface)
+            .background(AniColors.RailOverlayScrim)
             .drawBehind {
                 val strokeWidth = 1.dp.toPx()
                 val x = size.width - strokeWidth / 2f
                 drawLine(
-                    color = AniColors.BorderSubtle,
+                    color = AniColors.GlassBorder,
                     start = Offset(x, 0f),
                     end = Offset(x, size.height),
                     strokeWidth = strokeWidth,
@@ -435,13 +493,14 @@ private fun TvNavigationRail(
                 }
             }
             .focusGroup()
-            .padding(start = 16.dp, end = 14.dp, top = 22.dp, bottom = 22.dp),
+            .padding(horizontal = 12.dp, vertical = 22.dp),
     ) {
-        // App Brand Header
+        // App Brand Header — icon stays dead-center at 72.dp and never shifts when expanding
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 7.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -457,13 +516,20 @@ private fun TvNavigationRail(
                     modifier = Modifier.size(22.dp),
                 )
             }
-            Column {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clipToBounds()
+                    .padding(start = 10.dp, end = 6.dp)
+                    .graphicsLayer { alpha = labelAlphaState.value },
+            ) {
                 Text(
                     text = "AniStation",
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 16.sp,
                     color = Color.White,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
@@ -472,6 +538,7 @@ private fun TvNavigationRail(
                     color = AniColors.AccentCoral,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -492,6 +559,7 @@ private fun TvNavigationRail(
                     section = item,
                     selected = item == selected,
                     showBadge = item == NavSection.SETTINGS && hasUpdateBadge,
+                    labelAlphaState = labelAlphaState,
                     focusRequester = railRequesters.getValue(item),
                     onClick = { onSelect(item) },
                 )
@@ -506,6 +574,7 @@ private fun TvNavigationRail(
             isLoggedIn = isLoggedIn,
             nickname = nickname,
             selected = selected == NavSection.SETTINGS && isAccountSelected,
+            labelAlphaState = labelAlphaState,
             onClick = onOpenProfileSettings,
         )
     }
@@ -518,6 +587,7 @@ private fun RailProfilePill(
     isLoggedIn: Boolean,
     nickname: String,
     selected: Boolean,
+    labelAlphaState: State<Float>,
     onClick: () -> Unit,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -541,8 +611,13 @@ private fun RailProfilePill(
         selected -> AniColors.FocusCoralEnd
         else -> AniColors.TextSecondary
     }
+    val statusDotColor = when {
+        focused -> Color.White
+        isLoggedIn -> AniColors.AccentEmerald
+        else -> AniColors.TextMuted
+    }
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .focusProperties { left = FocusRequester.Cancel }
@@ -561,43 +636,54 @@ private fun RailProfilePill(
                 },
             )
             .border(1.5.dp, borderColor, RailItemShape)
-            .padding(horizontal = 11.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+            .padding(start = 9.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Person,
-                contentDescription = null,
-                tint = personIconTint,
-                modifier = Modifier.size(14.dp),
+        // Compact avatar circle + sync dot (stays dead-center when collapsed at 72.dp)
+        Box(modifier = Modifier.size(30.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .align(Alignment.Center)
+                    .clip(CircleShape)
+                    .background(if (focused) Color.White.copy(alpha = 0.22f) else AniColors.ElevatedGlass),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Person,
+                    contentDescription = null,
+                    tint = personIconTint,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .align(Alignment.BottomEnd)
+                    .clip(CircleShape)
+                    .background(AniColors.BgSurface)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(statusDotColor),
             )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .clipToBounds()
+                .padding(start = 10.dp, end = 10.dp)
+                .graphicsLayer { alpha = labelAlphaState.value },
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Text(
                 text = profileName,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 color = titleColor,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            focused -> Color.White
-                            isLoggedIn -> AniColors.AccentEmerald
-                            else -> AniColors.TextMuted
-                        },
-                    ),
             )
             Text(
                 text = if (isLoggedIn) "Yummy: $nickname" else "Yummy: гость",
@@ -605,6 +691,7 @@ private fun RailProfilePill(
                 fontWeight = if (isLoggedIn || focused) FontWeight.SemiBold else FontWeight.Normal,
                 color = subColor,
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -617,6 +704,7 @@ private fun NavRailItem(
     section: NavSection,
     selected: Boolean,
     showBadge: Boolean = false,
+    labelAlphaState: State<Float>,
     focusRequester: FocusRequester,
     onClick: () -> Unit,
 ) {
@@ -660,32 +748,46 @@ private fun NavRailItem(
                 color = if (focused) Color.White.copy(alpha = 0.25f) else Color.Transparent,
                 shape = RailItemShape,
             )
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(start = 12.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(
-            imageVector = section.icon,
-            contentDescription = section.label,
-            tint = iconColor,
-            modifier = Modifier.size(21.dp),
-        )
-        Text(
-            text = section.label,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
-            color = textColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (showBadge) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .testTag("nav_settings_update_badge")
-                    .clip(CircleShape)
-                    .background(if (focused) Color.White else AniColors.AccentEmerald),
+        Box(
+            modifier = Modifier.size(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = section.icon,
+                contentDescription = section.label,
+                tint = iconColor,
+                modifier = Modifier.size(21.dp),
+            )
+            if (showBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(8.dp)
+                        .testTag("nav_settings_update_badge")
+                        .clip(CircleShape)
+                        .background(if (focused) Color.White else AniColors.AccentEmerald),
+                )
+            }
+        }
+        // Keep label always composed for test/accessibility lookup while smoothly fading in on expand
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .clipToBounds()
+                .padding(start = 12.dp, end = 12.dp)
+                .graphicsLayer { alpha = labelAlphaState.value },
+        ) {
+            Text(
+                text = section.label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (focused || selected) FontWeight.Bold else FontWeight.Medium,
+                color = textColor,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
