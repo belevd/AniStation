@@ -502,4 +502,88 @@ class TvMilestone190Test {
         assertEquals(1, cancelCount)
         assertEquals(1, playNowCount)
     }
+
+    @Test
+    fun detailsScreenEpisodeControls_updatesLiveCaptionAndShowsRangePluralization() {
+        val longTitle = AnimeItem(
+            id = "one-piece-controls",
+            providerId = "yummy",
+            title = "Ван-Пис",
+            posterUrl = "",
+            rating = 8.9,
+            year = 1999,
+            status = "Онгоинг",
+        )
+        val episodes120 = (1..120).map { n ->
+            EpisodeSource("ep_$n", n.toDouble(), n.toString(), playerName = "Kodik")
+        }
+        harness.primaryProvider.detailsById = mapOf(
+            "one-piece-controls" to AnimeDetails(
+                item = longTitle,
+                episodeGroups = listOf(
+                    EpisodeGroup(
+                        id = "shiza::kodik",
+                        translationName = "SHIZA Project",
+                        playerName = "Kodik",
+                        maxQualityHint = "1080p",
+                        episodes = episodes120,
+                    ),
+                    EpisodeGroup(
+                        id = "subs::kodik",
+                        translationName = "Субтитры",
+                        playerName = "Kodik",
+                        maxQualityHint = "1080p",
+                        episodes = episodes120,
+                    ),
+                ),
+            ),
+        )
+
+        val detailsState = DetailsScreenState()
+        composeRule.setContent {
+            AniStationTheme {
+                DetailsScreen(
+                    providerId = "yummy",
+                    animeId = "one-piece-controls",
+                    repository = harness.repository,
+                    savedState = detailsState,
+                    onBack = {},
+                    onPlay = {},
+                    onOpenAnime = { _, _ -> },
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("details_dubbing_button").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("details_range_button").fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithTag("details_jump_episode_button").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        fun currentCaption(): String = composeRule.onNodeWithTag("details_episode_controls_caption")
+            .fetchSemanticsNode().config[SemanticsProperties.Text]
+            .joinToString("") { it.text }
+
+        // Moving focus across Dubbing -> Range -> Jump icon updates the caption synchronously
+        composeRule.onNodeWithTag("details_dubbing_button").requestFocus()
+        composeRule.waitForIdle()
+        assertTrue(currentCaption().contains("Выбрать озвучку"))
+        assertTrue(currentCaption().contains("SHIZA Project"))
+        assertTrue(currentCaption().contains("2 озвучки"))
+
+        composeRule.onNodeWithTag("details_range_button").requestFocus()
+        composeRule.waitForIdle()
+        assertEquals("Диапазон серий • 1–50 (1 из 3)", currentCaption())
+
+        composeRule.onNodeWithTag("details_jump_episode_button").requestFocus()
+        composeRule.waitForIdle()
+        assertEquals("Перейти к серии по номеру или отметить просмотренными", currentCaption())
+
+        // Opening range picker dialog shows proper Russian pluralization ("3 группы • 120 сер.")
+        composeRule.onNodeWithTag("details_range_button").performClick()
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            composeRule.onAllNodesWithText("3 группы • 120 сер.").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("3 группы • 120 сер.").assertIsDisplayed()
+    }
 }

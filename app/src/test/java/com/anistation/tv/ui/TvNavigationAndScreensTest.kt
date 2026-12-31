@@ -26,9 +26,11 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -225,7 +227,7 @@ class TvNavigationAndScreensTest {
         }
 
         // Open Dubbing Picker Dialog via compact trigger button
-        composeRule.onNodeWithText("Озвучка:", substring = true).performClick()
+        composeRule.onNodeWithTag("details_dubbing_button").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithTag("dub_picker_row_1").fetchSemanticsNodes().isNotEmpty()
         }
@@ -233,18 +235,28 @@ class TvNavigationAndScreensTest {
 
         // Verify dubbing switched to "Субтитры"
         composeRule.waitUntil(timeoutMillis = 3_000) {
-            composeRule.onAllNodesWithText("Озвучка: Субтитры", substring = true).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("details_dubbing_button")
+                .fetchSemanticsNodes()
+                .any { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)
+                        ?.any { it.text.contains("Субтитры") } == true
+                }
         }
 
         // Open Episode Range Picker Dialog (120 episodes -> 1–50, 51–100, 101–120)
-        composeRule.onNodeWithText("Серии: 1–50", substring = true).performClick()
+        composeRule.onNodeWithTag("details_range_button").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithText("51–100", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onAllNodesWithText("51–100", substring = true).onFirst().performClick()
 
         composeRule.waitUntil(timeoutMillis = 3_000) {
-            composeRule.onAllNodesWithText("Серии: 51–100", substring = true).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("details_range_button")
+                .fetchSemanticsNodes()
+                .any { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)
+                        ?.any { it.text.contains("51–100") } == true
+                }
         }
 
         // Back from Details must return cleanly to Home without losing loaded sections
@@ -426,9 +438,14 @@ class TvNavigationAndScreensTest {
 
         // #26: Fresh DetailsScreen must automatically restore "Субтитры" instead of reverting to default group 0
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("Озвучка: Субтитры", substring = true).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("details_dubbing_button")
+                .fetchSemanticsNodes()
+                .any { node ->
+                    node.config.getOrNull(SemanticsProperties.Text)
+                        ?.any { it.text.contains("Субтитры") } == true
+                }
         }
-        composeRule.onNodeWithText("Озвучка: Субтитры", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("details_dubbing_button").assertIsDisplayed()
     }
 
     @Test
@@ -862,12 +879,14 @@ class TvNavigationAndScreensTest {
 
         // Wait for DetailsScreen to load and show smart unique count (4 merged dubbings from 9 raw sources)
         composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("Озвучка:", substring = true).fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("details_dubbing_button").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.onNodeWithText("(4)", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("details_episode_controls_caption")
+            .assertIsDisplayed()
+            .assertTextContains("4 озвучки", substring = true)
 
         // Open Dubbing & Player dialog
-        composeRule.onNodeWithText("Озвучка:", substring = true).performClick()
+        composeRule.onNodeWithTag("details_dubbing_button").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithTag("dub_filter_type_all").fetchSemanticsNodes().isNotEmpty()
         }

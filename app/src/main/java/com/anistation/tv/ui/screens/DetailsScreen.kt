@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -71,6 +73,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -166,6 +169,12 @@ private enum class DetailsHeroAction {
     MORE,
 }
 
+private enum class DetailsEpisodeControl {
+    DUBBING,
+    RANGE,
+    JUMP,
+}
+
 private fun pluralEpisodesRu(count: Int): String {
     val mod100 = count % 100
     val mod10 = count % 10
@@ -174,6 +183,28 @@ private fun pluralEpisodesRu(count: Int): String {
         mod10 == 1 -> "серию"
         mod10 in 2..4 -> "серии"
         else -> "серий"
+    }
+}
+
+private fun pluralDubbingsRu(count: Int): String {
+    val mod100 = count % 100
+    val mod10 = count % 10
+    return when {
+        mod100 in 11..14 -> "озвучек"
+        mod10 == 1 -> "озвучка"
+        mod10 in 2..4 -> "озвучки"
+        else -> "озвучек"
+    }
+}
+
+private fun pluralGroupsRu(count: Int): String {
+    val mod100 = count % 100
+    val mod10 = count % 10
+    return when {
+        mod100 in 11..14 -> "групп"
+        mod10 == 1 -> "группа"
+        mod10 in 2..4 -> "группы"
+        else -> "групп"
     }
 }
 
@@ -235,6 +266,8 @@ fun DetailsScreen(
     var pendingFocusTarget by remember(savedState) { mutableStateOf<Pair<DetailsFocusTarget, Int>?>(null) }
     var focusedHeroAction by remember(providerId, animeId) { mutableStateOf<DetailsHeroAction?>(null) }
     var isActionRowFocused by remember(providerId, animeId) { mutableStateOf(false) }
+    var focusedEpisodeControl by remember(providerId, animeId) { mutableStateOf<DetailsEpisodeControl?>(null) }
+    var isEpisodeControlBarFocused by remember(providerId, animeId) { mutableStateOf(false) }
 
     val retryFocusRequester = remember(savedState) { FocusRequester() }
     val primaryCtaFocusRequester = remember(savedState) { FocusRequester() }
@@ -749,7 +782,7 @@ fun DetailsScreen(
                 state = savedState.listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = AniSpacing.ScreenHorizontal, vertical = AniSpacing.ScreenTop),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // Compact non-focusable top metadata strip (hardware Back button returns cleanly without stealing initial focus)
                 item(key = "top_nav") {
@@ -1024,131 +1057,224 @@ fun DetailsScreen(
                     }
                 }
 
-                // Compact 3-button TV Control Panel directly above the episode grid (zero horizontal scrolling!)
+                // Frameless cinematic episodes header + glass control bar directly above the episode grid
                 if (groups.isNotEmpty() && activeGroup != null) {
                     item(key = "episode_control_panel") {
+                        val smartDubbingCount = remember(groups) {
+                            DubbingPickerLogic.buildPickerEntries(groups).size
+                        }
+                        val dubbingDisplayTitle = remember(activeGroup) {
+                            activeGroup.translationName.trim().ifBlank { activeGroup.displayLabel }
+                        }
+                        val qualityBadge = activeGroup.maxQualityHint?.trim()?.takeIf { it.isNotEmpty() }
+                        val isQualityFullHd = qualityBadge?.let {
+                            it.contains("1080") || it.contains("1440") || it.contains("2160") || it.contains("4K", ignoreCase = true)
+                        } == true
+                        val watchedFraction = if (episodes.isNotEmpty()) {
+                            (watchedCount.toFloat() / episodes.size.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        val allWatched = episodes.isNotEmpty() && watchedCount >= episodes.size
+
+                        val idleMetaSummary = remember(activeGroup, smartDubbingCount, chunks.size, safeChunkIdx) {
+                            buildList {
+                                activeGroup.playerName
+                                    .trim()
+                                    .takeIf { it.isNotEmpty() && !dubbingDisplayTitle.contains(it, ignoreCase = true) }
+                                    ?.let { add("Плеер: $it") }
+                                if (smartDubbingCount > 1) {
+                                    add("$smartDubbingCount ${pluralDubbingsRu(smartDubbingCount)}")
+                                }
+                                if (chunks.size > 1) {
+                                    add("группа ${safeChunkIdx + 1} из ${chunks.size}")
+                                }
+                            }.joinToString(" • ")
+                        }
+                        val episodeCaptionText = when (if (isEpisodeControlBarFocused) focusedEpisodeControl else null) {
+                            DetailsEpisodeControl.DUBBING -> {
+                                val countSuffix = if (smartDubbingCount > 1) {
+                                    " • доступно $smartDubbingCount ${pluralDubbingsRu(smartDubbingCount)}"
+                                } else {
+                                    ""
+                                }
+                                "Выбрать озвучку • ${activeGroup.displayLabelWithQuality}$countSuffix"
+                            }
+                            DetailsEpisodeControl.RANGE ->
+                                "Диапазон серий • $activeFirstNum–$activeLastNum (${safeChunkIdx + 1} из ${chunks.size})"
+                            DetailsEpisodeControl.JUMP ->
+                                "Перейти к серии по номеру или отметить просмотренными"
+                            null -> idleMetaSummary.ifBlank { "Выберите серию для просмотра" }
+                        }
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(AniColors.BgSurface.copy(alpha = 0.90f))
-                                .border(1.dp, AniColors.BorderSubtle, RoundedCornerShape(18.dp))
-                                .padding(horizontal = 20.dp, vertical = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                                .padding(top = 12.dp, bottom = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            colorStops = arrayOf(
+                                                0.0f to Color.White.copy(alpha = 0.14f),
+                                                0.55f to Color.White.copy(alpha = 0.06f),
+                                                1.0f to Color.Transparent,
+                                            ),
+                                        ),
+                                    ),
+                            )
+
+                            Spacer(Modifier.height(6.dp))
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                                // Left: Section title + quiet inline progress indicator
+                                Row(
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Text(
                                         text = "Серии",
                                         style = MaterialTheme.typography.headlineSmall,
+                                        maxLines = 1,
                                     )
-                                    val summaryParts = buildList {
-                                        add(activeGroup.displayLabel)
-                                        if (chunks.size > 1) {
-                                            add("Диапазон $activeFirstNum–$activeLastNum")
+                                    if (episodes.isNotEmpty()) {
+                                        when {
+                                            allWatched -> {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.CheckCircle,
+                                                        contentDescription = null,
+                                                        tint = AniColors.AccentEmerald,
+                                                        modifier = Modifier.size(15.dp),
+                                                    )
+                                                    Text(
+                                                        text = "Все ${episodes.size}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = AniColors.AccentEmerald,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                }
+                                            }
+                                            watchedCount > 0 -> {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Text(
+                                                        text = "$watchedCount из ${episodes.size}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = AniColors.TextSecondary,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .width(52.dp)
+                                                            .height(3.dp)
+                                                            .clip(RoundedCornerShape(999.dp))
+                                                            .background(Color(0x28FFFFFF)),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth(watchedFraction)
+                                                                .height(3.dp)
+                                                                .background(AniColors.AccentCoral),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            else -> {
+                                                Text(
+                                                    text = "${episodes.size} сер.",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = AniColors.TextMuted,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
                                         }
                                     }
-                                    Text(
-                                        text = summaryParts.joinToString(" • "),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = AniColors.TextSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
                                 }
 
-                                if (episodes.isNotEmpty()) {
-                                    Spacer(Modifier.width(16.dp))
-                                    val allWatched = watchedCount >= episodes.size
-                                    Row(
+                                Spacer(Modifier.width(16.dp))
+
+                                // Right: Glass selector pills + icon-only Quick Jump trigger
+                                Row(
+                                    modifier = Modifier.onFocusChanged { state ->
+                                        isEpisodeControlBarFocused = state.hasFocus
+                                    },
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    DetailsControlPill(
+                                        text = dubbingDisplayTitle,
+                                        icon = Icons.Rounded.RecordVoiceOver,
+                                        badge = qualityBadge,
+                                        badgeHighlight = isQualityFullHd,
+                                        showDropdownArrow = smartDubbingCount > 1 || groups.size > 1,
+                                        selected = showDubbingDialog,
+                                        onFocused = { focusedEpisodeControl = DetailsEpisodeControl.DUBBING },
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(
-                                                if (allWatched) AniColors.AccentEmerald.copy(alpha = 0.16f)
-                                                else AniColors.BgCard,
-                                            )
-                                            .border(
-                                                width = 1.dp,
-                                                color = when {
-                                                    allWatched -> AniColors.AccentEmerald.copy(alpha = 0.6f)
-                                                    watchedCount > 0 -> AniColors.AccentCyan.copy(alpha = 0.45f)
-                                                    else -> AniColors.BorderSubtle
-                                                },
-                                                shape = RoundedCornerShape(10.dp),
-                                            )
-                                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        if (allWatched) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.CheckCircle,
-                                                contentDescription = null,
-                                                tint = AniColors.AccentEmerald,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                        }
-                                        Text(
-                                            text = "Просмотрено: $watchedCount из ${episodes.size}",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = when {
-                                                allWatched -> AniColors.AccentEmerald
-                                                watchedCount > 0 -> AniColors.AccentCyan
-                                                else -> AniColors.TextSecondary
+                                            .widthIn(max = 320.dp)
+                                            .focusRequester(dubButtonFocusRequester)
+                                            .testTag("details_dubbing_button"),
+                                        onClick = { showDubbingDialog = true },
+                                    )
+                                    if (chunks.size > 1) {
+                                        DetailsControlPill(
+                                            text = "$activeFirstNum–$activeLastNum",
+                                            icon = Icons.Rounded.ViewModule,
+                                            showDropdownArrow = true,
+                                            selected = showRangeDialog,
+                                            onFocused = { focusedEpisodeControl = DetailsEpisodeControl.RANGE },
+                                            modifier = Modifier
+                                                .focusRequester(rangeButtonFocusRequester)
+                                                .testTag("details_range_button"),
+                                            onClick = { showRangeDialog = true },
+                                        )
+                                    }
+                                    if (episodes.size > 1) {
+                                        TvIconActionButton(
+                                            icon = Icons.Rounded.Dialpad,
+                                            contentDescription = "Перейти к серии",
+                                            selected = showJumpDialog,
+                                            size = 40.dp,
+                                            iconSize = 18.dp,
+                                            onFocused = { focusedEpisodeControl = DetailsEpisodeControl.JUMP },
+                                            modifier = Modifier
+                                                .focusRequester(jumpButtonFocusRequester)
+                                                .testTag("details_jump_episode_button"),
+                                            onClick = {
+                                                jumpInput = ""
+                                                showJumpDialog = true
                                             },
-                                            maxLines = 1,
                                         )
                                     }
                                 }
                             }
 
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                val smartDubbingCount = remember(groups) {
-                                    DubbingPickerLogic.buildPickerEntries(groups).size
-                                }
-                                TvActionButton(
-                                    text = "Озвучка: ${activeGroup.displayLabelWithQuality} ($smartDubbingCount)",
-                                    icon = Icons.Rounded.RecordVoiceOver,
-                                    selected = showDubbingDialog,
-                                    modifier = Modifier
-                                        .widthIn(max = 480.dp)
-                                        .focusRequester(dubButtonFocusRequester),
-                                    onClick = { showDubbingDialog = true },
-                                )
-                                if (chunks.size > 1) {
-                                    TvActionButton(
-                                        text = "Серии: $activeFirstNum–$activeLastNum (${chunks.size})",
-                                        icon = Icons.Rounded.ViewModule,
-                                        selected = showRangeDialog,
-                                        modifier = Modifier.focusRequester(rangeButtonFocusRequester),
-                                        onClick = { showRangeDialog = true },
-                                    )
-                                }
-                                if (episodes.size > 1) {
-                                    TvActionButton(
-                                        text = "К серии №...",
-                                        icon = Icons.Rounded.Dialpad,
-                                        selected = showJumpDialog,
-                                        modifier = Modifier
-                                            .focusRequester(jumpButtonFocusRequester)
-                                            .testTag("details_jump_episode_button"),
-                                        onClick = {
-                                            jumpInput = ""
-                                            showJumpDialog = true
-                                        },
-                                    )
-                                }
-                            }
+                            Text(
+                                text = episodeCaptionText,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = if (isEpisodeControlBarFocused) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isEpisodeControlBarFocused) AniColors.FocusCoralEnd else AniColors.TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("details_episode_controls_caption"),
+                            )
                         }
                     }
                 }
@@ -1221,7 +1347,10 @@ fun DetailsScreen(
                 // Viewing Order & Related Anime
                 if (relatedItems.isNotEmpty()) {
                     item(key = "related_anime") {
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Column(
+                            modifier = Modifier.padding(top = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
                             Text(
                                 text = "Порядок просмотра и связанные",
                                 style = MaterialTheme.typography.headlineSmall,
@@ -1247,7 +1376,10 @@ fun DetailsScreen(
                 // Similar / Recommended Anime
                 if (recommendedItems.isNotEmpty()) {
                     item(key = "recommendations") {
-                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Column(
+                            modifier = Modifier.padding(top = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
                             Text(
                                 text = "Похожие аниме",
                                 style = MaterialTheme.typography.headlineSmall,
@@ -2006,7 +2138,7 @@ private fun EpisodeRangePickerDialog(
                         )
                     }
                     Text(
-                        text = "${chunks.size} групп • $totalEpisodes сер.",
+                        text = "${chunks.size} ${pluralGroupsRu(chunks.size)} • $totalEpisodes сер.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = AniColors.TextMuted,
                     )
@@ -2105,28 +2237,32 @@ private fun EpisodeRangeTile(
     val fraction = if (totalCount > 0) (watchedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) else 0f
 
     val idleBg = when {
-        isSelected -> AniColors.GlassSurfaceSelected
-        isCompleted -> Color(0xFF152328)
+        isSelected || containsLastWatched -> AniColors.GlassSurfaceSelected
+        isCompleted -> AniColors.GlassSurfaceMuted
         else -> AniColors.GlassSurface
     }
     val borderColor = when {
         focused -> Color.White.copy(alpha = 0.28f)
-        isSelected -> AniColors.GlassBorderSelected
-        isCompleted -> AniColors.AccentEmerald.copy(alpha = 0.35f)
+        isSelected || containsLastWatched -> AniColors.GlassBorderSelected
+        isCompleted -> Color(0x12FFFFFF)
         else -> AniColors.GlassBorder
     }
-    val titleColor = Color.White
+    val titleColor = when {
+        focused -> Color.White
+        isCompleted -> Color.White.copy(alpha = 0.72f)
+        else -> Color.White
+    }
     val baseStatus = when {
-        isCompleted -> "$watchedCount/$totalCount ✓"
-        containsLastWatched -> "$watchedCount/$totalCount · тек."
+        isCompleted -> "Просмотрено"
+        containsLastWatched -> "$watchedCount/$totalCount · сейчас"
         else -> "$watchedCount/$totalCount"
     }
     val statusColor = when {
         focused -> Color.White.copy(alpha = 0.90f)
         isCompleted -> AniColors.AccentEmerald
         containsLastWatched -> AniColors.FocusCoralEnd
-        watchedCount > 0 -> AniColors.AccentCyan
-        else -> AniColors.TextSecondary
+        watchedCount > 0 -> AniColors.TextSecondary
+        else -> AniColors.TextMuted
     }
 
     Column(
@@ -2150,14 +2286,36 @@ private fun EpisodeRangeTile(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Text(
-            text = label,
-            fontSize = 15.sp,
-            fontWeight = FontWeight.Bold,
-            color = titleColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (isCompleted) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = "Просмотрено",
+                    tint = if (focused) Color.White else AniColors.AccentEmerald,
+                    modifier = Modifier.size(15.dp),
+                )
+            } else if (containsLastWatched) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "Текущий диапазон",
+                    tint = if (focused) Color.White else AniColors.FocusCoralEnd,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2188,7 +2346,7 @@ private fun EpisodeRangeTile(
                 .fillMaxWidth()
                 .height(3.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(if (focused) Color(0x40FFFFFF) else Color(0x26FFFFFF)),
+                .background(if (focused) Color(0x40FFFFFF) else Color(0x22FFFFFF)),
         ) {
             if (fraction > 0f) {
                 Box(
@@ -2198,9 +2356,8 @@ private fun EpisodeRangeTile(
                         .background(
                             when {
                                 focused -> Color.White
-                                isCompleted -> AniColors.AccentEmerald
-                                containsLastWatched -> AniColors.AccentCoral
-                                else -> AniColors.AccentCyan
+                                isCompleted -> AniColors.AccentEmerald.copy(alpha = 0.65f)
+                                else -> AniColors.AccentCoral
                             },
                         ),
                 )
@@ -2357,13 +2514,13 @@ private fun QuickJumpEpisodeOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(AniColors.BgObsidian)
+                        .background(AniColors.GlassSurfaceMuted)
                         .border(
                             width = 1.dp,
-                            color = if (matchedEpisode != null) AniColors.AccentCyan.copy(alpha = 0.6f) else AniColors.BorderSubtle,
+                            color = if (matchedEpisode != null) AniColors.GlassBorderSelected else AniColors.GlassBorder,
                             shape = RoundedCornerShape(16.dp),
                         )
-                        .padding(horizontal = 18.dp, vertical = 8.dp),
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
@@ -2425,8 +2582,9 @@ private fun QuickJumpEpisodeOverlay(
                                 } else {
                                     Modifier.weight(1f)
                                 }.testTag("jump_key_$key")
-                                TvActionButton(
-                                    text = key,
+                                JumpKeypadKey(
+                                    label = key,
+                                    isAction = key == "⌫" || key == "C",
                                     modifier = keyModifier,
                                     onClick = {
                                         when (key) {
@@ -2787,6 +2945,177 @@ private fun FullDescriptionDialog(
 }
 
 @Composable
+private fun DetailsControlPill(
+    text: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badge: String? = null,
+    badgeHighlight: Boolean = false,
+    showDropdownArrow: Boolean = true,
+    selected: Boolean = false,
+    onFocused: (() -> Unit)? = null,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (focused) 1.05f else 1f,
+        animationSpec = tween(130),
+        label = "detailsPillScale",
+    )
+
+    val latestOnFocused by rememberUpdatedState(onFocused)
+    val wasFocusedRef = remember { BooleanArray(1) }
+
+    val pillShape = RoundedCornerShape(999.dp)
+    val idleBg = if (selected) AniColors.GlassSurfaceSelected else AniColors.GlassSurface
+    val borderColor = when {
+        focused -> Color.White.copy(alpha = 0.28f)
+        selected -> AniColors.GlassBorderSelected
+        else -> AniColors.GlassBorder
+    }
+
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .then(
+                if (onFocused != null) {
+                    Modifier.onFocusChanged { state ->
+                        val isNowFocused = state.isFocused
+                        if (isNowFocused && !wasFocusedRef[0]) {
+                            latestOnFocused?.invoke()
+                        }
+                        wasFocusedRef[0] = isNowFocused
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(pillShape)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, pillShape)
+                } else {
+                    Modifier.background(idleBg, pillShape)
+                },
+            )
+            .border(1.5.dp, borderColor, pillShape)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (focused) Color.White else Color(0xFFCBD5E1),
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (focused) FontWeight.Bold else FontWeight.SemiBold,
+                color = if (focused) Color.White else AniColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (!badge.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(
+                            when {
+                                focused -> Color(0x3D090B12)
+                                badgeHighlight -> AniColors.AccentEmerald.copy(alpha = 0.16f)
+                                else -> Color(0x22FFFFFF)
+                            },
+                        )
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = badge,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = when {
+                            focused -> Color.White
+                            badgeHighlight -> AniColors.AccentEmerald
+                            else -> AniColors.TextSecondary
+                        },
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            if (showDropdownArrow) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = if (focused) Color.White else AniColors.TextSecondary,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun JumpKeypadKey(
+    label: String,
+    isAction: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scaleState = animateFloatAsState(
+        targetValue = if (focused) 1.05f else 1f,
+        animationSpec = tween(110),
+        label = "jumpKeyScale",
+    )
+    val keyShape = RoundedCornerShape(12.dp)
+    val idleBg = if (isAction) AniColors.GlassSurfaceMuted else AniColors.GlassSurface
+    val borderColor = if (focused) Color.White.copy(alpha = 0.30f) else AniColors.GlassBorder
+
+    Box(
+        modifier = modifier
+            .height(42.dp)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
+            .clip(keyShape)
+            .then(
+                if (focused) {
+                    Modifier.background(AniColors.FocusCoralBrush, keyShape)
+                } else {
+                    Modifier.background(idleBg, keyShape)
+                },
+            )
+            .border(1.dp, borderColor, keyShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            fontSize = if (isAction) 15.sp else 17.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (focused) Color.White else if (isAction) AniColors.TextSecondary else Color.White,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun EpisodeGridCard(
     episode: EpisodeSource,
     progress: EpisodeProgressEntity?,
@@ -2808,21 +3137,27 @@ private fun EpisodeGridCard(
     }
 
     val isWatched = progress?.isWatched == true
+    val isInProgress = progress != null && progress.positionMs > 5_000L && !isWatched
+    val isCurrentActive = isLastWatched && !isWatched
     val badgeLabel = EpisodeMetadataEnricher.formatBadgeLabel(episodeTag)
     val badgeColor = if (episodeTag.isFiller) AniColors.AccentGold else AniColors.AccentCyan
+    val cardShape = RoundedCornerShape(14.dp)
+
     val idleBg = when {
-        isLastWatched -> AniColors.GlassSurfaceSelected
-        isWatched -> Color(0xFF142227)
+        isCurrentActive -> AniColors.GlassSurfaceSelected
+        isWatched -> AniColors.GlassSurfaceMuted
         else -> AniColors.GlassSurface
     }
-    val textColor = Color.White
     val borderColor = when {
-        focused -> Color.White.copy(alpha = 0.28f)
-        isLastWatched -> AniColors.GlassBorderSelected
-        isWatched -> AniColors.AccentEmerald.copy(alpha = 0.35f)
-        episodeTag.isFiller -> AniColors.AccentGold.copy(alpha = 0.35f)
-        episodeTag.isRecap -> AniColors.AccentCyan.copy(alpha = 0.35f)
+        focused -> Color.White.copy(alpha = 0.30f)
+        isCurrentActive -> AniColors.GlassBorderSelected
+        isWatched -> Color(0x12FFFFFF)
         else -> AniColors.GlassBorder
+    }
+    val primaryTextColor = when {
+        focused -> Color.White
+        isWatched -> Color.White.copy(alpha = 0.58f)
+        else -> Color.White
     }
     val focusModifier = if (focusRequester != null) {
         Modifier.focusRequester(focusRequester)
@@ -2839,71 +3174,136 @@ private fun EpisodeGridCard(
                 scaleX = s
                 scaleY = s
             }
-            .clip(RoundedCornerShape(12.dp))
+            .clip(cardShape)
             .then(
                 if (focused) {
-                    Modifier.background(AniColors.FocusCoralBrush, RoundedCornerShape(12.dp))
+                    Modifier.background(AniColors.FocusCoralBrush, cardShape)
                 } else {
-                    Modifier.background(idleBg, RoundedCornerShape(12.dp))
+                    Modifier.background(idleBg, cardShape)
                 },
             )
-            .border(1.5.dp, borderColor, RoundedCornerShape(12.dp))
+            .border(1.5.dp, borderColor, cardShape)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = "Серия ${episode.numberLabel}",
-                fontWeight = FontWeight.Bold,
-                fontSize = 15.sp,
-                color = textColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            if (isWatched || isLastWatched) {
-                Spacer(Modifier.width(6.dp))
-                if (isWatched) {
+            val isNumericLabel = episode.numberLabel.length <= 5 && episode.numberLabel.any { it.isDigit() }
+            if (isNumericLabel) {
+                Row(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = episode.numberLabel,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 20.sp,
+                        lineHeight = 22.sp,
+                        letterSpacing = (-0.5).sp,
+                        color = primaryTextColor,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "серия",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = when {
+                            focused -> Color.White.copy(alpha = 0.82f)
+                            isWatched -> AniColors.TextMuted.copy(alpha = 0.72f)
+                            else -> AniColors.TextSecondary
+                        },
+                        maxLines = 1,
+                        modifier = Modifier.padding(bottom = 2.dp),
+                    )
+                }
+            } else {
+                Text(
+                    text = episode.numberLabel,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    color = primaryTextColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+
+            Spacer(Modifier.width(6.dp))
+            when {
+                isCurrentActive -> {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (focused) Color(0x38FFFFFF) else AniColors.AccentCoralSoft)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = "Текущая серия",
+                            tint = if (focused) Color.White else AniColors.FocusCoralEnd,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        Text(
+                            text = "Сейчас",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (focused) Color.White else AniColors.FocusCoralEnd,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+                isWatched -> {
                     Icon(
                         imageVector = Icons.Rounded.CheckCircle,
                         contentDescription = "Просмотрено",
                         tint = if (focused) Color.White else AniColors.AccentEmerald,
                         modifier = Modifier.size(16.dp),
                     )
-                } else {
+                }
+                focused -> {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Текущая серия",
-                        tint = if (focused) Color.White else AniColors.FocusCoralEnd,
-                        modifier = Modifier.size(16.dp),
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
         }
 
         val subtitle = when {
-            !episode.title.isNullOrBlank() && progress != null && progress.positionMs > 5_000L && !isWatched ->
-                "${formatTimeMs(progress.positionMs)} · ${episode.title}"
+            !episode.title.isNullOrBlank() && isInProgress ->
+                "${formatTimeMs(progress!!.positionMs)} · ${episode.title}"
             !episode.title.isNullOrBlank() -> episode.title
-            progress != null && progress.positionMs > 5_000L && !isWatched -> "Остановлено: ${formatTimeMs(progress.positionMs)}"
-            episode.durationSec != null -> "${episode.durationSec / 60} мин"
-            else -> episode.playerName
+            isInProgress -> "Пауза · ${formatTimeMs(progress!!.positionMs)}"
+            episode.durationSec != null && episode.durationSec > 0 -> "${(episode.durationSec / 60).coerceAtLeast(1)} мин"
+            isWatched -> "Просмотрено"
+            else -> ""
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(6.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 18.dp),
+                .heightIn(min = 17.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = subtitle,
-                fontSize = 11.sp,
-                color = if (focused) Color.White.copy(alpha = 0.88f) else AniColors.TextSecondary,
+                fontSize = 11.5.sp,
+                color = when {
+                    focused -> Color.White.copy(alpha = 0.88f)
+                    isWatched -> AniColors.TextMuted.copy(alpha = 0.78f)
+                    else -> AniColors.TextSecondary
+                },
                 minLines = 1,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -2919,7 +3319,7 @@ private fun EpisodeGridCard(
                         )
                         .border(
                             width = 1.dp,
-                            color = if (focused) Color(0x66FFFFFF) else badgeColor.copy(alpha = 0.55f),
+                            color = if (focused) Color(0x66FFFFFF) else badgeColor.copy(alpha = 0.50f),
                             shape = RoundedCornerShape(6.dp),
                         )
                         .padding(horizontal = 6.dp, vertical = 1.dp),
@@ -2936,7 +3336,12 @@ private fun EpisodeGridCard(
         }
 
         Spacer(Modifier.height(8.dp))
-        val hasProgressBar = progress != null && progress.progressFraction > 0.02f
+        val progressFraction = when {
+            isWatched -> 1f
+            progress != null && progress.progressFraction > 0.02f -> progress.progressFraction.coerceIn(0.04f, 1f)
+            else -> 0f
+        }
+        val hasProgressBar = progressFraction > 0f
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2946,19 +3351,19 @@ private fun EpisodeGridCard(
                     when {
                         !hasProgressBar -> Color.Transparent
                         focused -> Color(0x40FFFFFF)
-                        else -> Color(0x2EFFFFFF)
+                        else -> Color(0x22FFFFFF)
                     },
                 ),
         ) {
             if (hasProgressBar) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(progress!!.progressFraction)
+                        .fillMaxWidth(progressFraction)
                         .height(3.dp)
                         .background(
                             when {
-                                focused -> Color.White
-                                isWatched -> AniColors.AccentEmerald
+                                focused -> Color.White.copy(alpha = if (isWatched) 0.85f else 1f)
+                                isWatched -> AniColors.AccentEmerald.copy(alpha = 0.55f)
                                 else -> AniColors.AccentCoral
                             },
                         ),
