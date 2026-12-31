@@ -3,6 +3,7 @@ package com.anistation.tv
 import android.app.SearchManager
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -95,6 +96,10 @@ import com.anistation.tv.ui.screens.DetailsScreen
 import com.anistation.tv.ui.screens.HomeScreen
 import com.anistation.tv.ui.screens.LibraryScreen
 import com.anistation.tv.ui.screens.ScheduleScreen
+import com.anistation.tv.ui.screens.ScreensaverLogic
+import com.anistation.tv.ui.screens.ScreensaverOverlay
+import com.anistation.tv.ui.screens.ScreensaverSlide
+import com.anistation.tv.ui.screens.ScreensaverSourceMode
 import com.anistation.tv.ui.screens.SearchScreen
 import com.anistation.tv.ui.theme.AniColors
 import com.anistation.tv.ui.theme.AniStationTheme
@@ -102,6 +107,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -131,6 +137,8 @@ internal data class AnimeRoute(val providerId: String, val animeId: String)
 class MainActivity : ComponentActivity() {
     private val pendingDeepLink = MutableStateFlow<AnimeRoute?>(null)
     private val pendingSearchQuery = MutableStateFlow<String?>(null)
+    private val userActivitySeq = MutableStateFlow(0L)
+    private val hasActivityWindowFocus = MutableStateFlow(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -146,8 +154,31 @@ class MainActivity : ComponentActivity() {
                     onConsumeDeepLink = { pendingDeepLink.value = null },
                     searchQueryFlow = pendingSearchQuery.asStateFlow(),
                     onConsumeSearchQuery = { pendingSearchQuery.value = null },
+                    userActivitySeqFlow = userActivitySeq.asStateFlow(),
+                    onRecordUserActivity = { userActivitySeq.value += 1L },
+                    hasWindowFocusFlow = hasActivityWindowFocus.asStateFlow(),
                 )
             }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            userActivitySeq.value += 1L
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        userActivitySeq.value += 1L
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        hasActivityWindowFocus.value = hasFocus
+        if (hasFocus) {
+            userActivitySeq.value += 1L
         }
     }
 
@@ -188,11 +219,21 @@ internal fun AniStationRoot(
     onConsumeDeepLink: () -> Unit,
     searchQueryFlow: StateFlow<String?> = remember { MutableStateFlow(null) },
     onConsumeSearchQuery: () -> Unit = {},
+    userActivitySeqFlow: StateFlow<Long> = remember { MutableStateFlow(0L) },
+    onRecordUserActivity: () -> Unit = {},
+    hasWindowFocusFlow: StateFlow<Boolean> = remember { MutableStateFlow(true) },
+    screensaverIdleTimeoutOverrideMs: Long? = null,
 ) {
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
     val pendingDeepLink by deepLinkFlow.collectAsState()
     val pendingSearchQuery by searchQueryFlow.collectAsState()
+    val userActivitySeq by userActivitySeqFlow.collectAsState()
+    val hasWindowFocus by hasWindowFocusFlow.collectAsState()
     var externalSearchQuery by remember { mutableStateOf("") }
+    var isAppResumed by remember { mutableStateOf(true) }
+    var isScreensaverActive by remember { mutableStateOf(false) }
+    var screensaverSlides by remember { mutableStateOf<List<ScreensaverSlide>>(emptyList()) }
+    var isPreparingScreensaver by remember { mutableStateOf(false) }
     val availableUpdate = remember(settings.cachedUpdateJson) {
         settings.cachedAvailableUpdate(BuildConfig.VERSION_NAME)
     }
@@ -200,6 +241,25 @@ internal fun AniStationRoot(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val updateCheckScope = rememberCoroutineScope()
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppResumed = true
+                    onRecordUserActivity()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isAppResumed = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(settings.autoCheckUpdates) {
         if (!settings.autoCheckUpdates) return@LaunchedEffect
@@ -287,6 +347,7 @@ internal fun AniStationRoot(
 
     LaunchedEffect(pendingDeepLink) {
         val route = pendingDeepLink ?: return@LaunchedEffect
+        isScreensaverActive = false
         activePlayback = null
         openAnime(route.providerId, route.animeId)
         onConsumeDeepLink()
@@ -294,6 +355,7 @@ internal fun AniStationRoot(
 
     LaunchedEffect(pendingSearchQuery) {
         val query = pendingSearchQuery?.trim()?.takeIf { it.isNotEmpty() } ?: return@LaunchedEffect
+        isScreensaverActive = false
         activePlayback = null
         animeBackStack.clear()
         externalSearchQuery = query
@@ -303,13 +365,107 @@ internal fun AniStationRoot(
 
     val playback = activePlayback
     val animeRoute = animeBackStack.lastOrNull()
+    val isSettingsActive = animeRoute == null && activeNav == NavSection.SETTINGS
 
-    BackHandler(enabled = playback == null && animeRoute == null && activeNav != NavSection.HOME) {
+    suspend fun prepareAndShowScreensaver(forcePreview: Boolean) {
+        if (isPreparingScreensaver) return
+        val activitySnapshot = userActivitySeqFlow.value
+        isPreparingScreensaver = true
+        try {
+            val sections = navState.home.sections.ifEmpty {
+                runCatching { repository.loadUnifiedHomeSections() }.getOrDefault(emptyList())
+            }
+            val recommendations = navState.home.cachedRecommendations.ifEmpty {
+                runCatching { repository.recommendationsFlow.first() }.getOrDefault(emptyList())
+            }
+            val continueWatching = navState.home.cachedContinueWatching.ifEmpty {
+                runCatching { repository.continueWatchingFlow.first() }.getOrDefault(emptyList())
+            }
+            val allWatchStates = runCatching { repository.allWatchStatesFlow.first() }.getOrDefault(emptyList())
+            val allLibrary = runCatching { repository.allLibraryFlow.first() }.getOrDefault(emptyList())
+            val canonicalMap = runCatching { repository.canonicalByProviderKeyFlow.first() }.getOrDefault(emptyMap())
+            val mode = ScreensaverSourceMode.fromStored(settings.screensaverSourceMode)
+
+            // Build preliminary pool to know which items need 16:9 screenshot enrichment
+            val preliminary = ScreensaverLogic.buildSlidePool(
+                mode = mode,
+                sections = sections,
+                recommendations = recommendations,
+                continueWatching = continueWatching,
+                allWatchStates = allWatchStates,
+                allLibrary = allLibrary,
+                canonicalByProviderKey = canonicalMap,
+                maxSlides = 30,
+            )
+            val extraScreenshots = runCatching {
+                repository.fetchScreensaverScreenshots(
+                    items = preliminary.map { it.item },
+                    canonicalByProviderKey = canonicalMap,
+                )
+            }.getOrDefault(emptyMap())
+
+            if (!forcePreview) {
+                val stillEligible = userActivitySeqFlow.value == activitySnapshot &&
+                    ScreensaverLogic.shouldRunIdleTimer(
+                        timeoutMinutes = settings.screensaverTimeoutMinutes,
+                        isAppResumed = isAppResumed,
+                        hasWindowFocus = hasWindowFocusFlow.value,
+                        isScreensaverActive = isScreensaverActive,
+                        isPlayerActive = activePlayback != null,
+                        isSettingsActive = animeBackStack.lastOrNull() == null && activeNav == NavSection.SETTINGS,
+                    )
+                if (!stillEligible) return
+            }
+
+            val enrichedSlides = ScreensaverLogic.buildSlidePool(
+                mode = mode,
+                sections = sections,
+                recommendations = recommendations,
+                continueWatching = continueWatching,
+                allWatchStates = allWatchStates,
+                allLibrary = allLibrary,
+                canonicalByProviderKey = canonicalMap,
+                extraScreenshotsByKey = extraScreenshots,
+            )
+            screensaverSlides = enrichedSlides
+            isScreensaverActive = true
+        } finally {
+            isPreparingScreensaver = false
+        }
+    }
+
+    LaunchedEffect(
+        userActivitySeq,
+        settings.screensaverTimeoutMinutes,
+        isAppResumed,
+        hasWindowFocus,
+        isScreensaverActive,
+        playback != null,
+        isSettingsActive,
+        screensaverIdleTimeoutOverrideMs,
+    ) {
+        val eligible = ScreensaverLogic.shouldRunIdleTimer(
+            timeoutMinutes = settings.screensaverTimeoutMinutes,
+            isAppResumed = isAppResumed,
+            hasWindowFocus = hasWindowFocus,
+            isScreensaverActive = isScreensaverActive,
+            isPlayerActive = playback != null,
+            isSettingsActive = isSettingsActive,
+        )
+        if (!eligible) return@LaunchedEffect
+
+        val delayMs = screensaverIdleTimeoutOverrideMs
+            ?: (ScreensaverLogic.sanitizeTimeoutMinutes(settings.screensaverTimeoutMinutes) * 60_000L)
+        delay(delayMs.coerceAtLeast(100L))
+        prepareAndShowScreensaver(forcePreview = false)
+    }
+
+    BackHandler(enabled = !isScreensaverActive && playback == null && animeRoute == null && activeNav != NavSection.HOME) {
         activeNav = NavSection.HOME
     }
 
     BackHandler(
-        enabled = playback == null && animeRoute == null && activeNav == NavSection.HOME && !isRailFocused,
+        enabled = !isScreensaverActive && playback == null && animeRoute == null && activeNav == NavSection.HOME && !isRailFocused,
     ) {
         runCatching { railRequesters[NavSection.HOME]?.requestFocus() }
     }
@@ -322,7 +478,26 @@ internal fun AniStationRoot(
             AnimePlayerScreen(
                 request = playback,
                 repository = repository,
-                onClose = { activePlayback = null },
+                onClose = {
+                    activePlayback = null
+                    onRecordUserActivity()
+                },
+            )
+        }
+
+        isScreensaverActive -> {
+            ScreensaverOverlay(
+                slides = screensaverSlides,
+                showClock = settings.screensaverShowClock,
+                onOpenAnime = { providerId, animeId ->
+                    isScreensaverActive = false
+                    onRecordUserActivity()
+                    openAnime(providerId, animeId)
+                },
+                onDismiss = {
+                    isScreensaverActive = false
+                    onRecordUserActivity()
+                },
             )
         }
 
@@ -424,6 +599,11 @@ internal fun AniStationRoot(
                                 repository = repository,
                                 state = navState.settings,
                                 initialAvailableUpdate = availableUpdate,
+                                onLaunchScreensaverPreview = {
+                                    updateCheckScope.launch {
+                                        prepareAndShowScreensaver(forcePreview = true)
+                                    }
+                                },
                             )
                         }
                     }

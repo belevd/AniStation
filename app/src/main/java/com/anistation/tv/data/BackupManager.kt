@@ -22,6 +22,8 @@ import com.anistation.tv.player.SubtitleBgPreset
 import com.anistation.tv.player.SubtitleSizePreset
 import com.anistation.tv.player.VideoEnhanceMaxSource
 import com.anistation.tv.player.VideoEnhanceMode
+import com.anistation.tv.ui.screens.ScreensaverLogic
+import com.anistation.tv.ui.screens.ScreensaverSourceMode
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -73,6 +75,9 @@ data class BackupSettings(
     val autoCheckUpdates: Boolean = true,
     val ongoingTrackerEnabled: Boolean = true,
     val ongoingTrackerIntervalHours: Int = AppSettings.DEFAULT_ONGOING_TRACKER_INTERVAL_HOURS,
+    val screensaverTimeoutMinutes: Int = ScreensaverLogic.DEFAULT_TIMEOUT_MINUTES,
+    val screensaverSourceMode: String = ScreensaverSourceMode.MIX.storedKey,
+    val screensaverShowClock: Boolean = true,
     val dohProviderId: String = "off",
     val dubbingTypeFilter: String = DubbingType.ALL.storedKey,
     val dubbingQualityFilter: String = DubbingQualityFilter.ALL.storedKey,
@@ -255,6 +260,9 @@ class BackupManager(
                 autoCheckUpdates = settings.autoCheckUpdates,
                 ongoingTrackerEnabled = settings.ongoingTrackerEnabled,
                 ongoingTrackerIntervalHours = settings.ongoingTrackerIntervalHours,
+                screensaverTimeoutMinutes = settings.screensaverTimeoutMinutes,
+                screensaverSourceMode = settings.screensaverSourceMode,
+                screensaverShowClock = settings.screensaverShowClock,
                 dohProviderId = settings.dohProviderId,
                 dubbingTypeFilter = settings.dubbingTypeFilter,
                 dubbingQualityFilter = settings.dubbingQualityFilter,
@@ -496,6 +504,9 @@ class BackupManager(
                 autoCheckUpdates = backup.settings.autoCheckUpdates,
                 ongoingTrackerEnabled = backup.settings.ongoingTrackerEnabled,
                 ongoingTrackerIntervalHours = backup.settings.ongoingTrackerIntervalHours,
+                screensaverTimeoutMinutes = backup.settings.screensaverTimeoutMinutes,
+                screensaverSourceMode = backup.settings.screensaverSourceMode,
+                screensaverShowClock = backup.settings.screensaverShowClock,
                 dohProviderId = backup.settings.dohProviderId,
                 dubbingTypeFilter = backup.settings.dubbingTypeFilter,
                 dubbingQualityFilter = backup.settings.dubbingQualityFilter,
