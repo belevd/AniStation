@@ -197,3 +197,48 @@ data class AnimeOpeningSeenEntity(
     val firstEpisodeKey: String,
     val updatedAtMs: Long = 0L,
 )
+
+/**
+ * Persistent outbox of pending YummyAnime cloud mutations (list changes, favorites, episode progress),
+ * coalesced by [operationKey] so offline edits and transient network errors retry cleanly.
+ */
+@Entity(
+    tableName = "pending_yummy_sync",
+    indices = [Index(value = ["profileId", "updatedAtMs"])],
+)
+data class PendingYummySyncEntity(
+    @PrimaryKey val operationKey: String,
+    val profileId: String = "default",
+    val operationType: String, // "LIST_STATUS", "FAVORITE", "EPISODE_PROGRESS"
+    val providerId: String,
+    val animeId: String,
+    val yummyAnimeId: String? = null,
+    val listType: String? = null,
+    val isFavorite: Boolean? = null,
+    val remoteVideoId: Long? = null,
+    val episodeNumber: String? = null,
+    val translationName: String? = null,
+    val playerName: String? = null,
+    val positionSec: Int = 0,
+    val durationSec: Int = 0,
+    val updatedAtMs: Long = 0L,
+    val attemptCount: Int = 0,
+    val lastError: String? = null,
+)
+
+/**
+ * Snapshot of the last successfully synchronized YummyAnime list/favorite state per `(profileId, yummyAnimeId)`,
+ * enabling 3-way reconciliation (pushing local-only entries while applying remote removals).
+ */
+@Entity(
+    tableName = "yummy_sync_snapshot",
+    primaryKeys = ["profileId", "yummyAnimeId"],
+    indices = [Index(value = ["profileId"])],
+)
+data class YummySyncSnapshotEntity(
+    val profileId: String = "default",
+    val yummyAnimeId: String,
+    val lastSyncedListType: String? = null,
+    val lastSyncedFavorite: Boolean = false,
+    val syncedAtMs: Long = 0L,
+)

@@ -385,10 +385,10 @@ class TvMilestone190Test {
         composeRule.waitUntil(timeoutMillis = 3_000) {
             composeRule.onAllNodesWithText("В избранном • нажмите OK, чтобы убрать").fetchSemanticsNodes().isNotEmpty()
         }
-        // Clicking Favorite button toggles back to false in Room
+        // Clicking Favorite button removes favorite in Room (deleting the FAVORITE-only entry cleanly)
         composeRule.onNodeWithTag("details_favorite_button").performClick()
         composeRule.waitUntil(timeoutMillis = 3_000) {
-            runBlocking { harness.database.libraryDao().getEntry("yummy:frieren-focus")?.isFavorite == false }
+            runBlocking { harness.database.libraryDao().getEntry("yummy:frieren-focus")?.isFavorite != true }
         }
 
         // Compact list icon button opens modal WatchListPickerDialog

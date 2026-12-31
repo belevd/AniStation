@@ -82,6 +82,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.anistation.tv.data.AnimeRepository
+import com.anistation.tv.data.YummySyncLogic
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.remote.GitHubUpdateChecker
 import com.anistation.tv.player.AnimePlayerScreen
@@ -217,6 +218,41 @@ internal fun AniStationRoot(
             if (event == Lifecycle.Event.ON_START) {
                 updateCheckScope.launch {
                     repository.checkAppUpdateIfDue(BuildConfig.VERSION_NAME)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(
+        settings.yummyAccount.isLoggedIn,
+        settings.yummyAutoSyncEnabled,
+        settings.activeProfileId,
+    ) {
+        if (!settings.yummyAccount.isLoggedIn || !settings.yummyAutoSyncEnabled) return@LaunchedEffect
+        repository.syncYummyIfDue()
+        while (isActive) {
+            delay(YummySyncLogic.AUTO_SYNC_INTERVAL_MS)
+            repository.syncYummyIfDue()
+        }
+    }
+
+    DisposableEffect(
+        lifecycleOwner,
+        settings.yummyAccount.isLoggedIn,
+        settings.yummyAutoSyncEnabled,
+        settings.activeProfileId,
+    ) {
+        if (!settings.yummyAccount.isLoggedIn || !settings.yummyAutoSyncEnabled) {
+            return@DisposableEffect onDispose {}
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) {
+                updateCheckScope.launch {
+                    repository.syncYummyIfDue()
                 }
             }
         }

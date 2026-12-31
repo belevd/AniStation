@@ -147,6 +147,7 @@ class AppDatabaseMigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .allowMainThreadQueries()
             .build()
@@ -189,6 +190,34 @@ class AppDatabaseMigrationTest {
             assertNotNull("Dubbing preference table must work after v1 -> v4 migration", savedPref)
             assertEquals("Субтитры Манипулятор", savedPref!!.translationName)
             assertEquals("Kodik", savedPref.playerName)
+            // Verify new v10 pending_yummy_sync & yummy_sync_snapshot tables work after migration
+            migratedDb.yummySyncDao().upsertPending(
+                PendingYummySyncEntity(
+                    operationKey = "default::LIST_STATUS::yummy:frieren",
+                    profileId = "default",
+                    operationType = "LIST_STATUS",
+                    providerId = "yummy",
+                    animeId = "frieren",
+                    yummyAnimeId = "frieren",
+                    listType = "WATCHING",
+                    updatedAtMs = 1_700_000_002_000L,
+                ),
+            )
+            assertEquals(1, migratedDb.yummySyncDao().getPendingCountForProfile("default"))
+
+            migratedDb.yummySyncDao().upsertSnapshot(
+                YummySyncSnapshotEntity(
+                    profileId = "default",
+                    yummyAnimeId = "frieren",
+                    lastSyncedListType = "WATCHING",
+                    lastSyncedFavorite = true,
+                    syncedAtMs = 1_700_000_002_000L,
+                ),
+            )
+            val snap = migratedDb.yummySyncDao().getSnapshot("default", "frieren")
+            assertNotNull("Yummy sync snapshot table must work after v1 -> v10 migration", snap)
+            assertEquals("WATCHING", snap!!.lastSyncedListType)
+            assertTrue(snap.lastSyncedFavorite)
         } finally {
             migratedDb.close()
             SQLiteDatabase.deleteDatabase(dbFile)
@@ -406,6 +435,7 @@ class AppDatabaseMigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .allowMainThreadQueries()
             .build()
@@ -738,6 +768,7 @@ class AppDatabaseMigrationTest {
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
                 AppDatabase.MIGRATION_8_9,
+                AppDatabase.MIGRATION_9_10,
             )
             .allowMainThreadQueries()
             .build()

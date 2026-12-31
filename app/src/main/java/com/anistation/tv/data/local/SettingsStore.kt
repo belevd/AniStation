@@ -64,6 +64,11 @@ data class AppSettings(
     val yummyUserId: Long = 0L,
     val yummyNickname: String = "",
     val yummyAvatarUrl: String = "",
+    val yummyAutoSyncEnabled: Boolean = true,
+    val yummyLastSyncAtMs: Long = 0L,
+    val yummyLastSyncSummary: String = "",
+    val yummyLastSyncError: String = "",
+    val yummySyncOwnerUserId: Long = 0L,
     val dubbingTypeFilter: String = DubbingType.ALL.storedKey,
     val dubbingQualityFilter: String = DubbingQualityFilter.ALL.storedKey,
     val dubbingPlayerFilter: String = DubbingPickerLogic.PLAYER_AUTO,
@@ -219,6 +224,11 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val YUMMY_USER_ID = longPreferencesKey("yummy_user_id")
         val YUMMY_NICKNAME = stringPreferencesKey("yummy_nickname")
         val YUMMY_AVATAR_URL = stringPreferencesKey("yummy_avatar_url")
+        val YUMMY_AUTO_SYNC_ENABLED = booleanPreferencesKey("yummy_auto_sync_enabled")
+        val YUMMY_LAST_SYNC_AT_MS = longPreferencesKey("yummy_last_sync_at_ms")
+        val YUMMY_LAST_SYNC_SUMMARY = stringPreferencesKey("yummy_last_sync_summary")
+        val YUMMY_LAST_SYNC_ERROR = stringPreferencesKey("yummy_last_sync_error")
+        val YUMMY_SYNC_OWNER_USER_ID = longPreferencesKey("yummy_sync_owner_user_id")
         val DUBBING_TYPE_FILTER = stringPreferencesKey("dubbing_type_filter")
         val DUBBING_QUALITY_FILTER = stringPreferencesKey("dubbing_quality_filter")
         val DUBBING_PLAYER_FILTER = stringPreferencesKey("dubbing_player_filter")
@@ -265,6 +275,11 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             yummyUserId = prefs[Keys.YUMMY_USER_ID] ?: 0L,
             yummyNickname = prefs[Keys.YUMMY_NICKNAME].orEmpty(),
             yummyAvatarUrl = prefs[Keys.YUMMY_AVATAR_URL].orEmpty(),
+            yummyAutoSyncEnabled = prefs[Keys.YUMMY_AUTO_SYNC_ENABLED] ?: true,
+            yummyLastSyncAtMs = prefs[Keys.YUMMY_LAST_SYNC_AT_MS] ?: 0L,
+            yummyLastSyncSummary = prefs[Keys.YUMMY_LAST_SYNC_SUMMARY].orEmpty(),
+            yummyLastSyncError = prefs[Keys.YUMMY_LAST_SYNC_ERROR].orEmpty(),
+            yummySyncOwnerUserId = prefs[Keys.YUMMY_SYNC_OWNER_USER_ID] ?: 0L,
             dubbingTypeFilter = prefs[Keys.DUBBING_TYPE_FILTER]?.takeIf { it.isNotBlank() }
                 ?: DubbingType.ALL.storedKey,
             dubbingQualityFilter = prefs[Keys.DUBBING_QUALITY_FILTER]?.takeIf { it.isNotBlank() }
@@ -455,6 +470,33 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             prefs[Keys.YUMMY_USER_ID] = 0L
             prefs[Keys.YUMMY_NICKNAME] = ""
             prefs[Keys.YUMMY_AVATAR_URL] = ""
+            prefs[Keys.YUMMY_LAST_SYNC_AT_MS] = 0L
+            prefs[Keys.YUMMY_LAST_SYNC_SUMMARY] = ""
+            prefs[Keys.YUMMY_LAST_SYNC_ERROR] = ""
+            prefs[Keys.YUMMY_SYNC_OWNER_USER_ID] = 0L
+        }
+    }
+
+    suspend fun setYummyAutoSyncEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.YUMMY_AUTO_SYNC_ENABLED] = enabled }
+    }
+
+    suspend fun saveYummySyncResult(
+        syncedAtMs: Long,
+        summary: String,
+        ownerUserId: Long,
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.YUMMY_LAST_SYNC_AT_MS] = syncedAtMs
+            prefs[Keys.YUMMY_LAST_SYNC_SUMMARY] = summary
+            prefs[Keys.YUMMY_LAST_SYNC_ERROR] = ""
+            prefs[Keys.YUMMY_SYNC_OWNER_USER_ID] = ownerUserId
+        }
+    }
+
+    suspend fun saveYummySyncError(error: String) {
+        dataStore.edit { prefs ->
+            prefs[Keys.YUMMY_LAST_SYNC_ERROR] = error.trim()
         }
     }
 

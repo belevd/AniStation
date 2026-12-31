@@ -22,6 +22,8 @@ import com.anistation.tv.player.DubbingPickerLogic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -42,6 +44,12 @@ import java.net.URLEncoder
 import java.util.Calendar
 
 /**
+ * Thrown when the stored YummyAnime session token is rejected (HTTP 401/403) even after
+ * attempting an automatic `/profile/token` refresh.
+ */
+class YummyAuthExpiredException(message: String) : IOException(message)
+
+/**
  * Full YummyAnime (yummyani.me / api.yani.tv) provider with catalog, search, multi-dub episodes,
  * opening/ending skip timestamps, Kodik/Alloha/CVH playback resolution, and account sync.
  */
@@ -58,6 +66,7 @@ class YummyAnimeProvider(
         private const val BASE_URL = "https://api.yani.tv"
         internal const val STATIC_HOST_URL = "https://static.yani.tv"
         private const val ENRICHMENT_TIMEOUT_MS = 3_500L
+        private const val VIDEOS_CACHE_TTL_MS = 30L * 60L * 1000L
         private val POSTER_SIZE_KEYS = listOf("fullsize", "big", "medium", "small", "huge")
 
         internal fun mergeDirectCvhGroups(
@@ -176,6 +185,49 @@ class YummyAnimeProvider(
     @Volatile
     private var cachedGenres: List<GenreOption>? = null
 
+    private val tokenRefreshMutex = Mutex()
+    private val videosCacheLock = Any()
+
+    private data class CachedVideoCandidate(
+        val remoteVideoId: Long,
+        val episodeNumber: String,
+        val episodeSort: Double,
+        val translationName: String,
+        val playerName: String,
+    )
+
+    private data class CachedYummyVideos(
+        val fetchedAtMs: Long,
+        val candidates: List<CachedVideoCandidate>,
+    )
+
+    private val videosCache = object : LinkedHashMap<String, CachedYummyVideos>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedYummyVideos>?): Boolean =
+            size > 48
+    }
+
+    private fun cacheVideosForAnime(animeId: String, groups: List<EpisodeGroup>) {
+        val candidates = groups.flatMap { group ->
+            group.episodes.mapNotNull { ep ->
+                val vid = ep.remoteVideoId ?: return@mapNotNull null
+                CachedVideoCandidate(
+                    remoteVideoId = vid,
+                    episodeNumber = ep.numberLabel.trim(),
+                    episodeSort = ep.numberSort,
+                    translationName = ep.translationName.ifBlank { group.translationName },
+                    playerName = ep.playerName.ifBlank { group.playerName },
+                )
+            }
+        }
+        if (candidates.isEmpty()) return
+        synchronized(videosCacheLock) {
+            videosCache[animeId] = CachedYummyVideos(
+                fetchedAtMs = System.currentTimeMillis(),
+                candidates = candidates,
+            )
+        }
+    }
+
     private suspend fun buildHeaders(
         overrideAppToken: String? = null,
         overrideBearerToken: String? = null,
@@ -195,22 +247,92 @@ class YummyAnimeProvider(
         }
     }
 
+    private suspend fun requestAuthenticatedElement(
+        method: String,
+        path: String,
+        jsonBody: String? = null,
+        overrideAppToken: String? = null,
+        overrideBearerToken: String? = null,
+        allowTokenRefresh: Boolean = true,
+    ): JsonElement {
+        val settingsBefore = settingsStore.current()
+        val usedBearer = overrideBearerToken ?: settingsBefore.yummyUserToken
+        val (code, root) = NetworkHelper.requestJson(
+            method = method,
+            url = "$BASE_URL$path",
+            headers = buildHeaders(overrideAppToken, overrideBearerToken),
+            jsonBody = jsonBody,
+        )
+        if (
+            code == 401 &&
+            allowTokenRefresh &&
+            overrideBearerToken == null &&
+            usedBearer.isNotBlank() &&
+            !path.startsWith("/profile/token") &&
+            !path.startsWith("/profile/login")
+        ) {
+            val refreshedToken = tryRefreshExpiredToken(usedBearer)
+            val (retryCode, retryRoot) = NetworkHelper.requestJson(
+                method = method,
+                url = "$BASE_URL$path",
+                headers = buildHeaders(overrideAppToken, overrideBearerToken = refreshedToken),
+                jsonBody = jsonBody,
+            )
+            return unwrapYummyResponse(retryCode, retryRoot, hadBearerToken = true)
+        }
+        return unwrapYummyResponse(code, root, hadBearerToken = usedBearer.isNotBlank())
+    }
+
+    private suspend fun tryRefreshExpiredToken(expiredToken: String): String =
+        tokenRefreshMutex.withLock {
+            val currentToken = settingsStore.current().yummyUserToken
+            if (currentToken.isNotBlank() && currentToken != expiredToken) {
+                return@withLock currentToken
+            }
+            val (code, root) = NetworkHelper.requestJson(
+                method = "GET",
+                url = "$BASE_URL/profile/token",
+                headers = buildHeaders(overrideBearerToken = expiredToken),
+            )
+            if (code == 401 || code == 403) {
+                throw YummyAuthExpiredException("Сессия YummyAnime истекла — войдите снова")
+            }
+            val resp = unwrapYummyResponse(code, root, hadBearerToken = true)
+            val newToken = extractToken(resp)
+                ?: throw YummyAuthExpiredException("Не удалось обновить токен YummyAnime — войдите снова")
+            val settings = settingsStore.current()
+            settingsStore.saveYummySession(
+                userToken = newToken,
+                userId = settings.yummyUserId,
+                nickname = settings.yummyNickname,
+                avatarUrl = settings.yummyAvatarUrl,
+            )
+            newToken
+        }
+
     private suspend fun getResponseElement(
         path: String,
         overrideAppToken: String? = null,
         overrideBearerToken: String? = null,
-    ): JsonElement {
-        val (code, root) = NetworkHelper.requestJson(
-            method = "GET",
-            url = "$BASE_URL$path",
-            headers = buildHeaders(overrideAppToken, overrideBearerToken),
-        )
-        return unwrapYummyResponse(code, root)
-    }
+        allowTokenRefresh: Boolean = true,
+    ): JsonElement = requestAuthenticatedElement(
+        method = "GET",
+        path = path,
+        overrideAppToken = overrideAppToken,
+        overrideBearerToken = overrideBearerToken,
+        allowTokenRefresh = allowTokenRefresh,
+    )
 
-    private fun unwrapYummyResponse(code: Int, root: JsonElement?): JsonElement {
+    private fun unwrapYummyResponse(
+        code: Int,
+        root: JsonElement?,
+        hadBearerToken: Boolean = false,
+    ): JsonElement {
         val obj = root as? JsonObject
         val errMsg = obj?.get("error")?.asStringOrNull()
+        if (code == 401 && hadBearerToken) {
+            throw YummyAuthExpiredException("Сессия YummyAnime истекла — войдите снова")
+        }
         if (code !in 200..299 || errMsg != null) {
             val detail = errMsg ?: obj?.get("error_title")?.asStringOrNull() ?: "HTTP $code"
             throw IOException("YummyAnime API: $detail")
@@ -358,6 +480,10 @@ class YummyAnimeProvider(
             ?: emptyList()
 
         val yummyGroups = parseVideoGroups(videosArray)
+        cacheVideosForAnime(baseItem.id, yummyGroups)
+        if (animeId != baseItem.id) {
+            cacheVideosForAnime(animeId, yummyGroups)
+        }
 
         val aniLibriaDeferred = async {
             val libria = aniLibriaProvider ?: return@async emptyList<EpisodeGroup>()
@@ -610,12 +736,22 @@ class YummyAnimeProvider(
         verifyAndPersistToken(cleanBearer, appToken)
     }
 
-    private suspend fun verifyAndPersistToken(bearerToken: String, appToken: String?): YummyAccount {
+    private suspend fun verifyAndPersistToken(
+        bearerToken: String,
+        appToken: String?,
+        allowRefreshFromStored: Boolean = false,
+    ): YummyAccount {
         val profileElem = getResponseElement(
             path = "/profile",
             overrideAppToken = appToken,
-            overrideBearerToken = bearerToken,
+            overrideBearerToken = if (allowRefreshFromStored) null else bearerToken,
+            allowTokenRefresh = allowRefreshFromStored,
         )
+        val effectiveBearer = if (allowRefreshFromStored) {
+            settingsStore.current().yummyUserToken.ifBlank { bearerToken }
+        } else {
+            bearerToken
+        }
         val profileObj = profileElem.jsonObject
         val userId = profileObj["id"]?.asLongOrNull() ?: 0L
         val nickname = profileObj["nickname"]?.asStringOrNull()
@@ -630,7 +766,7 @@ class YummyAnimeProvider(
         )
 
         settingsStore.saveYummySession(
-            userToken = bearerToken,
+            userToken = effectiveBearer,
             appToken = appToken,
             userId = userId,
             nickname = nickname,
@@ -644,12 +780,17 @@ class YummyAnimeProvider(
         if (settings.yummyUserToken.isBlank()) {
             return@runCatching settings.yummyAccount
         }
-        verifyAndPersistToken(settings.yummyUserToken, settings.yummyAppToken.ifBlank { null })
+        verifyAndPersistToken(
+            bearerToken = settings.yummyUserToken,
+            appToken = settings.yummyAppToken.ifBlank { null },
+            allowRefreshFromStored = true,
+        )
     }
 
     override suspend fun refreshSessionToken(): Result<String> = runCatching {
-        val resp = getResponseElement("/profile/token")
-        val newToken = extractToken(resp) ?: throw IOException("Не удалось обновить токен")
+        val resp = getResponseElement("/profile/token", allowTokenRefresh = false)
+        val newToken = extractToken(resp)
+            ?: throw YummyAuthExpiredException("Не удалось обновить токен YummyAnime — войдите снова")
         val settings = settingsStore.current()
         settingsStore.saveYummySession(
             userToken = newToken,
@@ -717,14 +858,73 @@ class YummyAnimeProvider(
             if (durationSec > 0) put("duration", durationSec)
             put("date", System.currentTimeMillis() / 1000L)
         }.toString()
-        val (code, root) = NetworkHelper.requestJson(
+        requestAuthenticatedElement(
             method = "PUT",
-            url = "$BASE_URL/video/$remoteVideoId",
-            headers = buildHeaders(),
+            path = "/video/$remoteVideoId",
             jsonBody = body,
         )
-        unwrapYummyResponse(code, root)
         Unit
+    }
+
+    override suspend fun resolveRemoteVideoId(
+        animeId: String,
+        episodeNumber: String,
+        translationName: String?,
+        playerName: String?,
+    ): Long? {
+        val cleanAnimeId = animeId.trim()
+        val cleanEpisode = episodeNumber.trim()
+        if (cleanAnimeId.isEmpty() || cleanEpisode.isEmpty()) return null
+
+        val nowMs = System.currentTimeMillis()
+        var candidates = synchronized(videosCacheLock) {
+            videosCache[cleanAnimeId]
+                ?.takeIf { nowMs - it.fetchedAtMs <= VIDEOS_CACHE_TTL_MS }
+                ?.candidates
+        }
+        if (candidates == null) {
+            val videosArray = runCatching {
+                getResponseElement("/anime/$cleanAnimeId/videos") as? JsonArray
+            }.getOrNull() ?: return null
+            val groups = parseVideoGroups(videosArray)
+            cacheVideosForAnime(cleanAnimeId, groups)
+            candidates = synchronized(videosCacheLock) {
+                videosCache[cleanAnimeId]?.candidates
+            }.orEmpty()
+        }
+        if (candidates.isEmpty()) return null
+
+        val targetSort = parseEpisodeSort(cleanEpisode)
+        val matching = candidates.filter { cand ->
+            cand.episodeNumber.equals(cleanEpisode, ignoreCase = true) ||
+                (targetSort < 90_000.0 && cand.episodeSort == targetSort)
+        }
+        if (matching.isEmpty()) return null
+
+        val normTargetTrans = translationName?.trim()?.takeIf { it.isNotBlank() }?.let(::normalizeTitle)
+        val normTargetPlayer = playerName?.trim()?.takeIf { it.isNotBlank() }?.lowercase()
+
+        return matching.maxByOrNull { cand ->
+            var score = 0
+            if (normTargetTrans != null) {
+                val candTrans = normalizeTitle(cand.translationName)
+                if (candTrans == normTargetTrans) {
+                    score += 100
+                } else if (candTrans.isNotEmpty() && (candTrans.contains(normTargetTrans) || normTargetTrans.contains(candTrans))) {
+                    score += 60
+                }
+            }
+            if (normTargetPlayer != null) {
+                val candPlayer = cand.playerName.lowercase()
+                if (candPlayer == normTargetPlayer || candPlayer.contains(normTargetPlayer)) {
+                    score += 20
+                }
+            }
+            if (cand.playerName.contains("kodik", ignoreCase = true)) {
+                score += 5
+            }
+            score
+        }?.remoteVideoId
     }
 
     override suspend fun fetchUserList(userId: Long, listType: WatchListType): Result<List<AnimeItem>> = runCatching {
@@ -743,23 +943,19 @@ class YummyAnimeProvider(
         val settings = settingsStore.current()
         if (settings.yummyUserToken.isBlank()) return@runCatching
         if (listType == null) {
-            val (code, root) = NetworkHelper.requestJson(
+            requestAuthenticatedElement(
                 method = "DELETE",
-                url = "$BASE_URL/anime/$animeId/list",
-                headers = buildHeaders(),
+                path = "/anime/$animeId/list",
             )
-            unwrapYummyResponse(code, root)
         } else {
             val body = buildJsonObject {
                 put("list", listType.yummyListId)
             }.toString()
-            val (code, root) = NetworkHelper.requestJson(
+            requestAuthenticatedElement(
                 method = "PUT",
-                url = "$BASE_URL/anime/$animeId/list",
-                headers = buildHeaders(),
+                path = "/anime/$animeId/list",
                 jsonBody = body,
             )
-            unwrapYummyResponse(code, root)
         }
         Unit
     }
@@ -767,12 +963,10 @@ class YummyAnimeProvider(
     override suspend fun setFavorite(animeId: String, favorite: Boolean): Result<Unit> = runCatching {
         val settings = settingsStore.current()
         if (settings.yummyUserToken.isBlank()) return@runCatching
-        val (code, root) = NetworkHelper.requestJson(
+        requestAuthenticatedElement(
             method = if (favorite) "PUT" else "DELETE",
-            url = "$BASE_URL/anime/$animeId/list/fav",
-            headers = buildHeaders(),
+            path = "/anime/$animeId/list/fav",
         )
-        unwrapYummyResponse(code, root)
         Unit
     }
 

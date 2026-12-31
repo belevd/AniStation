@@ -18,8 +18,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RecommendationFeedbackEntity::class,
         RecommendationCacheEntity::class,
         AnimeOpeningSeenEntity::class,
+        PendingYummySyncEntity::class,
+        YummySyncSnapshotEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -28,6 +30,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun jikanCacheDao(): JikanCacheDao
     abstract fun animeIdentityDao(): AnimeIdentityDao
     abstract fun recommendationDao(): RecommendationDao
+    abstract fun yummySyncDao(): YummySyncDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -230,6 +233,53 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pending_yummy_sync` (
+                        `operationKey` TEXT NOT NULL,
+                        `profileId` TEXT NOT NULL,
+                        `operationType` TEXT NOT NULL,
+                        `providerId` TEXT NOT NULL,
+                        `animeId` TEXT NOT NULL,
+                        `yummyAnimeId` TEXT,
+                        `listType` TEXT,
+                        `isFavorite` INTEGER,
+                        `remoteVideoId` INTEGER,
+                        `episodeNumber` TEXT,
+                        `translationName` TEXT,
+                        `playerName` TEXT,
+                        `positionSec` INTEGER NOT NULL,
+                        `durationSec` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        `attemptCount` INTEGER NOT NULL,
+                        `lastError` TEXT,
+                        PRIMARY KEY(`operationKey`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_pending_yummy_sync_profileId_updatedAtMs` ON `pending_yummy_sync` (`profileId`, `updatedAtMs`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `yummy_sync_snapshot` (
+                        `profileId` TEXT NOT NULL,
+                        `yummyAnimeId` TEXT NOT NULL,
+                        `lastSyncedListType` TEXT,
+                        `lastSyncedFavorite` INTEGER NOT NULL,
+                        `syncedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`profileId`, `yummyAnimeId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_yummy_sync_snapshot_profileId` ON `yummy_sync_snapshot` (`profileId`)",
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
@@ -244,6 +294,7 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_6_7,
                 MIGRATION_7_8,
                 MIGRATION_8_9,
+                MIGRATION_9_10,
             )
             .build()
     }
