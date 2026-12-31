@@ -44,6 +44,7 @@ import com.anistation.tv.domain.provider.ProviderRegistry
 import com.anistation.tv.domain.provider.StreamSourceRegistry
 import com.anistation.tv.player.DubbingPickerLogic
 import com.anistation.tv.domain.recommendation.RecommendationItem
+import com.anistation.tv.ui.screens.ScreensaverLogic
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -163,6 +164,10 @@ class AnimeRepository(
         maxEntries = 30,
         defaultTtlMs = 10L * 60L * 1000L,
     )
+    private val screensaverScreenshotsCache = ApiResponseCache<Int, List<String>>(
+        maxEntries = 120,
+        defaultTtlMs = 30L * 60L * 1000L,
+    )
 
     @Volatile
     private var pendingPrefetchJob: Job? = null
@@ -190,6 +195,62 @@ class AnimeRepository(
         scheduleCache.clear()
         rawDetailsCache.clear()
         aggregatedStreamsCache.clear()
+        screensaverScreenshotsCache.clear()
+    }
+
+    /**
+     * Batch-fetches and caches 16:9 anime screenshots from Shikimori GraphQL for the given
+     * screensaver candidate items, keyed by each item's `compositeKey`.
+     */
+    suspend fun fetchScreensaverScreenshots(
+        items: List<AnimeItem>,
+        canonicalByProviderKey: Map<String, String> = emptyMap(),
+    ): Map<String, List<String>> {
+        if (items.isEmpty()) return emptyMap()
+        val keyToShikiId = linkedMapOf<String, Int>()
+        for (item in items) {
+            val shikiId = ScreensaverLogic.resolveShikimoriId(item, canonicalByProviderKey)
+            if (shikiId != null && shikiId > 0) {
+                keyToShikiId[item.compositeKey] = shikiId
+            }
+        }
+        if (keyToShikiId.isEmpty()) return emptyMap()
+
+        val cachedByShikiId = mutableMapOf<Int, List<String>>()
+        val missingIds = mutableListOf<Int>()
+        for (shikiId in keyToShikiId.values.distinct()) {
+            val cached = screensaverScreenshotsCache.getIfFresh(shikiId)
+            if (cached != null) {
+                cachedByShikiId[shikiId] = cached
+            } else {
+                missingIds.add(shikiId)
+            }
+        }
+
+        if (missingIds.isNotEmpty()) {
+            val shikiProvider = registry.get(ShikimoriProvider.ID) as? ShikimoriProvider
+            if (shikiProvider != null) {
+                val fetched = runCatching {
+                    withTimeoutOrNull(6_000L) {
+                        shikiProvider.fetchScreenshotsBatchGraphQl(missingIds.take(30))
+                    }
+                }.getOrNull().orEmpty()
+                for (id in missingIds.take(30)) {
+                    val shots = fetched[id].orEmpty()
+                    screensaverScreenshotsCache.put(id, shots)
+                    cachedByShikiId[id] = shots
+                }
+            }
+        }
+
+        val result = linkedMapOf<String, List<String>>()
+        for ((compositeKey, shikiId) in keyToShikiId) {
+            val shots = cachedByShikiId[shikiId].orEmpty()
+            if (shots.isNotEmpty()) {
+                result[compositeKey] = shots
+            }
+        }
+        return result
     }
 
     @Volatile

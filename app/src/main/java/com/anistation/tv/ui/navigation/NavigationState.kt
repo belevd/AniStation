@@ -50,6 +50,7 @@ enum class LibrarySort(val labelRu: String) {
 enum class SettingsTabSelection(val label: String) {
     ACCOUNT("Аккаунт"),
     PLAYER("Плеер"),
+    SCREENSAVER("Заставка"),
     PROVIDERS("Источники"),
     NETWORK("Сеть"),
     UPDATES("Обновления"),

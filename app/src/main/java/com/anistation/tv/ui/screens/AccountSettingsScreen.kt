@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -59,8 +60,10 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Sync
@@ -187,6 +190,8 @@ private enum class ActiveSettingsDialog {
     WIFI_UPDATER_QR,
     BACKUP_QR,
     ONGOING_TRACKER_INTERVAL_PICKER,
+    SCREENSAVER_TIMEOUT_PICKER,
+    SCREENSAVER_SOURCE_PICKER,
     RELEASE_NOTES,
 }
 
@@ -205,6 +210,7 @@ private fun qualityLabel(quality: Int): String =
 private fun SettingsTabSelection.icon(): ImageVector = when (this) {
     SettingsTabSelection.ACCOUNT -> Icons.Rounded.Person
     SettingsTabSelection.PLAYER -> Icons.Rounded.PlayCircleOutline
+    SettingsTabSelection.SCREENSAVER -> Icons.Rounded.Bedtime
     SettingsTabSelection.PROVIDERS -> Icons.Rounded.Explore
     SettingsTabSelection.NETWORK -> Icons.Rounded.Dns
     SettingsTabSelection.UPDATES -> Icons.Rounded.SystemUpdate
@@ -216,6 +222,7 @@ fun AccountSettingsScreen(
     repository: AnimeRepository,
     state: SettingsTabState = remember { SettingsTabState() },
     initialAvailableUpdate: ReleaseUpdateInfo? = null,
+    onLaunchScreensaverPreview: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1090,6 +1097,79 @@ fun AccountSettingsScreen(
                     }
                 }
 
+                SettingsTabSelection.SCREENSAVER -> {
+                    val currentTimeoutMin = ScreensaverLogic.sanitizeTimeoutMinutes(settings.screensaverTimeoutMinutes)
+                    val currentSourceMode = ScreensaverSourceMode.fromStored(settings.screensaverSourceMode)
+
+                    item(key = "screensaver_hint") {
+                        Text(
+                            text = "Киношная заставка с кадрами 16:9 и часами запускается при простое на Главной, в каталогах и на странице аниме. Через 10 минут экран отпускается в сон по правилам телевизора.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+
+                    item(key = "screensaver_timeout") {
+                        SettingsActionRow(
+                            title = "Запуск при бездействии",
+                            subtitle = "Время простоя до включения заставки (по умолчанию — 2 мин)",
+                            icon = Icons.Rounded.Schedule,
+                            valueText = ScreensaverLogic.timeoutLabelRu(currentTimeoutMin),
+                            valueAccent = currentTimeoutMin > 0,
+                            modifier = Modifier
+                                .focusRequester(rowRequester("screensaver_timeout"))
+                                .testTag("settings_screensaver_timeout_row"),
+                            onClick = {
+                                openDialog(ActiveSettingsDialog.SCREENSAVER_TIMEOUT_PICKER, "screensaver_timeout")
+                            },
+                        )
+                    }
+
+                    item(key = "screensaver_source") {
+                        SettingsActionRow(
+                            title = "Подборка тайтлов",
+                            subtitle = currentSourceMode.subtitleRu,
+                            icon = Icons.Rounded.AutoAwesome,
+                            valueText = currentSourceMode.labelRu,
+                            modifier = Modifier
+                                .focusRequester(rowRequester("screensaver_source"))
+                                .testTag("settings_screensaver_source_row"),
+                            onClick = {
+                                openDialog(ActiveSettingsDialog.SCREENSAVER_SOURCE_PICKER, "screensaver_source")
+                            },
+                        )
+                    }
+
+                    item(key = "screensaver_clock") {
+                        SettingsToggleRow(
+                            title = "Показывать часы и дату",
+                            subtitle = "Минималистичные неяркие часы в свободном углу экрана",
+                            icon = Icons.Rounded.Bedtime,
+                            enabled = settings.screensaverShowClock,
+                            modifier = Modifier.testTag("settings_screensaver_clock_toggle"),
+                            onToggle = {
+                                scope.launch {
+                                    repository.settingsStore.setScreensaverShowClock(!settings.screensaverShowClock)
+                                }
+                            },
+                        )
+                    }
+
+                    item(key = "screensaver_preview") {
+                        SettingsActionRow(
+                            title = "Показать заставку сейчас",
+                            subtitle = "Предпросмотр: OK открывает тайтл, ◀ ▶ листают слайды, Назад закрывает",
+                            icon = Icons.Rounded.PlayArrow,
+                            valueText = "Запустить",
+                            valueAccent = true,
+                            modifier = Modifier
+                                .focusRequester(rowRequester("screensaver_preview"))
+                                .testTag("settings_screensaver_preview_row"),
+                            onClick = onLaunchScreensaverPreview,
+                        )
+                    }
+                }
+
                 SettingsTabSelection.PROVIDERS -> {
                     item(key = "providers_hint") {
                         Text(
@@ -1930,6 +2010,58 @@ fun AccountSettingsScreen(
                             enabled = settings.ongoingTrackerEnabled,
                             intervalHours = hours,
                         )
+                    }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.SCREENSAVER_TIMEOUT_PICKER -> {
+            val currentTimeout = ScreensaverLogic.sanitizeTimeoutMinutes(settings.screensaverTimeoutMinutes)
+            SettingsOptionPickerDialog(
+                title = "Запуск заставки при бездействии",
+                icon = Icons.Rounded.Schedule,
+                options = ScreensaverLogic.ALLOWED_TIMEOUT_MINUTES.map { minutes ->
+                    PickerOption(
+                        value = minutes,
+                        title = ScreensaverLogic.timeoutLabelRu(minutes),
+                        subtitle = when (minutes) {
+                            0 -> "Заставка отключена — работает только системный сон ТВ"
+                            1 -> "Быстрый запуск через 1 минуту простоя"
+                            2 -> "Оптимально — запускается раньше системного сна ТВ (по умолчанию)"
+                            3 -> "Комфортная пауза перед запуском заставки"
+                            else -> "Запуск через 5 минут простоя"
+                        },
+                    )
+                },
+                selectedValue = currentTimeout,
+                onSelect = { minutes ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch {
+                        repository.settingsStore.setScreensaverTimeoutMinutes(minutes)
+                    }
+                },
+                onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
+            )
+        }
+
+        ActiveSettingsDialog.SCREENSAVER_SOURCE_PICKER -> {
+            val currentSource = ScreensaverSourceMode.fromStored(settings.screensaverSourceMode)
+            SettingsOptionPickerDialog(
+                title = "Подборка тайтлов для заставки",
+                icon = Icons.Rounded.AutoAwesome,
+                options = ScreensaverSourceMode.entries.map { mode ->
+                    PickerOption(
+                        value = mode,
+                        title = mode.labelRu,
+                        subtitle = mode.subtitleRu,
+                    )
+                },
+                selectedValue = currentSource,
+                onSelect = { mode ->
+                    activeDialog = ActiveSettingsDialog.NONE
+                    scope.launch {
+                        repository.settingsStore.setScreensaverSourceMode(mode)
                     }
                 },
                 onDismiss = { activeDialog = ActiveSettingsDialog.NONE },
