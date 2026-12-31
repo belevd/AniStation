@@ -2,6 +2,7 @@ package com.anistation.tv
 
 import android.app.Application
 import android.content.Context
+import androidx.work.Configuration
 import androidx.work.ExistingPeriodicWorkPolicy
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -9,6 +10,7 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
 import com.anistation.tv.background.CfModelSyncScheduler
 import com.anistation.tv.background.OngoingEpisodeTrackerScheduler
 import com.anistation.tv.crash.CrashHandler
@@ -28,40 +30,54 @@ import com.anistation.tv.data.remote.ShikimoriProvider
 import com.anistation.tv.data.remote.YummyAnimeProvider
 import com.anistation.tv.domain.provider.ProviderRegistry
 import com.anistation.tv.domain.provider.StreamSourceRegistry
+import com.anistation.tv.perf.StartupPerformanceTracker
 import com.anistation.tv.tv.WatchNextManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.Call
 
-class AniStationApp : Application(), SingletonImageLoader.Factory {
+class AniStationApp : Application(), SingletonImageLoader.Factory, Configuration.Provider {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().build()
 
     lateinit var repository: AnimeRepository
         private set
 
     override fun onCreate() {
+        StartupPerformanceTracker.markAppCreateStart()
         super.onCreate()
         if (CrashHandler.isCrashProcess(this)) {
             return
         }
         CrashHandler.install(this)
+        NetworkHelper.markDohInitPending()
+
         val settingsStore = SettingsStore(this)
         val database = AppDatabase.build(this)
 
         appScope.launch {
+            val settings = runCatching { settingsStore.current() }.getOrNull()
             runCatching {
-                val settings = settingsStore.current()
-                NetworkHelper.configureDoh(DohProvider.fromId(settings.dohProviderId))
-                OngoingEpisodeTrackerScheduler.syncSchedule(
-                    context = this@AniStationApp,
-                    enabled = settings.ongoingTrackerEnabled,
-                    intervalHours = settings.ongoingTrackerIntervalHours,
-                    policy = ExistingPeriodicWorkPolicy.UPDATE,
-                )
-                CfModelSyncScheduler.ensureScheduled(context = this@AniStationApp)
+                NetworkHelper.configureDoh(DohProvider.fromId(settings?.dohProviderId))
+            }
+            // Defer WorkManager SQLite / JobScheduler initialization until after cold start settles
+            delay(5_000L)
+            if (settings != null) {
+                runCatching {
+                    OngoingEpisodeTrackerScheduler.syncSchedule(
+                        context = this@AniStationApp,
+                        enabled = settings.ongoingTrackerEnabled,
+                        intervalHours = settings.ongoingTrackerIntervalHours,
+                        policy = ExistingPeriodicWorkPolicy.KEEP,
+                    )
+                    CfModelSyncScheduler.ensureScheduled(context = this@AniStationApp)
+                }
             }
         }
 
@@ -110,23 +126,28 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
                 WatchNextManager.removeWatchNext(this, compositeKey)
             },
             cfModelStorageDir = java.io.File(applicationContext.filesDir, "recommendations"),
+            homeCacheDir = java.io.File(applicationContext.cacheDir, "home_cache"),
         )
+        StartupPerformanceTracker.markAppCreateEnd()
 
         appScope.launch {
+            delay(3_000L)
             runCatching { repository.repairRegressedWatchStates() }
         }
     }
 
     /**
-     * Route all Coil 3 AsyncImage loads through NetworkHelper.okHttpClient so dynamic
-     * DNS-over-HTTPS (DoH) changes immediately apply to posters, backdrops, and avatars,
+     * Route all Coil 3 AsyncImage loads through NetworkHelper.imageOkHttpClient so dynamic
+     * DNS-over-HTTPS (DoH) changes immediately apply to posters, backdrops, and avatars
+     * without contending with API JSON requests on the same Dispatcher,
      * and attach User-Agent + CDN-appropriate Referer headers to avoid hotlink 403s.
      */
     override fun newImageLoader(context: Context): ImageLoader {
         return ImageLoader.Builder(context)
+            .crossfade(false)
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.25)
+                    .maxSizePercent(context, 0.20)
                     .build()
             }
             .diskCache {
@@ -169,7 +190,7 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
                                         builder.header("Referer", referer)
                                     }
                                 }
-                                NetworkHelper.okHttpClient.newCall(builder.build())
+                                NetworkHelper.imageOkHttpClient.newCall(builder.build())
                             }
                         },
                     ),

@@ -1,5 +1,6 @@
 package com.anistation.tv.data
 
+import androidx.room.withTransaction
 import com.anistation.tv.data.local.AnimeDubbingPreferenceEntity
 import com.anistation.tv.data.local.AnimeOpeningSeenEntity
 import com.anistation.tv.data.local.AnimeWatchStateEntity
@@ -58,12 +59,14 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -112,10 +115,12 @@ class AnimeRepository(
     val jikanMetadataService: JikanMetadataService = JikanMetadataService(cacheDao = db.jikanCacheDao()),
     cfModelStorageDir: File? = null,
     val streamSourceRegistry: StreamSourceRegistry = StreamSourceRegistry(emptyList()),
+    homeCacheDir: File? = null,
 ) {
     val backupManager: BackupManager = BackupManager(db = db, settingsStore = settingsStore)
     val identityStore: AnimeIdentityStore = AnimeIdentityStore(db = db)
     val cfModelStore: CfModelStore = CfModelStore(storageDir = cfModelStorageDir)
+    private val homeDiskCache = HomeSectionsDiskCache(cacheDir = homeCacheDir)
     val recommendationEngine: RecommendationEngine = RecommendationEngine(
         registry = registry,
         db = db,
@@ -123,6 +128,9 @@ class AnimeRepository(
         cfModelStore = cfModelStore,
     )
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Unconfined scope for shareIn so STOP_AND_RESET_REPLAY_CACHE executes synchronously
+    // on the instant the last collector detaches (Room/DataStore still run I/O on their own executors).
+    private val shareScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private val yummySyncMutex = Mutex()
     private val yummyPushMutex = Mutex()
     private val _isYummySyncingFlow = MutableStateFlow(false)
@@ -189,6 +197,7 @@ class AnimeRepository(
 
     fun clearNetworkCaches() {
         homeUnifiedCache.clear()
+        homeDiskCache.clear()
         catalogUnifiedCache.clear()
         genresCache.clear()
         searchUnifiedCache.clear()
@@ -270,9 +279,20 @@ class AnimeRepository(
 
     private val updateCheckMutex = Mutex()
 
+    // Share active Room/DataStore flows across simultaneous screen collectors (eliminates 4-6x
+    // duplicate SQLite queries on Home/Details while immediately resetting upstream Room
+    // subscriptions and replay cache when all collectors detach so fresh reads never see stale data).
+    private val uiSharingStarted = SharingStarted.WhileSubscribed(
+        stopTimeoutMillis = 0L,
+        replayExpirationMillis = 0L,
+    )
+
     val settingsFlow: Flow<AppSettings> = settingsStore.settingsFlow
+        .distinctUntilChanged()
+        .shareIn(shareScope, uiSharingStarted, replay = 1)
 
     val canonicalByProviderKeyFlow: Flow<Map<String, String>> = identityStore.canonicalByProviderKeyFlow
+        .shareIn(shareScope, uiSharingStarted, replay = 1)
 
     private val activeProfileIdFlow: Flow<String> = settingsFlow
         .map { it.activeProfileId }
@@ -326,7 +346,7 @@ class AnimeRepository(
                 limit = 30,
             )
         }
-    }
+    }.distinctUntilChanged().shareIn(shareScope, uiSharingStarted, replay = 1)
 
     val watchHistoryFlow: Flow<List<AnimeWatchStateEntity>> = activeProfileIdFlow.flatMapLatest { profileId ->
         combine(
@@ -339,7 +359,7 @@ class AnimeRepository(
                 limit = 60,
             )
         }
-    }
+    }.distinctUntilChanged().shareIn(shareScope, uiSharingStarted, replay = 1)
 
     val allWatchStatesFlow: Flow<List<AnimeWatchStateEntity>> = activeProfileIdFlow.flatMapLatest { profileId ->
         combine(
@@ -351,7 +371,7 @@ class AnimeRepository(
                 canonicalByProviderKey = canonicalMap,
             )
         }
-    }
+    }.distinctUntilChanged().shareIn(shareScope, uiSharingStarted, replay = 1)
 
     val allLibraryFlow: Flow<List<LibraryAnimeEntity>> = activeProfileIdFlow.flatMapLatest { profileId ->
         combine(
@@ -363,21 +383,21 @@ class AnimeRepository(
                 canonicalByProviderKey = canonicalMap,
             )
         }
-    }
+    }.distinctUntilChanged().shareIn(shareScope, uiSharingStarted, replay = 1)
 
     val favoritesFlow: Flow<List<LibraryAnimeEntity>> = allLibraryFlow.map { entries ->
         entries.filter { it.isFavorite }
-    }
+    }.distinctUntilChanged().shareIn(shareScope, uiSharingStarted, replay = 1)
 
     val recommendationsFlow: Flow<List<RecommendationItem>> = activeProfileIdFlow.flatMapLatest { profileId ->
         db.recommendationDao().observeCacheForProfile(profileId).map { rows ->
             rows.map(RecommendationItem::fromCacheEntity)
         }
-    }
+    }.distinctUntilChanged().shareIn(shareScope, uiSharingStarted, replay = 1)
 
     val pendingYummySyncCountFlow: Flow<Int> = activeProfileIdFlow.flatMapLatest { profileId ->
         db.yummySyncDao().observePendingCountForProfile(profileId)
-    }
+    }.distinctUntilChanged().shareIn(shareScope, uiSharingStarted, replay = 1)
 
     suspend fun refreshRecommendations(force: Boolean = false): List<RecommendationItem> {
         val settings = settingsStore.current()
@@ -735,16 +755,103 @@ class AnimeRepository(
      * Loads home shelves across all enabled providers and merges them into seamless,
      * deduplicated unified shelves prioritized by YummyAnime -> AniLibria -> Shikimori (ADR-0011).
      */
-    suspend fun loadUnifiedHomeSections(forceRefresh: Boolean = false): List<CatalogSection> {
+    suspend fun loadUnifiedHomeSections(forceRefresh: Boolean = false): List<CatalogSection> =
+        loadUnifiedHomeSectionsProgressive(forceRefresh = forceRefresh, onPartialSections = null)
+
+    /**
+     * Loads unified home shelves with stale-while-revalidate disk snapshot caching and progressive
+     * partial updates as fast providers arrive, preventing slow/blocked secondary sources from
+     * stalling cold start.
+     */
+    suspend fun loadUnifiedHomeSectionsProgressive(
+        forceRefresh: Boolean = false,
+        onPartialSections: (suspend (sections: List<CatalogSection>, isFromCache: Boolean) -> Unit)? = null,
+    ): List<CatalogSection> {
         val enabled = settingsStore.current().enabledProviders
         val cacheKey = enabled.sorted().joinToString(",")
+        if (!forceRefresh) {
+            homeUnifiedCache.getIfFresh(cacheKey)?.let { cached ->
+                return cached
+            }
+            homeDiskCache.read(cacheKey)?.let { diskSections ->
+                onPartialSections?.invoke(diskSections, true)
+            }
+        }
+
         return homeUnifiedCache.getOrFetch(cacheKey, forceRefresh = forceRefresh) {
-            val rawSections = loadHomeSections(providerFilterId = null)
+            val providers = registry.activeProviders(enabled)
             val canonicalMap = runCatching { identityStore.getCanonicalByProviderKeyMap() }.getOrDefault(emptyMap())
-            UnifiedCatalogLogic.buildUnifiedHomeSections(
-                rawSections = rawSections,
+            val usePerProviderTimeout = providers.size > 1
+            val collectedByProvider = linkedMapOf<String, List<CatalogSection>>()
+            val errors = mutableListOf<Pair<AnimeProvider, Throwable>>()
+            val lock = Any()
+            val providerOrder = providers.map { it.id }
+
+            coroutineScope {
+                providers.map { provider ->
+                    async {
+                        val res = runCatching {
+                            if (usePerProviderTimeout) {
+                                withTimeoutOrNull(HOME_PROVIDER_TIMEOUT_MS) {
+                                    provider.getHomeSections()
+                                } ?: throw IOException("Таймаут загрузки ${provider.displayName}")
+                            } else {
+                                provider.getHomeSections()
+                            }
+                        }
+                        res.onSuccess { list ->
+                            val partialUnified = synchronized(lock) {
+                                collectedByProvider[provider.id] = list
+                                if (onPartialSections != null && collectedByProvider.size < providers.size) {
+                                    val orderedRaw = providerOrder.flatMap { id -> collectedByProvider[id].orEmpty() }
+                                    if (orderedRaw.isNotEmpty()) {
+                                        UnifiedCatalogLogic.buildUnifiedHomeSections(
+                                            rawSections = orderedRaw,
+                                            canonicalByProviderKey = canonicalMap,
+                                        )
+                                    } else {
+                                        null
+                                    }
+                                } else {
+                                    null
+                                }
+                            }
+                            if (!partialUnified.isNullOrEmpty()) {
+                                onPartialSections?.invoke(partialUnified, false)
+                            }
+                        }.onFailure { err ->
+                            if (err is CancellationException) throw err
+                            synchronized(lock) {
+                                errors.add(provider to err)
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            val finalRaw = providerOrder.flatMap { id -> collectedByProvider[id].orEmpty() }
+            if (finalRaw.isEmpty() && errors.isNotEmpty()) {
+                val details = errors.joinToString("\n") { (provider, err) ->
+                    val msg = err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName
+                    "${provider.displayName}: $msg"
+                }
+                throw IOException(
+                    "Не удалось загрузить каталог ни из одного источника.\n$details",
+                    errors.first().second,
+                )
+            }
+
+            registerCatalogItemsAsync(finalRaw.flatMap { it.items })
+            val unified = UnifiedCatalogLogic.buildUnifiedHomeSections(
+                rawSections = finalRaw,
                 canonicalByProviderKey = canonicalMap,
             )
+            if (unified.isNotEmpty()) {
+                syncScope.launch {
+                    homeDiskCache.write(cacheKey = cacheKey, sections = unified)
+                }
+            }
+            unified
         }
     }
 
@@ -2408,93 +2515,99 @@ class AnimeRepository(
                     throw watchHistoryError
                 }
                 watchHistoryResult.onSuccess { entries ->
-                    for (entry in entries) {
-                        val prevRemoteTs = remoteLatestByYummyId[entry.animeId] ?: 0L
-                        if (entry.updatedAtMs > prevRemoteTs) {
-                            remoteLatestByYummyId[entry.animeId] = entry.updatedAtMs
-                        }
+                    if (entries.isNotEmpty()) {
+                        // Batch all watch-history upserts in a single SQLite transaction so Room
+                        // fires InvalidationTracker once instead of up to 120 times on startup sync.
+                        db.withTransaction {
+                            for (entry in entries) {
+                                val prevRemoteTs = remoteLatestByYummyId[entry.animeId] ?: 0L
+                                if (entry.updatedAtMs > prevRemoteTs) {
+                                    remoteLatestByYummyId[entry.animeId] = entry.updatedAtMs
+                                }
 
-                        val epKey = "${entry.animeId}::${entry.episodeNumber.trim().lowercase()}"
-                        if (epKey in pendingEpisodeKeys) continue
+                                val epKey = "${entry.animeId}::${entry.episodeNumber.trim().lowercase()}"
+                                if (epKey in pendingEpisodeKeys) continue
 
-                        val key = scopedKey(profileId, entry.providerId, entry.animeId)
-                        val relatedKeys = resolveRelatedScopedKeys(profileId, entry.providerId, entry.animeId)
-                        val mergedExisting = AnimeIdentityLogic.mergeWatchStatesForTitle(
-                            db.watchHistoryDao().getAnimeWatchStatesByKeys(relatedKeys),
-                        )
-                        val existing = db.watchHistoryDao().getAnimeWatchState(key) ?: mergedExisting
-                        val posMs = entry.positionSec * 1000L
-                        val durMs = entry.durationSec * 1000L
-                        val completed = durMs > 0L && posMs >= (durMs * 0.88).toLong()
+                                val key = scopedKey(profileId, entry.providerId, entry.animeId)
+                                val relatedKeys = resolveRelatedScopedKeys(profileId, entry.providerId, entry.animeId)
+                                val mergedExisting = AnimeIdentityLogic.mergeWatchStatesForTitle(
+                                    db.watchHistoryDao().getAnimeWatchStatesByKeys(relatedKeys),
+                                )
+                                val existing = db.watchHistoryDao().getAnimeWatchState(key) ?: mergedExisting
+                                val posMs = entry.positionSec * 1000L
+                                val durMs = entry.durationSec * 1000L
+                                val completed = durMs > 0L && posMs >= (durMs * 0.88).toLong()
 
-                        val existingEp = AnimeIdentityLogic.mergeEpisodeProgress(
-                            db.watchHistoryDao().getEpisodeProgressListByKeys(relatedKeys),
-                        ).firstOrNull {
-                            it.episodeNumber.trim().equals(entry.episodeNumber.trim(), ignoreCase = true) ||
-                                (entry.episodeSort > 0.0 && it.episodeSort == entry.episodeSort)
-                        }
-                        if (
-                            YummySyncLogic.shouldApplyRemoteEpisodeProgress(
-                                existingEp = existingEp,
-                                remotePositionMs = posMs,
-                                remoteCompleted = completed,
-                                remoteUpdatedAtMs = entry.updatedAtMs,
-                            )
-                        ) {
-                            db.watchHistoryDao().upsertEpisodeProgress(
-                                EpisodeProgressEntity(
-                                    compositeKey = key,
-                                    episodeNumber = entry.episodeNumber,
-                                    episodeSort = entry.episodeSort,
-                                    positionMs = posMs,
-                                    durationMs = durMs.takeIf { it > 0L } ?: (existingEp?.durationMs ?: 0L),
-                                    isWatched = completed || (existingEp?.isWatched == true),
-                                    updatedAtMs = entry.updatedAtMs,
-                                    profileId = profileId,
-                                ),
-                            )
-                        }
+                                val existingEp = AnimeIdentityLogic.mergeEpisodeProgress(
+                                    db.watchHistoryDao().getEpisodeProgressListByKeys(relatedKeys),
+                                ).firstOrNull {
+                                    it.episodeNumber.trim().equals(entry.episodeNumber.trim(), ignoreCase = true) ||
+                                        (entry.episodeSort > 0.0 && it.episodeSort == entry.episodeSort)
+                                }
+                                if (
+                                    YummySyncLogic.shouldApplyRemoteEpisodeProgress(
+                                        existingEp = existingEp,
+                                        remotePositionMs = posMs,
+                                        remoteCompleted = completed,
+                                        remoteUpdatedAtMs = entry.updatedAtMs,
+                                    )
+                                ) {
+                                    db.watchHistoryDao().upsertEpisodeProgress(
+                                        EpisodeProgressEntity(
+                                            compositeKey = key,
+                                            episodeNumber = entry.episodeNumber,
+                                            episodeSort = entry.episodeSort,
+                                            positionMs = posMs,
+                                            durationMs = durMs.takeIf { it > 0L } ?: (existingEp?.durationMs ?: 0L),
+                                            isWatched = completed || (existingEp?.isWatched == true),
+                                            updatedAtMs = entry.updatedAtMs,
+                                            profileId = profileId,
+                                        ),
+                                    )
+                                }
 
-                        if (
-                            YummySyncLogic.shouldApplyRemoteWatchToState(
-                                existing = existing,
-                                remoteEpisodeSort = entry.episodeSort,
-                                remotePositionMs = posMs,
-                                remoteCompleted = completed,
-                                remoteUpdatedAtMs = entry.updatedAtMs,
-                            )
-                        ) {
-                            val updatedKnown = maxOf(existing?.knownEpisodesCount ?: 0, entry.episodeSort.toInt())
-                            db.watchHistoryDao().upsertAnimeWatchState(
-                                AnimeWatchStateEntity(
-                                    compositeKey = key,
-                                    providerId = entry.providerId,
-                                    animeId = entry.animeId,
-                                    title = entry.animeTitle,
-                                    posterUrl = entry.posterUrl,
-                                    lastEpisodeId = entry.remoteVideoId?.toString() ?: entry.episodeNumber,
-                                    lastEpisodeNumber = entry.episodeNumber,
-                                    lastEpisodeSort = entry.episodeSort,
-                                    lastTranslationName = entry.translationName.ifBlank { existing?.lastTranslationName.orEmpty() },
-                                    lastPlayerName = entry.playerName.ifBlank { existing?.lastPlayerName.orEmpty() },
-                                    lastRemoteVideoId = entry.remoteVideoId ?: existing?.lastRemoteVideoId,
-                                    positionMs = posMs,
-                                    durationMs = durMs.takeIf { it > 0L } ?: (existing?.durationMs ?: 0L),
-                                    isCompleted = completed,
-                                    updatedAtMs = entry.updatedAtMs,
-                                    knownEpisodesCount = updatedKnown,
-                                    newEpisodesCount = if (entry.episodeSort.toInt() > (existing?.knownEpisodesCount ?: 0)) {
-                                        0
-                                    } else {
-                                        existing?.newEpisodesCount ?: 0
-                                    },
-                                    profileId = profileId,
-                                    isSeriesCompleted = (existing?.isSeriesCompleted == true) ||
-                                        (completed && (existing?.knownEpisodesCount ?: 0) > 0 && entry.episodeSort >= (existing?.knownEpisodesCount ?: 0)),
-                                    isDismissedFromContinueWatching = existing?.isDismissedFromContinueWatching ?: false,
-                                ),
-                            )
-                            pulledWatches++
+                                if (
+                                    YummySyncLogic.shouldApplyRemoteWatchToState(
+                                        existing = existing,
+                                        remoteEpisodeSort = entry.episodeSort,
+                                        remotePositionMs = posMs,
+                                        remoteCompleted = completed,
+                                        remoteUpdatedAtMs = entry.updatedAtMs,
+                                    )
+                                ) {
+                                    val updatedKnown = maxOf(existing?.knownEpisodesCount ?: 0, entry.episodeSort.toInt())
+                                    db.watchHistoryDao().upsertAnimeWatchState(
+                                        AnimeWatchStateEntity(
+                                            compositeKey = key,
+                                            providerId = entry.providerId,
+                                            animeId = entry.animeId,
+                                            title = entry.animeTitle,
+                                            posterUrl = entry.posterUrl,
+                                            lastEpisodeId = entry.remoteVideoId?.toString() ?: entry.episodeNumber,
+                                            lastEpisodeNumber = entry.episodeNumber,
+                                            lastEpisodeSort = entry.episodeSort,
+                                            lastTranslationName = entry.translationName.ifBlank { existing?.lastTranslationName.orEmpty() },
+                                            lastPlayerName = entry.playerName.ifBlank { existing?.lastPlayerName.orEmpty() },
+                                            lastRemoteVideoId = entry.remoteVideoId ?: existing?.lastRemoteVideoId,
+                                            positionMs = posMs,
+                                            durationMs = durMs.takeIf { it > 0L } ?: (existing?.durationMs ?: 0L),
+                                            isCompleted = completed,
+                                            updatedAtMs = entry.updatedAtMs,
+                                            knownEpisodesCount = updatedKnown,
+                                            newEpisodesCount = if (entry.episodeSort.toInt() > (existing?.knownEpisodesCount ?: 0)) {
+                                                0
+                                            } else {
+                                                existing?.newEpisodesCount ?: 0
+                                            },
+                                            profileId = profileId,
+                                            isSeriesCompleted = (existing?.isSeriesCompleted == true) ||
+                                                (completed && (existing?.knownEpisodesCount ?: 0) > 0 && entry.episodeSort >= (existing?.knownEpisodesCount ?: 0)),
+                                            isDismissedFromContinueWatching = existing?.isDismissedFromContinueWatching ?: false,
+                                        ),
+                                    )
+                                    pulledWatches++
+                                }
+                            }
                         }
                     }
                 }
@@ -2535,6 +2648,7 @@ class AnimeRepository(
                 // Phase 3: Pull & 3-way reconcile all 6 YummyAnime lists + favorites
                 val cloudItemsByList = linkedMapOf<WatchListType, List<AnimeItem>>()
                 val fetchedListTypes = linkedSetOf<WatchListType>()
+                val allFetchedCloudItems = mutableListOf<AnimeItem>()
                 for (listType in YummySyncLogic.ALL_LIST_TYPES) {
                     val listRes = provider.fetchUserList(account.userId, listType)
                     val listErr = listRes.exceptionOrNull()
@@ -2544,8 +2658,11 @@ class AnimeRepository(
                     listRes.onSuccess { items ->
                         fetchedListTypes.add(listType)
                         cloudItemsByList[listType] = items
-                        runCatching { identityStore.registerInformativeItems(items) }
+                        allFetchedCloudItems.addAll(items)
                     }
+                }
+                if (allFetchedCloudItems.isNotEmpty()) {
+                    runCatching { identityStore.registerInformativeItems(allFetchedCloudItems) }
                 }
 
                 val localEntries = db.libraryDao().getAllForProfile(profileId)
@@ -2586,17 +2703,26 @@ class AnimeRepository(
                     scopedKeyBuilder = ::scopedKey,
                 )
 
-                if (plan.localUpserts.isNotEmpty()) {
-                    db.libraryDao().upsertAll(plan.localUpserts)
-                }
-                if (plan.localDeleteKeys.isNotEmpty()) {
-                    db.libraryDao().deleteByKeys(plan.localDeleteKeys)
-                }
-                if (plan.snapshotUpserts.isNotEmpty()) {
-                    db.yummySyncDao().upsertSnapshots(plan.snapshotUpserts)
-                }
-                for (delYummyId in plan.snapshotDeleteYummyIds) {
-                    db.yummySyncDao().deleteSnapshot(profileId, delYummyId)
+                if (
+                    plan.localUpserts.isNotEmpty() ||
+                    plan.localDeleteKeys.isNotEmpty() ||
+                    plan.snapshotUpserts.isNotEmpty() ||
+                    plan.snapshotDeleteYummyIds.isNotEmpty()
+                ) {
+                    db.withTransaction {
+                        if (plan.localUpserts.isNotEmpty()) {
+                            db.libraryDao().upsertAll(plan.localUpserts)
+                        }
+                        if (plan.localDeleteKeys.isNotEmpty()) {
+                            db.libraryDao().deleteByKeys(plan.localDeleteKeys)
+                        }
+                        if (plan.snapshotUpserts.isNotEmpty()) {
+                            db.yummySyncDao().upsertSnapshots(plan.snapshotUpserts)
+                        }
+                        for (delYummyId in plan.snapshotDeleteYummyIds) {
+                            db.yummySyncDao().deleteSnapshot(profileId, delYummyId)
+                        }
+                    }
                 }
                 pulledLists = plan.pulledCount
 
@@ -2658,5 +2784,6 @@ class AnimeRepository(
     companion object {
         private const val EPISODE_CHECK_COOLDOWN_MS = 15L * 60L * 1000L
         private const val EXTRA_SOURCE_TIMEOUT_MS = 5_000L
+        private const val HOME_PROVIDER_TIMEOUT_MS = 8_000L
     }
 }

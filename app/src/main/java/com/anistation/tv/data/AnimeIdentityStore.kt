@@ -78,11 +78,30 @@ class AnimeIdentityStore(
         val informative = items.filter { item ->
             AnimeIdentityLogic.effectiveShikimoriId(item.providerId, item.id, item.shikimoriId) != null ||
                 AnimeIdentityLogic.normalizeAlias(item.anilibriaAlias) != null
-        }
+        }.distinctBy { it.providerId to it.id }
         if (informative.isEmpty()) return
 
+        // Fast-path pre-check: avoid starting a Room write transaction (and triggering table
+        // invalidations) when every informative item is already stored with identical link metadata.
+        val existingByKey = dao.getAllLinks().associateBy { it.providerId to it.animeId }
+        val needsWrite = informative.filter { item ->
+            val existing = existingByKey[item.providerId to item.id] ?: return@filter true
+            val itemShiki = AnimeIdentityLogic.effectiveShikimoriId(item.providerId, item.id, item.shikimoriId)
+            val itemAlias = AnimeIdentityLogic.normalizeAlias(item.anilibriaAlias)
+            val normTitle = AnimeIdentityLogic.normalizeTitle(item.title)
+            val mergedShiki = itemShiki ?: existing.shikimoriId
+            val mergedAlias = itemAlias ?: existing.anilibriaAlias
+            val effectiveNormTitle = normTitle.ifBlank { existing.normalizedTitle }
+            val effectiveYear = item.year ?: existing.year
+            existing.shikimoriId != mergedShiki ||
+                existing.anilibriaAlias != mergedAlias ||
+                existing.normalizedTitle != effectiveNormTitle ||
+                existing.year != effectiveYear
+        }
+        if (needsWrite.isEmpty()) return
+
         db.withTransaction {
-            for (item in informative) {
+            for (item in needsWrite) {
                 registerItemInTransaction(item, nowMs)
             }
         }
@@ -236,7 +255,15 @@ class AnimeIdentityStore(
             year = item.year ?: existingSelf?.year,
             updatedAtMs = maxOf(nowMs, existingSelf?.updatedAtMs ?: 0L),
         )
-        dao.upsert(entity)
+        val unchanged = existingSelf != null &&
+            existingSelf.canonicalId == entity.canonicalId &&
+            existingSelf.shikimoriId == entity.shikimoriId &&
+            existingSelf.anilibriaAlias == entity.anilibriaAlias &&
+            existingSelf.normalizedTitle == entity.normalizedTitle &&
+            existingSelf.year == entity.year
+        if (!unchanged) {
+            dao.upsert(entity)
+        }
         return targetCanonical
     }
 }

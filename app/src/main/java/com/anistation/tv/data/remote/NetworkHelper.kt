@@ -1,9 +1,13 @@
 package com.anistation.tv.data.remote
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -57,15 +61,50 @@ object NetworkHelper {
         coerceInputValues = true
     }
 
+    private val sharedConnectionPool = ConnectionPool(16, 5, TimeUnit.MINUTES)
+
     @Volatile
     var okHttpClient: OkHttpClient = buildDefaultClient()
+        private set
+
+    @Volatile
+    var imageOkHttpClient: OkHttpClient = buildImageClient(okHttpClient)
         private set
 
     @Volatile
     var activeDohProvider: DohProvider = DohProvider.OFF
         private set
 
+    @Volatile
+    private var dohConfiguredOnce: Boolean = false
+
+    @Volatile
+    private var pendingDohInit: CompletableDeferred<Unit>? = null
+
+    fun markDohInitPending() {
+        synchronized(this) {
+            if (!dohConfiguredOnce && pendingDohInit == null) {
+                pendingDohInit = CompletableDeferred()
+            }
+        }
+    }
+
+    suspend fun awaitDohConfigured(timeoutMs: Long = 600L) {
+        val deferred = pendingDohInit ?: return
+        if (deferred.isCompleted) return
+        withTimeoutOrNull(timeoutMs) {
+            deferred.await()
+        }
+    }
+
     private fun buildDefaultClient(): OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(sharedConnectionPool)
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 12
+            },
+        )
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
@@ -73,12 +112,34 @@ object NetworkHelper {
         .followSslRedirects(true)
         .build()
 
+    private fun buildImageClient(baseClient: OkHttpClient): OkHttpClient = baseClient.newBuilder()
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 48
+                maxRequestsPerHost = 8
+            },
+        )
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
+        .build()
+
     @Synchronized
     fun configureDoh(provider: DohProvider) {
+        if (dohConfiguredOnce && activeDohProvider == provider) {
+            pendingDohInit?.complete(Unit)
+            return
+        }
         val dohUrl = provider.dohUrl
         if (provider == DohProvider.OFF || dohUrl.isNullOrBlank()) {
-            okHttpClient = buildDefaultClient()
-            activeDohProvider = DohProvider.OFF
+            if (activeDohProvider != DohProvider.OFF) {
+                val defaultClient = buildDefaultClient()
+                okHttpClient = defaultClient
+                imageOkHttpClient = buildImageClient(defaultClient)
+                activeDohProvider = DohProvider.OFF
+            }
+            dohConfiguredOnce = true
+            pendingDohInit?.complete(Unit)
             return
         }
 
@@ -97,11 +158,16 @@ object NetworkHelper {
 
         if (configuredClient != null) {
             okHttpClient = configuredClient
+            imageOkHttpClient = buildImageClient(configuredClient)
             activeDohProvider = provider
-        } else {
-            okHttpClient = buildDefaultClient()
+        } else if (activeDohProvider != DohProvider.OFF) {
+            val defaultClient = buildDefaultClient()
+            okHttpClient = defaultClient
+            imageOkHttpClient = buildImageClient(defaultClient)
             activeDohProvider = DohProvider.OFF
         }
+        dohConfiguredOnce = true
+        pendingDohInit?.complete(Unit)
     }
 
     fun normalizeUrl(raw: String?, defaultHost: String = "https://yummyani.me"): String {
@@ -119,6 +185,7 @@ object NetworkHelper {
         url: String,
         headers: Map<String, String> = emptyMap(),
     ): String = withContext(Dispatchers.IO) {
+        awaitDohConfigured()
         val reqBuilder = Request.Builder()
             .url(url)
             .header("User-Agent", DEFAULT_USER_AGENT)
@@ -138,6 +205,7 @@ object NetworkHelper {
         headers: Map<String, String> = emptyMap(),
         jsonBody: String? = null,
     ): Pair<Int, JsonElement?> = withContext(Dispatchers.IO) {
+        awaitDohConfigured()
         val mediaType = "application/json; charset=utf-8".toMediaType()
         val body: RequestBody? = when {
             jsonBody != null -> jsonBody.toRequestBody(mediaType)

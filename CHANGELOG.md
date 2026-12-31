@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-31 (`versionCode = 43`)
+### Changed
+- **Комплексная оптимизация холодного старта и плавности TV-интерфейса (`R8`, `Baseline Profile`, `AppDatabase` v11, `Modifier.Node`)**:
+  - **R8 + Resource Shrinking + App Baseline Profile**: включена минификация и очистка неиспользуемого байткода/ресурсов в релизных сборках (`isMinifyEnabled = true`, `isShrinkResources = true`), удалён неиспользуемый `androidx.tv:tv-material`, добавлены `compose_compiler_config.conf` и собственный ART `baseline-prof.txt` — размер APK сократился с ~16 МБ до **~3.5 МБ**, а байткод — с 4 DEX-файлов (53 МБ, 34.8k классов) до **1 DEX (~5.6 МБ, ~6k классов)**.
+  - **Мгновенная Главная и разгрузка старта**: добавлен stale-while-revalidate дисковый кэш витрины (`HomeSectionsDiskCache`) и прогрессивная подгрузка провайдеров (`loadUnifiedHomeSectionsProgressive` с таймаутом `8с` на медленный источник); отложены фоновые задачи старта (WorkManager, проверка обновлений GitHub, синк YummyAnime, `checkForNewEpisodes`, `refreshRecommendations`, `repairRegressedWatchStates`) до первого показа Главной (`reportFullyDrawn()`); устранено пересоздание `OkHttpClient` при `DoH = OFF` и разделены пулы `Dispatcher` для API и постеров Coil.
+  - **Ускорение БД и карточек (`MIGRATION_10_11`)**: добавлены составные SQLite-индексы по `profileId`, потоки `AnimeRepository` расшарены через `shareIn`, записи синка YummyAnime объединены в единые транзакции, `AnimeIdentityStore` пропускает неизменившиеся ссылки, а карточки YummyAnime и Shikimori загружают оптимальные размеры постеров (`medium`/`preview`/`mainUrl`) вместо полноразмерных оригиналов.
+  - **Плавная навигация 60 fps по меню и полкам**: `Modifier.tvLongClickable` и `consumeStaleSelectKeyEvents` переписаны с `Modifier.composed` на zero-recomposition `Modifier.Node`, анимация бокового меню перенесена в `Modifier.layout` и изолирована от корня (`TvNavigationRailOverlay`), убран двойной рендер `Crossfade` при смене вкладок, `userActivitySeqFlow` заставки переведён на `collectLatest` без рекомпозиции корня на каждое нажатие пульта, а `AmbientBackdropGlow` и заголовки полок изолированы от перекомпозиции `HomeScreen`/`DetailsScreen` с кэшированием `Brush` и ограничением области свечения.
+
 ## [1.16.1] - 2026-12-31 (`versionCode = 42`)
 ### Fixed
 - **Критическое исправление синхронизации истории просмотров и списков YummyAnime (`YummyAnimeProvider`, `YummySyncLogic`, `AnimeRepository`)**:

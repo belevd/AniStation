@@ -51,6 +51,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -59,6 +60,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -93,6 +95,7 @@ import com.anistation.tv.domain.model.AnimeIdentityLogic
 import com.anistation.tv.domain.model.AnimeItem
 import com.anistation.tv.domain.model.WatchListType
 import com.anistation.tv.domain.recommendation.RecommendationItem
+import com.anistation.tv.perf.StartupPerformanceTracker
 import com.anistation.tv.player.DubbingPickerLogic
 import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.player.PlayerLogic
@@ -106,13 +109,15 @@ import com.anistation.tv.ui.components.consumeStaleSelectKeyEvents
 import com.anistation.tv.ui.components.providerBadgeColor
 import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.navigation.HomeTabState
-import com.anistation.tv.ui.theme.AmbientBackdropGlow
+import com.anistation.tv.ui.theme.AmbientBackdropGlowForUrl
 import com.anistation.tv.ui.theme.AniColors
 import com.anistation.tv.ui.theme.AniSpacing
-import com.anistation.tv.ui.theme.rememberAmbientColor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -136,6 +141,28 @@ private val HeroVerticalGradient = Brush.verticalGradient(
 )
 
 private val ShelfTitleInactiveColor = Color(0xA8F8FAFC)
+
+private data class HomeCardFocusSignal(
+    val ambientUrl: String?,
+    val prefetchProviderId: String? = null,
+    val prefetchAnimeId: String? = null,
+)
+
+@Composable
+private fun ShelfTitleText(
+    text: String,
+    sectionKey: String,
+    focusedSectionKeyState: State<String?>,
+) {
+    val active = focusedSectionKeyState.value == sectionKey
+    Text(
+        text = text,
+        style = MaterialTheme.typography.headlineSmall,
+        color = if (active) AniColors.TextPrimary else ShelfTitleInactiveColor,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
 
 private sealed interface HomeQuickActionTarget {
     val anime: AnimeItem
@@ -161,6 +188,7 @@ fun HomeScreen(
     state: HomeTabState,
     isTopLayer: Boolean = true,
     autoFocusHeroOnFirstLoad: Boolean = false,
+    onFirstContentReady: () -> Unit = {},
     onOpenAnime: (providerId: String, animeId: String) -> Unit,
     onPlay: (PlaybackRequest) -> Unit = {},
     onOpenSearch: () -> Unit = {},
@@ -266,17 +294,31 @@ fun HomeScreen(
     var cwActionEntry by remember { mutableStateOf<AnimeWatchStateEntity?>(null) }
     var quickActionTarget by remember { mutableStateOf<HomeQuickActionTarget?>(null) }
     var pendingFocusKeyAfterDialog by remember { mutableStateOf<String?>(null) }
-    var focusedAmbientImageUrl by remember { mutableStateOf<String?>(null) }
-    var focusedSectionKey by remember { mutableStateOf<String?>(null) }
+    val focusedAmbientUrlState = remember { mutableStateOf<String?>(null) }
+    val focusedSectionKeyState = remember { mutableStateOf<String?>(null) }
+    val pendingFocusWorkFlow = remember { MutableStateFlow<HomeCardFocusSignal?>(null) }
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requesterFor(key: String): FocusRequester = focusRequesters.getOrPut(key) { FocusRequester() }
 
-    val activeHeroImageUrl = computedSlides.getOrNull(state.heroSlideIndex)?.item?.let {
-        it.backdropUrl ?: it.posterUrl
+    val ambientImageUrlState = remember(state) {
+        derivedStateOf {
+            focusedAmbientUrlState.value
+                ?: state.heroSlides.getOrNull(state.heroSlideIndex)?.item?.let {
+                    it.backdropUrl ?: it.posterUrl
+                }
+        }
     }
-    val ambientColor by rememberAmbientColor(
-        imageUrl = focusedAmbientImageUrl ?: activeHeroImageUrl,
-    )
+
+    LaunchedEffect(Unit) {
+        pendingFocusWorkFlow.collectLatest { signal ->
+            if (signal == null) return@collectLatest
+            delay(320L)
+            focusedAmbientUrlState.value = signal.ambientUrl
+            if (signal.prefetchProviderId != null && signal.prefetchAnimeId != null) {
+                repository.prefetchAnimeDetails(signal.prefetchProviderId, signal.prefetchAnimeId)
+            }
+        }
+    }
 
     fun isFocusKeyAttached(key: String): Boolean {
         val visibleRows = state.listState.layoutInfo.visibleItemsInfo
@@ -331,8 +373,9 @@ fun HomeScreen(
     // so the full banner is visible immediately on the first Up press, and reset ambient/section state.
     LaunchedEffect(heroHasFocus) {
         if (heroHasFocus) {
-            focusedAmbientImageUrl = null
-            focusedSectionKey = null
+            pendingFocusWorkFlow.value = null
+            focusedAmbientUrlState.value = null
+            focusedSectionKeyState.value = null
             withFrameNanos {}
             if (state.listState.firstVisibleItemIndex > 0 || state.listState.firstVisibleItemScrollOffset > 0) {
                 state.listState.animateScrollToItem(index = 0, scrollOffset = 0)
@@ -394,7 +437,24 @@ fun HomeScreen(
                 val loaded = if (filterSnapshot != null) {
                     repository.loadHomeSections(filterSnapshot).filter { it.providerId == filterSnapshot }
                 } else {
-                    repository.loadUnifiedHomeSections(forceRefresh = force)
+                    repository.loadUnifiedHomeSectionsProgressive(
+                        forceRefresh = force,
+                        onPartialSections = { partial, isFromCache ->
+                            if (seq != requestSeq || partial.isEmpty()) return@loadUnifiedHomeSectionsProgressive
+                            Snapshot.withMutableSnapshot {
+                                if (state.sections.isEmpty() || !isFromCache) {
+                                    state.sections = partial
+                                }
+                                state.errorMsg = null
+                                state.hasLoadedOnce = true
+                                state.lastLoadedSignature = signature
+                                if (!isFromCache) {
+                                    state.isLoading = false
+                                }
+                            }
+                            onFirstContentReady()
+                        },
+                    )
                 }
                 if (seq != requestSeq) return@launch
                 Snapshot.withMutableSnapshot {
@@ -404,19 +464,24 @@ fun HomeScreen(
                     state.lastLoadedSignature = signature
                     state.isLoading = false
                 }
+                StartupPerformanceTracker.markFreshCatalogLoaded()
+                onFirstContentReady()
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Throwable) {
                 if (seq != requestSeq) return@launch
                 Snapshot.withMutableSnapshot {
-                    if (state.lastLoadedSignature != signature) {
+                    if (state.lastLoadedSignature != signature && state.sections.isEmpty()) {
                         state.sections = emptyList()
                     }
-                    state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка загрузки источника"
+                    if (state.sections.isEmpty()) {
+                        state.errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "Ошибка загрузки источника"
+                    }
                     state.hasLoadedOnce = true
                     state.lastLoadedSignature = signature
                     state.isLoading = false
                 }
+                onFirstContentReady()
             } finally {
                 if (seq == requestSeq && state.isLoading) {
                     state.isLoading = false
@@ -544,8 +609,12 @@ fun HomeScreen(
     }
 
     LaunchedEffect(Unit) {
+        snapshotFlow { state.hasLoadedOnce }.first { it }
+        delay(3_500L)
         runCatching { repository.checkForNewEpisodes() }
     }
+
+    var hasRefreshedRecsOnce by remember { mutableStateOf(false) }
 
     val recommendationTasteSignature = remember(
         settings.activeProfileId,
@@ -565,11 +634,19 @@ fun HomeScreen(
 
     LaunchedEffect(recommendationTasteSignature) {
         if (allWatchStates.isNotEmpty() || allLibrary.isNotEmpty()) {
+            if (!hasRefreshedRecsOnce) {
+                snapshotFlow { state.hasLoadedOnce }.first { it }
+                delay(1_200L)
+                hasRefreshedRecsOnce = true
+            } else {
+                delay(250L)
+            }
             runCatching { repository.refreshRecommendations(force = false) }
         }
     }
 
-    LaunchedEffect(state.selectedProviderFilter, settings.enabledProviders) {
+    LaunchedEffect(settingsLoaded != null, state.selectedProviderFilter, settings.enabledProviders) {
+        if (settingsLoaded == null) return@LaunchedEffect
         reload(force = false)
     }
 
@@ -647,8 +724,8 @@ fun HomeScreen(
             }
             .focusGroup(),
     ) {
-        AmbientBackdropGlow(
-            ambientColor = ambientColor,
+        AmbientBackdropGlowForUrl(
+            imageUrlState = ambientImageUrlState,
             modifier = Modifier.fillMaxSize(),
         )
 
@@ -695,13 +772,15 @@ fun HomeScreen(
                             val nextIdx = HomeHeroLogic.prevSlideIndex(state.heroSlideIndex, computedSlides.size)
                             state.heroSlideIndex = nextIdx
                             state.heroItem = computedSlides.getOrNull(nextIdx)?.item
-                            focusedAmbientImageUrl = null
+                            pendingFocusWorkFlow.value = null
+                            focusedAmbientUrlState.value = null
                         },
                         onNextSlide = {
                             val nextIdx = HomeHeroLogic.nextSlideIndex(state.heroSlideIndex, computedSlides.size)
                             state.heroSlideIndex = nextIdx
                             state.heroItem = computedSlides.getOrNull(nextIdx)?.item
-                            focusedAmbientImageUrl = null
+                            pendingFocusWorkFlow.value = null
+                            focusedAmbientUrlState.value = null
                         },
                         onOpenSearch = onOpenSearch,
                     )
@@ -710,18 +789,15 @@ fun HomeScreen(
                 // 2. Continue Watching Row (filtered by selected provider when active)
                 if (visibleContinue.isNotEmpty()) {
                     item(key = "continue_watching", contentType = "continue_watching") {
-                        val cwActive = focusedSectionKey == "continue_watching"
                         Column {
                             Row(
                                 modifier = Modifier.padding(horizontal = AniSpacing.ScreenHorizontal),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
+                                ShelfTitleText(
                                     text = "Продолжить просмотр",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = if (cwActive) AniColors.TextPrimary else ShelfTitleInactiveColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    sectionKey = "continue_watching",
+                                    focusedSectionKeyState = focusedSectionKeyState,
                                 )
                                 Spacer(Modifier.width(10.dp))
                                 Text(
@@ -756,8 +832,10 @@ fun HomeScreen(
                                             modifier = Modifier
                                                 .onFocusChanged { focusState ->
                                                     if (focusState.isFocused) {
-                                                        focusedSectionKey = "continue_watching"
-                                                        focusedAmbientImageUrl = entry.posterUrl
+                                                        focusedSectionKeyState.value = "continue_watching"
+                                                        pendingFocusWorkFlow.value = HomeCardFocusSignal(
+                                                            ambientUrl = entry.posterUrl,
+                                                        )
                                                     }
                                                 }
                                                 .testTag("cw_card_${entry.compositeKey}"),
@@ -780,7 +858,6 @@ fun HomeScreen(
                 // 3. Personal Recommendations Row (ADR-0012 — hidden on cold-start empty profile)
                 if (uniqueRecommendations.isNotEmpty() && state.selectedProviderFilter == null) {
                     item(key = "personal_recommendations", contentType = "recommendations_row") {
-                        val recActive = focusedSectionKey == "personal_recommendations"
                         Column(modifier = Modifier.testTag("home_recommendations_section")) {
                             Row(
                                 modifier = Modifier.padding(horizontal = AniSpacing.ScreenHorizontal),
@@ -794,12 +871,10 @@ fun HomeScreen(
                                         .background(AniColors.AccentCyan),
                                 )
                                 Spacer(Modifier.width(10.dp))
-                                Text(
+                                ShelfTitleText(
                                     text = "Рекомендуем вам",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = if (recActive) AniColors.TextPrimary else ShelfTitleInactiveColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    sectionKey = "personal_recommendations",
+                                    focusedSectionKeyState = focusedSectionKeyState,
                                 )
                                 Spacer(Modifier.width(12.dp))
                                 Text(
@@ -834,14 +909,15 @@ fun HomeScreen(
                                             modifier = Modifier
                                                 .onFocusChanged { focusState ->
                                                     if (focusState.isFocused) {
-                                                        focusedSectionKey = "personal_recommendations"
+                                                        focusedSectionKeyState.value = "personal_recommendations"
+                                                        pendingFocusWorkFlow.value = HomeCardFocusSignal(
+                                                            ambientUrl = rec.item.backdropUrl ?: rec.item.posterUrl,
+                                                            prefetchProviderId = rec.item.providerId,
+                                                            prefetchAnimeId = rec.item.id,
+                                                        )
                                                     }
                                                 }
                                                 .testTag("home_rec_${rec.canonicalId}"),
-                                            onFocused = {
-                                                focusedSectionKey = "personal_recommendations"
-                                                focusedAmbientImageUrl = rec.item.backdropUrl ?: rec.item.posterUrl
-                                            },
                                             onClick = {
                                                 state.lastFocusedKey = cardKey
                                                 onOpenAnime(rec.item.providerId, rec.item.id)
@@ -969,7 +1045,6 @@ fun HomeScreen(
                 itemsIndexed(sections, key = { _, it -> it.id }, contentType = { _, _ -> "section_row" }) { sectionIdx, section ->
                     val uniqueItems = remember(section.items) { section.items.distinctBy { it.compositeKey } }
                     val isTopRankedSection = sectionIdx == 0 && uniqueItems.size >= 3
-                    val sectionActive = focusedSectionKey == section.id
                     Column {
                         Row(
                             modifier = Modifier
@@ -1008,12 +1083,10 @@ fun HomeScreen(
                                 }
                                 Spacer(Modifier.width(8.dp))
                             }
-                            Text(
+                            ShelfTitleText(
                                 text = section.title,
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = if (sectionActive) AniColors.TextPrimary else ShelfTitleInactiveColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                                sectionKey = section.id,
+                                focusedSectionKeyState = focusedSectionKeyState,
                             )
                             section.subtitle?.let { sub ->
                                 Spacer(Modifier.width(12.dp))
@@ -1052,15 +1125,15 @@ fun HomeScreen(
                                                 .focusRequester(requesterFor(cardKey))
                                                 .onFocusChanged { focusState ->
                                                     if (focusState.isFocused) {
-                                                        focusedSectionKey = section.id
+                                                        focusedSectionKeyState.value = section.id
+                                                        pendingFocusWorkFlow.value = HomeCardFocusSignal(
+                                                            ambientUrl = anime.backdropUrl ?: anime.posterUrl,
+                                                            prefetchProviderId = anime.providerId,
+                                                            prefetchAnimeId = anime.id,
+                                                        )
                                                     }
                                                 }
                                                 .testTag("home_poster_${anime.compositeKey}"),
-                                            onFocused = {
-                                                focusedSectionKey = section.id
-                                                focusedAmbientImageUrl = anime.backdropUrl ?: anime.posterUrl
-                                                repository.prefetchAnimeDetails(anime.providerId, anime.id)
-                                            },
                                             onLongClick = {
                                                 quickActionTarget = HomeQuickActionTarget.Catalog(anime, cardKey)
                                             },
@@ -1076,15 +1149,15 @@ fun HomeScreen(
                                             modifier = Modifier
                                                 .onFocusChanged { focusState ->
                                                     if (focusState.isFocused) {
-                                                        focusedSectionKey = section.id
+                                                        focusedSectionKeyState.value = section.id
+                                                        pendingFocusWorkFlow.value = HomeCardFocusSignal(
+                                                            ambientUrl = anime.backdropUrl ?: anime.posterUrl,
+                                                            prefetchProviderId = anime.providerId,
+                                                            prefetchAnimeId = anime.id,
+                                                        )
                                                     }
                                                 }
                                                 .testTag("home_poster_${anime.compositeKey}"),
-                                            onFocused = {
-                                                focusedSectionKey = section.id
-                                                focusedAmbientImageUrl = anime.backdropUrl ?: anime.posterUrl
-                                                repository.prefetchAnimeDetails(anime.providerId, anime.id)
-                                            },
                                             onLongClick = {
                                                 quickActionTarget = HomeQuickActionTarget.Catalog(anime, cardKey)
                                             },

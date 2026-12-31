@@ -16,8 +16,8 @@ android {
         applicationId = "com.anistation.tv"
         minSdk = 24
         targetSdk = 35
-        versionCode = 42
-        versionName = "1.16.1"
+        versionCode = 43
+        versionName = "1.17.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resValue("string", "search_suggest_authority", "com.anistation.tv.search")
@@ -46,7 +46,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -76,6 +77,10 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    composeCompiler {
+        stabilityConfigurationFiles.add(layout.projectDirectory.file("compose_compiler_config.conf"))
     }
 
     testOptions {
@@ -118,8 +123,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Compose for TV (Android TV / Yandex TV Station)
-    implementation("androidx.tv:tv-material:1.0.0")
+    // Baseline Profile installer for AOT compilation of hot startup/navigation paths on TV
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
     // Media3 ExoPlayer (HLS + DASH + OkHttp custom Referer/Origin headers + GPU video effects)
     val media3Version = "1.5.1"

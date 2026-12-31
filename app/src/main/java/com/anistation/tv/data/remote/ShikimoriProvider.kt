@@ -324,9 +324,12 @@ class ShikimoriProvider(
             val title = russian.ifBlank { name }.ifBlank { "Аниме #$shikiId" }
             val origTitle = name.takeIf { it.isNotBlank() && it != title }
             val posterObj = obj["poster"] as? JsonObject
-            val posterPath = posterObj?.get("originalUrl")?.asStringOrNull()
+            val cardPosterPath = posterObj?.get("mainUrl")?.asStringOrNull()
+                ?: posterObj?.get("originalUrl")?.asStringOrNull()
+            val backdropPath = posterObj?.get("originalUrl")?.asStringOrNull()
                 ?: posterObj?.get("mainUrl")?.asStringOrNull()
-            val posterUrl = NetworkHelper.normalizeUrl(posterPath, activeHost)
+            val posterUrl = NetworkHelper.normalizeUrl(cardPosterPath, activeHost)
+            val backdropUrl = NetworkHelper.normalizeUrl(backdropPath, activeHost).ifBlank { posterUrl }
             val year = (obj["airedOn"] as? JsonObject)?.get("year")?.asIntOrNull()?.takeIf { it > 1900 }
             val genres = (obj["genres"] as? JsonArray)?.mapNotNull { g ->
                 val gObj = g as? JsonObject ?: return@mapNotNull null
@@ -342,7 +345,7 @@ class ShikimoriProvider(
                     title = title,
                     originalTitle = origTitle,
                     posterUrl = posterUrl,
-                    backdropUrl = posterUrl,
+                    backdropUrl = backdropUrl,
                     year = year,
                     rating = obj["score"]?.asDoubleOrNull()?.takeIf { it > 0.0 },
                     episodesAired = obj["episodesAired"]?.asIntOrNull()?.takeIf { it > 0 },
@@ -570,7 +573,8 @@ class ShikimoriProvider(
         val title = russian.ifBlank { origName }.ifBlank { "Аниме #$id" }
         val originalTitle = origName.takeIf { it.isNotBlank() && it != title }
 
-        val posterUrl = extractPosterUrl(obj["image"])
+        val posterUrl = extractPosterUrl(obj["image"], preferHighRes = false)
+        val highResPosterUrl = extractPosterUrl(obj["image"], preferHighRes = true)
         val backdropUrl = (obj["screenshots"] as? JsonArray)
             ?.firstOrNull()
             ?.let { elem ->
@@ -579,7 +583,7 @@ class ShikimoriProvider(
                 }
             }
             ?.let { NetworkHelper.normalizeUrl(it, activeHost) }
-            ?: posterUrl
+            ?: highResPosterUrl.ifBlank { posterUrl }
 
         val rawStatus = obj["status"]?.asStringOrNull()
         val episodesTotal = obj["episodes"]?.asIntOrNull()?.takeIf { it > 0 }
@@ -657,11 +661,20 @@ class ShikimoriProvider(
         return fallbackUrl
     }
 
-    private fun extractPosterUrl(imageElem: JsonElement?): String {
+    private fun extractPosterUrl(
+        imageElem: JsonElement?,
+        preferHighRes: Boolean = false,
+    ): String {
         val obj = imageElem as? JsonObject ?: return ""
-        val path = obj["original"]?.asStringOrNull()
-            ?: obj["preview"]?.asStringOrNull()
-            ?: obj["x96"]?.asStringOrNull()
+        val path = if (preferHighRes) {
+            obj["original"]?.asStringOrNull()
+                ?: obj["preview"]?.asStringOrNull()
+                ?: obj["x96"]?.asStringOrNull()
+        } else {
+            obj["preview"]?.asStringOrNull()
+                ?: obj["original"]?.asStringOrNull()
+                ?: obj["x96"]?.asStringOrNull()
+        }
         return NetworkHelper.normalizeUrl(path, activeHost)
     }
 

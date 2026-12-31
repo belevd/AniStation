@@ -9,7 +9,10 @@ import androidx.room.PrimaryKey
  */
 @Entity(
     tableName = "anime_watch_state",
-    indices = [Index(value = ["updatedAtMs"])],
+    indices = [
+        Index(value = ["updatedAtMs"]),
+        Index(value = ["profileId", "updatedAtMs"]),
+    ],
 )
 data class AnimeWatchStateEntity(
     @PrimaryKey val compositeKey: String, // "$providerId:$animeId"
@@ -43,6 +46,7 @@ data class AnimeWatchStateEntity(
 @Entity(
     tableName = "episode_progress",
     primaryKeys = ["compositeKey", "episodeNumber"],
+    indices = [Index(value = ["profileId"])],
 )
 data class EpisodeProgressEntity(
     val compositeKey: String,
@@ -63,7 +67,12 @@ data class EpisodeProgressEntity(
  */
 @Entity(
     tableName = "library_anime",
-    indices = [Index(value = ["listType"]), Index(value = ["updatedAtMs"])],
+    indices = [
+        Index(value = ["listType"]),
+        Index(value = ["updatedAtMs"]),
+        Index(value = ["profileId", "updatedAtMs"]),
+        Index(value = ["profileId", "listType"]),
+    ],
 )
 data class LibraryAnimeEntity(
     @PrimaryKey val compositeKey: String,

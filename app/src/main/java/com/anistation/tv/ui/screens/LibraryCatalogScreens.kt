@@ -501,14 +501,23 @@ fun LibraryScreen(
                                         watchStateIndex = watchStateByKey,
                                         canonicalByProviderKey = canonicalMap,
                                     )?.newEpisodesCount ?: 0
-                                    val animeItem = AnimeItem(
-                                        providerId = entry.providerId,
-                                        id = entry.animeId,
-                                        title = entry.title,
-                                        posterUrl = entry.posterUrl,
-                                        year = entry.year,
-                                        rating = entry.rating,
-                                    )
+                                    val animeItem = remember(
+                                        entry.providerId,
+                                        entry.animeId,
+                                        entry.title,
+                                        entry.posterUrl,
+                                        entry.year,
+                                        entry.rating,
+                                    ) {
+                                        AnimeItem(
+                                            providerId = entry.providerId,
+                                            id = entry.animeId,
+                                            title = entry.title,
+                                            posterUrl = entry.posterUrl,
+                                            year = entry.year,
+                                            rating = entry.rating,
+                                        )
+                                    }
                                     AnimePosterCard(
                                         item = animeItem,
                                         cardWidth = null,

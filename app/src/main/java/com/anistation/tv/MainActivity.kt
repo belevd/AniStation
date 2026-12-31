@@ -7,8 +7,6 @@ import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -57,6 +55,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -73,6 +72,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,6 +87,7 @@ import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.YummySyncLogic
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.remote.GitHubUpdateChecker
+import com.anistation.tv.perf.StartupPerformanceTracker
 import com.anistation.tv.player.AnimePlayerScreen
 import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.ui.navigation.NavigationStateStore
@@ -107,9 +109,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.roundToInt
 
 private val RailBrandShape = RoundedCornerShape(10.dp)
 private val RailItemShape = RoundedCornerShape(12.dp)
@@ -141,6 +146,7 @@ class MainActivity : ComponentActivity() {
     private val hasActivityWindowFocus = MutableStateFlow(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        StartupPerformanceTracker.markActivityCreate()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
             handleIncomingIntent(intent)
@@ -154,6 +160,11 @@ class MainActivity : ComponentActivity() {
                     onConsumeDeepLink = { pendingDeepLink.value = null },
                     searchQueryFlow = pendingSearchQuery.asStateFlow(),
                     onConsumeSearchQuery = { pendingSearchQuery.value = null },
+                    onReportFullyDrawn = {
+                        if (StartupPerformanceTracker.markFirstContentShown()) {
+                            runCatching { reportFullyDrawn() }
+                        }
+                    },
                     userActivitySeqFlow = userActivitySeq.asStateFlow(),
                     onRecordUserActivity = { userActivitySeq.value += 1L },
                     hasWindowFocusFlow = hasActivityWindowFocus.asStateFlow(),
@@ -219,15 +230,16 @@ internal fun AniStationRoot(
     onConsumeDeepLink: () -> Unit,
     searchQueryFlow: StateFlow<String?> = remember { MutableStateFlow(null) },
     onConsumeSearchQuery: () -> Unit = {},
+    onReportFullyDrawn: () -> Unit = {},
     userActivitySeqFlow: StateFlow<Long> = remember { MutableStateFlow(0L) },
     onRecordUserActivity: () -> Unit = {},
     hasWindowFocusFlow: StateFlow<Boolean> = remember { MutableStateFlow(true) },
     screensaverIdleTimeoutOverrideMs: Long? = null,
 ) {
-    val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
+    val settingsLoaded by repository.settingsFlow.collectAsState(initial = null)
+    val settings = settingsLoaded ?: AppSettings()
     val pendingDeepLink by deepLinkFlow.collectAsState()
     val pendingSearchQuery by searchQueryFlow.collectAsState()
-    val userActivitySeq by userActivitySeqFlow.collectAsState()
     val hasWindowFocus by hasWindowFocusFlow.collectAsState()
     var externalSearchQuery by remember { mutableStateOf("") }
     var isAppResumed by remember { mutableStateOf(true) }
@@ -241,6 +253,13 @@ internal fun AniStationRoot(
 
     val lifecycleOwner = LocalLifecycleOwner.current
     val updateCheckScope = rememberCoroutineScope()
+
+    val navState = remember { NavigationStateStore() }
+    var activeNav by remember { mutableStateOf(NavSection.HOME) }
+    val animeBackStack = remember { mutableStateListOf<AnimeRoute>() }
+    var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
+    val railRequesters = remember { NavSection.entries.associateWith { FocusRequester() } }
+    val isRailFocusedState = remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -261,8 +280,14 @@ internal fun AniStationRoot(
         }
     }
 
-    LaunchedEffect(settings.autoCheckUpdates) {
-        if (!settings.autoCheckUpdates) return@LaunchedEffect
+    // Defer silent update checks until Home finishes its first render (or 2.5s cap) so GitHub
+    // requests never contend with cold-start Home catalog fetches or initial Compose frames.
+    LaunchedEffect(settingsLoaded != null, settings.autoCheckUpdates) {
+        if (settingsLoaded == null || !settings.autoCheckUpdates) return@LaunchedEffect
+        withTimeoutOrNull(2_500L) {
+            snapshotFlow { navState.home.hasLoadedOnce }.first { it }
+        }
+        delay(600L)
         repository.checkAppUpdateIfDue(BuildConfig.VERSION_NAME)
         while (isActive) {
             delay(GitHubUpdateChecker.AUTO_CHECK_INTERVAL_MS)
@@ -270,12 +295,17 @@ internal fun AniStationRoot(
         }
     }
 
-    DisposableEffect(lifecycleOwner, settings.autoCheckUpdates) {
-        if (!settings.autoCheckUpdates) {
+    DisposableEffect(lifecycleOwner, settingsLoaded != null, settings.autoCheckUpdates) {
+        if (settingsLoaded == null || !settings.autoCheckUpdates) {
             return@DisposableEffect onDispose {}
         }
+        var ignoreInitialStart = true
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
+                if (ignoreInitialStart) {
+                    ignoreInitialStart = false
+                    return@LifecycleEventObserver
+                }
                 updateCheckScope.launch {
                     repository.checkAppUpdateIfDue(BuildConfig.VERSION_NAME)
                 }
@@ -287,12 +317,21 @@ internal fun AniStationRoot(
         }
     }
 
+    // Defer bidirectional YummyAnime cloud sync until after initial Home content is visible
+    // so multi-endpoint sync & Room writes never stall cold startup.
     LaunchedEffect(
+        settingsLoaded != null,
         settings.yummyAccount.isLoggedIn,
         settings.yummyAutoSyncEnabled,
         settings.activeProfileId,
     ) {
-        if (!settings.yummyAccount.isLoggedIn || !settings.yummyAutoSyncEnabled) return@LaunchedEffect
+        if (settingsLoaded == null || !settings.yummyAccount.isLoggedIn || !settings.yummyAutoSyncEnabled) {
+            return@LaunchedEffect
+        }
+        withTimeoutOrNull(4_000L) {
+            snapshotFlow { navState.home.hasLoadedOnce }.first { it }
+        }
+        delay(1_500L)
         repository.syncYummyIfDue()
         while (isActive) {
             delay(YummySyncLogic.AUTO_SYNC_INTERVAL_MS)
@@ -302,15 +341,21 @@ internal fun AniStationRoot(
 
     DisposableEffect(
         lifecycleOwner,
+        settingsLoaded != null,
         settings.yummyAccount.isLoggedIn,
         settings.yummyAutoSyncEnabled,
         settings.activeProfileId,
     ) {
-        if (!settings.yummyAccount.isLoggedIn || !settings.yummyAutoSyncEnabled) {
+        if (settingsLoaded == null || !settings.yummyAccount.isLoggedIn || !settings.yummyAutoSyncEnabled) {
             return@DisposableEffect onDispose {}
         }
+        var ignoreInitialStart = true
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_START) {
+                if (ignoreInitialStart) {
+                    ignoreInitialStart = false
+                    return@LifecycleEventObserver
+                }
                 updateCheckScope.launch {
                     repository.syncYummyIfDue()
                 }
@@ -321,13 +366,6 @@ internal fun AniStationRoot(
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
-
-    val navState = remember { NavigationStateStore() }
-    var activeNav by remember { mutableStateOf(NavSection.HOME) }
-    val animeBackStack = remember { mutableStateListOf<AnimeRoute>() }
-    var activePlayback by remember { mutableStateOf<PlaybackRequest?>(null) }
-    val railRequesters = remember { NavSection.entries.associateWith { FocusRequester() } }
-    var isRailFocused by remember { mutableStateOf(false) }
 
     fun openAnime(providerId: String, animeId: String) {
         val next = AnimeRoute(providerId, animeId)
@@ -434,8 +472,10 @@ internal fun AniStationRoot(
         }
     }
 
+    // Observe userActivitySeqFlow via collectLatest instead of collectAsState so every D-pad
+    // press resets the idle timer without recomposing AniStationRoot.
     LaunchedEffect(
-        userActivitySeq,
+        userActivitySeqFlow,
         settings.screensaverTimeoutMinutes,
         isAppResumed,
         hasWindowFocus,
@@ -456,18 +496,14 @@ internal fun AniStationRoot(
 
         val delayMs = screensaverIdleTimeoutOverrideMs
             ?: (ScreensaverLogic.sanitizeTimeoutMinutes(settings.screensaverTimeoutMinutes) * 60_000L)
-        delay(delayMs.coerceAtLeast(100L))
-        prepareAndShowScreensaver(forcePreview = false)
+        userActivitySeqFlow.collectLatest {
+            delay(delayMs.coerceAtLeast(100L))
+            prepareAndShowScreensaver(forcePreview = false)
+        }
     }
 
     BackHandler(enabled = !isScreensaverActive && playback == null && animeRoute == null && activeNav != NavSection.HOME) {
         activeNav = NavSection.HOME
-    }
-
-    BackHandler(
-        enabled = !isScreensaverActive && playback == null && animeRoute == null && activeNav == NavSection.HOME && !isRailFocused,
-    ) {
-        runCatching { railRequesters[NavSection.HOME]?.requestFocus() }
     }
 
     // Render only the active top layer so TV D-pad focus can NEVER leak into obscured layers
@@ -522,12 +558,6 @@ internal fun AniStationRoot(
         }
 
         else -> {
-            val railExpandProgressState = animateFloatAsState(
-                targetValue = if (isRailFocused) 1f else 0f,
-                animationSpec = tween(180),
-                label = "railScrimAlpha",
-            )
-
             fun openNetworkSettings() {
                 navState.settings.selectedTab = SettingsTabSelection.NETWORK
                 activeNav = NavSection.SETTINGS
@@ -538,92 +568,78 @@ internal fun AniStationRoot(
                     .fillMaxSize()
                     .background(AniColors.BgObsidian),
             ) {
-                // Layer 1: Content with permanent collapsed-rail inset so content NEVER shifts on rail expansion
+                // Layer 1: Content with permanent collapsed-rail inset so content NEVER shifts on rail expansion.
+                // Direct switch (no Crossfade double-rendering) eliminates two-screen alpha blending jank on TV.
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(start = RailCollapsedWidth),
                 ) {
-                    Crossfade(
-                        targetState = activeNav,
-                        animationSpec = tween(95),
-                        label = "navSectionCrossfade",
-                    ) { tab ->
-                        val isCurrentTab = tab == activeNav
-                        when (tab) {
-                            NavSection.HOME -> HomeScreen(
-                                repository = repository,
-                                state = navState.home,
-                                isTopLayer = isCurrentTab,
-                                autoFocusHeroOnFirstLoad = true,
-                                onOpenAnime = ::openAnime,
-                                onPlay = { req -> activePlayback = req },
-                                onOpenSearch = { activeNav = NavSection.SEARCH },
-                                onOpenSettings = ::openNetworkSettings,
-                            )
+                    when (activeNav) {
+                        NavSection.HOME -> HomeScreen(
+                            repository = repository,
+                            state = navState.home,
+                            isTopLayer = true,
+                            autoFocusHeroOnFirstLoad = true,
+                            onFirstContentReady = onReportFullyDrawn,
+                            onOpenAnime = ::openAnime,
+                            onPlay = { req -> activePlayback = req },
+                            onOpenSearch = { activeNav = NavSection.SEARCH },
+                            onOpenSettings = ::openNetworkSettings,
+                        )
 
-                            NavSection.SEARCH -> SearchScreen(
-                                repository = repository,
-                                state = navState.search,
-                                isTopLayer = isCurrentTab,
-                                initialQuery = externalSearchQuery,
-                                onConsumeInitialQuery = { externalSearchQuery = "" },
-                                onOpenAnime = ::openAnime,
-                                onOpenSettings = ::openNetworkSettings,
-                            )
+                        NavSection.SEARCH -> SearchScreen(
+                            repository = repository,
+                            state = navState.search,
+                            isTopLayer = true,
+                            initialQuery = externalSearchQuery,
+                            onConsumeInitialQuery = { externalSearchQuery = "" },
+                            onOpenAnime = ::openAnime,
+                            onOpenSettings = ::openNetworkSettings,
+                        )
 
-                            NavSection.LIBRARY -> LibraryScreen(
-                                repository = repository,
-                                state = navState.library,
-                                isTopLayer = isCurrentTab,
-                                onOpenAnime = ::openAnime,
-                            )
+                        NavSection.LIBRARY -> LibraryScreen(
+                            repository = repository,
+                            state = navState.library,
+                            isTopLayer = true,
+                            onOpenAnime = ::openAnime,
+                        )
 
-                            NavSection.CATALOG -> CatalogScreen(
-                                repository = repository,
-                                state = navState.catalog,
-                                isTopLayer = isCurrentTab,
-                                onOpenAnime = ::openAnime,
-                                onOpenSettings = ::openNetworkSettings,
-                            )
+                        NavSection.CATALOG -> CatalogScreen(
+                            repository = repository,
+                            state = navState.catalog,
+                            isTopLayer = true,
+                            onOpenAnime = ::openAnime,
+                            onOpenSettings = ::openNetworkSettings,
+                        )
 
-                            NavSection.SCHEDULE -> ScheduleScreen(
-                                repository = repository,
-                                state = navState.schedule,
-                                isTopLayer = isCurrentTab,
-                                onOpenAnime = ::openAnime,
-                                onOpenSettings = { activeNav = NavSection.SETTINGS },
-                            )
+                        NavSection.SCHEDULE -> ScheduleScreen(
+                            repository = repository,
+                            state = navState.schedule,
+                            isTopLayer = true,
+                            onOpenAnime = ::openAnime,
+                            onOpenSettings = { activeNav = NavSection.SETTINGS },
+                        )
 
-                            NavSection.SETTINGS -> AccountSettingsScreen(
-                                repository = repository,
-                                state = navState.settings,
-                                initialAvailableUpdate = availableUpdate,
-                                onLaunchScreensaverPreview = {
-                                    updateCheckScope.launch {
-                                        prepareAndShowScreensaver(forcePreview = true)
-                                    }
-                                },
-                            )
-                        }
+                        NavSection.SETTINGS -> AccountSettingsScreen(
+                            repository = repository,
+                            state = navState.settings,
+                            initialAvailableUpdate = availableUpdate,
+                            onLaunchScreensaverPreview = {
+                                updateCheckScope.launch {
+                                    prepareAndShowScreensaver(forcePreview = true)
+                                }
+                            },
+                        )
                     }
                 }
 
-                // Layer 2: Non-interactive cinema gradient scrim behind/beside the expanded floating rail
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .fillMaxHeight()
-                        .width(360.dp)
-                        .zIndex(1f)
-                        .graphicsLayer { alpha = railExpandProgressState.value }
-                        .background(RailScrimBrush),
-                )
-
-                // Layer 3: Floating glass overlay navigation rail
-                TvNavigationRail(
+                // Layers 2 & 3 isolated into their own composable scope so rail focus/expansion
+                // never recomposes the main content screen.
+                TvNavigationRailOverlay(
                     selected = activeNav,
-                    isExpanded = isRailFocused,
+                    isRailFocusedState = isRailFocusedState,
+                    enableHomeBackToRail = !isScreensaverActive && activeNav == NavSection.HOME,
                     profileName = settings.activeProfile.name,
                     isLoggedIn = settings.yummyAccount.isLoggedIn,
                     nickname = settings.yummyAccount.nickname,
@@ -631,7 +647,6 @@ internal fun AniStationRoot(
                     isAccountSelected = activeNav == NavSection.SETTINGS &&
                         navState.settings.selectedTab == SettingsTabSelection.ACCOUNT,
                     railRequesters = railRequesters,
-                    onRailFocusChanged = { isRailFocused = it },
                     onSelect = { target ->
                         if (target == NavSection.SETTINGS && hasUpdateBadge && activeNav != NavSection.SETTINGS) {
                             navState.settings.selectedTab = SettingsTabSelection.UPDATES
@@ -643,12 +658,65 @@ internal fun AniStationRoot(
                         navState.settings.selectedTab = SettingsTabSelection.ACCOUNT
                         activeNav = NavSection.SETTINGS
                     },
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .zIndex(2f),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun TvNavigationRailOverlay(
+    selected: NavSection,
+    isRailFocusedState: androidx.compose.runtime.MutableState<Boolean>,
+    enableHomeBackToRail: Boolean,
+    profileName: String,
+    isLoggedIn: Boolean,
+    nickname: String,
+    hasUpdateBadge: Boolean,
+    isAccountSelected: Boolean,
+    railRequesters: Map<NavSection, FocusRequester>,
+    onSelect: (NavSection) -> Unit,
+    onOpenProfileSettings: () -> Unit,
+) {
+    val isExpanded = isRailFocusedState.value
+    BackHandler(enabled = enableHomeBackToRail && !isExpanded) {
+        runCatching { railRequesters[NavSection.HOME]?.requestFocus() }
+    }
+    val railExpandProgressState = animateFloatAsState(
+        targetValue = if (isExpanded) 1f else 0f,
+        animationSpec = tween(160),
+        label = "railExpandProgress",
+    )
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Layer 2: Non-interactive cinema gradient scrim behind/beside the expanded floating rail
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .width(360.dp)
+                .zIndex(1f)
+                .graphicsLayer { alpha = railExpandProgressState.value }
+                .background(RailScrimBrush),
+        )
+
+        // Layer 3: Floating glass overlay navigation rail
+        TvNavigationRail(
+            selected = selected,
+            expandProgressState = railExpandProgressState,
+            profileName = profileName,
+            isLoggedIn = isLoggedIn,
+            nickname = nickname,
+            hasUpdateBadge = hasUpdateBadge,
+            isAccountSelected = isAccountSelected,
+            railRequesters = railRequesters,
+            onRailFocusChanged = { isRailFocusedState.value = it },
+            onSelect = onSelect,
+            onOpenProfileSettings = onOpenProfileSettings,
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .zIndex(2f),
+        )
     }
 }
 
@@ -656,7 +724,7 @@ internal fun AniStationRoot(
 @Composable
 private fun TvNavigationRail(
     selected: NavSection,
-    isExpanded: Boolean,
+    expandProgressState: State<Float>,
     profileName: String,
     isLoggedIn: Boolean,
     nickname: String,
@@ -672,20 +740,23 @@ private fun TvNavigationRail(
         onDispose { onRailFocusChanged(false) }
     }
 
-    val railWidth by animateDpAsState(
-        targetValue = if (isExpanded) RailExpandedWidth else RailCollapsedWidth,
-        animationSpec = tween(180),
-        label = "railWidth",
-    )
-    val labelAlphaState = animateFloatAsState(
-        targetValue = if (isExpanded) 1f else 0f,
-        animationSpec = tween(150),
-        label = "railLabelAlpha",
-    )
+    val density = LocalDensity.current
+    val collapsedWidthPx = remember(density) { with(density) { RailCollapsedWidth.roundToPx() } }
+    val expandedWidthPx = remember(density) { with(density) { RailExpandedWidth.roundToPx() } }
 
     Column(
         modifier = modifier
-            .width(railWidth)
+            .layout { measurable, constraints ->
+                val currentWidthPx = (
+                    collapsedWidthPx + ((expandedWidthPx - collapsedWidthPx) * expandProgressState.value)
+                    ).roundToInt().coerceIn(collapsedWidthPx, expandedWidthPx)
+                val placeable = measurable.measure(
+                    constraints.copy(minWidth = currentWidthPx, maxWidth = currentWidthPx),
+                )
+                layout(currentWidthPx, placeable.height) {
+                    placeable.placeRelative(0, 0)
+                }
+            }
             .fillMaxHeight()
             .background(AniColors.RailOverlayScrim)
             .drawBehind {
@@ -737,7 +808,7 @@ private fun TvNavigationRail(
                     .weight(1f)
                     .clipToBounds()
                     .padding(start = 10.dp, end = 6.dp)
-                    .graphicsLayer { alpha = labelAlphaState.value },
+                    .graphicsLayer { alpha = expandProgressState.value },
             ) {
                 Text(
                     text = "AniStation",
@@ -775,7 +846,7 @@ private fun TvNavigationRail(
                     section = item,
                     selected = item == selected,
                     showBadge = item == NavSection.SETTINGS && hasUpdateBadge,
-                    labelAlphaState = labelAlphaState,
+                    labelAlphaState = expandProgressState,
                     focusRequester = railRequesters.getValue(item),
                     onClick = { onSelect(item) },
                 )
@@ -790,7 +861,7 @@ private fun TvNavigationRail(
             isLoggedIn = isLoggedIn,
             nickname = nickname,
             selected = selected == NavSection.SETTINGS && isAccountSelected,
-            labelAlphaState = labelAlphaState,
+            labelAlphaState = expandProgressState,
             onClick = onOpenProfileSettings,
         )
     }
