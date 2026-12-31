@@ -77,6 +77,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -852,6 +855,7 @@ internal fun PlayerOsdOverlay(
     episodesCount: Int = 0,
     canOpenBottomCarousel: Boolean = false,
     onOpenBottomCarousel: () -> Unit = {},
+    upFallbackFocus: FocusRequester? = null,
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -923,6 +927,7 @@ internal fun PlayerOsdOverlay(
                     episodesCount = episodesCount,
                     canOpenBottomCarousel = canOpenBottomCarousel,
                     onOpenBottomCarousel = onOpenBottomCarousel,
+                    upFallbackFocus = upFallbackFocus,
                     modifier = Modifier.align(Alignment.BottomStart),
                 )
             } else {
@@ -1149,6 +1154,7 @@ private fun PlayerBottomOsdControls(
     episodesCount: Int = 0,
     canOpenBottomCarousel: Boolean = false,
     onOpenBottomCarousel: () -> Unit = {},
+    upFallbackFocus: FocusRequester? = null,
     modifier: Modifier = Modifier,
 ) {
     val positionMs = positionMsProvider()
@@ -1207,7 +1213,7 @@ private fun PlayerBottomOsdControls(
 
         Spacer(Modifier.height(14.dp))
 
-        val upTarget = if (timelineFocusable) timelineFocus else FocusRequester.Cancel
+        val upTarget = if (timelineFocusable) timelineFocus else (upFallbackFocus ?: FocusRequester.Cancel)
         val transportDownModifier = if (canOpenBottomCarousel) {
             Modifier
                 .focusProperties {
@@ -1310,11 +1316,18 @@ private fun PlayerBottomOsdControls(
     }
 }
 
+private val SkipOpeningPillShape = RoundedCornerShape(999.dp)
+private val SkipOpeningFloatingGlassBg = Color(0xCC121624)
+private val SkipOpeningProgressFillColor = Color.White.copy(alpha = 0.24f)
+private val SkipOpeningProgressEdgeColor = Color.White.copy(alpha = 0.36f)
+
 @kotlin.OptIn(ExperimentalComposeUiApi::class)
 @Composable
 internal fun PlayerFloatingSkipOpeningPill(
     visible: Boolean,
     showControls: Boolean,
+    autoHideProgressProvider: () -> Float,
+    showAutoHideProgress: Boolean,
     focusRequester: FocusRequester,
     onFocusChanged: (Boolean) -> Unit,
     onMoveDown: () -> Unit,
@@ -1323,17 +1336,30 @@ internal fun PlayerFloatingSkipOpeningPill(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(animationSpec = tween(220)),
+        exit = fadeOut(animationSpec = tween(300)),
         modifier = modifier.padding(end = 36.dp, bottom = if (showControls) 168.dp else 44.dp),
     ) {
-        TvActionButton(
-            text = if (showControls) "Пропустить опенинг →" else "OK • Пропустить опенинг →",
-            primary = true,
+        val interactionSource = remember { MutableInteractionSource() }
+        val focused by interactionSource.collectIsFocusedAsState()
+        val scaleState = animateFloatAsState(
+            targetValue = if (focused) 1.055f else 1f,
+            animationSpec = tween(130),
+            label = "skipOpeningBtnScale",
+        )
+        val idleBg = if (showControls) AniColors.GlassSurfacePrimary else SkipOpeningFloatingGlassBg
+        val borderColor = when {
+            focused -> Color.White.copy(alpha = 0.28f)
+            showControls -> AniColors.GlassBorder
+            else -> Color.White.copy(alpha = 0.30f)
+        }
+
+        Box(
             modifier = Modifier
                 .testTag("player_skip_opening_button")
                 .focusRequester(focusRequester)
                 .focusProperties {
+                    canFocus = showControls
                     up = FocusRequester.Cancel
                     left = FocusRequester.Cancel
                     right = FocusRequester.Cancel
@@ -1351,9 +1377,56 @@ internal fun PlayerFloatingSkipOpeningPill(
                     } else {
                         false
                     }
-                },
-            onClick = onClick,
-        )
+                }
+                .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+                .graphicsLayer {
+                    val s = scaleState.value
+                    scaleX = s
+                    scaleY = s
+                }
+                .clip(SkipOpeningPillShape)
+                .drawBehind {
+                    if (focused) {
+                        drawRect(brush = AniColors.FocusCoralBrush)
+                    } else {
+                        drawRect(color = idleBg)
+                        if (showAutoHideProgress) {
+                            val progress = autoHideProgressProvider().coerceIn(0f, 1f)
+                            if (progress > 0f) {
+                                val fillWidth = size.width * progress
+                                drawRect(
+                                    color = SkipOpeningProgressFillColor,
+                                    topLeft = Offset.Zero,
+                                    size = Size(width = fillWidth, height = size.height),
+                                )
+                                if (progress in 0.01f..0.99f) {
+                                    val edgeWidth = 1.5.dp.toPx()
+                                    drawRect(
+                                        color = SkipOpeningProgressEdgeColor,
+                                        topLeft = Offset(
+                                            x = (fillWidth - edgeWidth).coerceAtLeast(0f),
+                                            y = 0f,
+                                        ),
+                                        size = Size(width = edgeWidth, height = size.height),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                .border(1.5.dp, borderColor, SkipOpeningPillShape)
+                .padding(horizontal = 18.dp, vertical = 11.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (showControls) "Пропустить опенинг →" else "OK • Пропустить опенинг →",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

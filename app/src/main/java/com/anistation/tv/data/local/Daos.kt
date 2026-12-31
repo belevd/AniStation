@@ -161,6 +161,18 @@ interface WatchHistoryDao {
 
     @Query("DELETE FROM anime_dubbing_preference")
     suspend fun deleteAllDubbingPreferences()
+
+    @Query("SELECT * FROM anime_opening_seen WHERE profileId = :profileId AND canonicalId IN (:canonicalIds) ORDER BY updatedAtMs ASC")
+    suspend fun getOpeningSeenByCanonicalIds(
+        profileId: String,
+        canonicalIds: List<String>,
+    ): List<AnimeOpeningSeenEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertOpeningSeenIfAbsent(entity: AnimeOpeningSeenEntity)
+
+    @Query("DELETE FROM anime_opening_seen WHERE profileId = :profileId")
+    suspend fun deleteOpeningSeenForProfile(profileId: String)
 }
 
 @Dao

@@ -17,8 +17,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AnimeIdentityLinkEntity::class,
         RecommendationFeedbackEntity::class,
         RecommendationCacheEntity::class,
+        AnimeOpeningSeenEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -210,6 +211,25 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `anime_opening_seen` (
+                        `profileId` TEXT NOT NULL,
+                        `canonicalId` TEXT NOT NULL,
+                        `firstEpisodeKey` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`profileId`, `canonicalId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_anime_opening_seen_profileId` ON `anime_opening_seen` (`profileId`)",
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase = Room.databaseBuilder(
             context.applicationContext,
             AppDatabase::class.java,
@@ -223,6 +243,7 @@ abstract class AppDatabase : RoomDatabase() {
                 MIGRATION_5_6,
                 MIGRATION_6_7,
                 MIGRATION_7_8,
+                MIGRATION_8_9,
             )
             .build()
     }

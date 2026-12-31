@@ -64,6 +64,7 @@ import com.anistation.tv.player.InPlayerDubbingDrawer
 import com.anistation.tv.player.PlaybackRequest
 import com.anistation.tv.player.PlayerDebugHudOverlay
 import com.anistation.tv.player.PlayerDebugStats
+import com.anistation.tv.player.PlayerFloatingSkipOpeningPill
 import com.anistation.tv.player.PlayerLogic
 import com.anistation.tv.player.PlayerTimelineScrubBar
 import com.anistation.tv.testing.TestTvHarness
@@ -569,6 +570,74 @@ class TvNavigationAndScreensTest {
         composeRule.waitForIdle()
         assertTrue(showControlsState)
         composeRule.onNodeWithTag("player_play_pause_button").assertIsFocused()
+    }
+
+    @Test
+    fun skipOpeningPillHidesAfterSevenSecondsAndReappearsClickableWhenControlsOpen() {
+        var showControlsState by mutableStateOf(false)
+        var autoHiddenState by mutableStateOf(false)
+        var progressState by mutableStateOf(0.5f)
+        var skipClickedCount by mutableStateOf(0)
+        val skipFocus = FocusRequester()
+
+        composeRule.setContent {
+            AniStationTheme {
+                val uiState = PlayerLogic.resolveSkipOpeningUiState(
+                    inOpeningWindow = true,
+                    openingSeenLoaded = true,
+                    willAutoSkip = false,
+                    useWebViewFallback = false,
+                    isAnyOverlayOpen = false,
+                    hasError = false,
+                    showControls = showControlsState,
+                    showCinematicPauseScreen = false,
+                    isTimelineFocused = false,
+                    isTimelineScrubNearRightEdge = false,
+                    autoHidden = autoHiddenState,
+                    isPlaying = true,
+                    isBuffering = false,
+                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    PlayerFloatingSkipOpeningPill(
+                        visible = uiState.visible,
+                        showControls = showControlsState,
+                        autoHideProgressProvider = { progressState },
+                        showAutoHideProgress = uiState.showAutoHideProgress,
+                        focusRequester = skipFocus,
+                        onFocusChanged = {},
+                        onMoveDown = {},
+                        onClick = { skipClickedCount += 1 },
+                    )
+                }
+            }
+        }
+
+        // 1. Visible in floating mode during first 7 seconds with "OK • ..." hint
+        composeRule.onNodeWithTag("player_skip_opening_button").assertIsDisplayed()
+        composeRule.onNodeWithText("OK • Пропустить опенинг →").assertIsDisplayed()
+
+        // 2. After 7 seconds elapse (autoHidden = true) with controls closed -> hidden from screen
+        progressState = 1f
+        autoHiddenState = true
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("player_skip_opening_button").fetchSemanticsNodes().size)
+
+        // 3. Opening player controls menu brings the Skip Opening button back, focusable & clickable
+        showControlsState = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("player_skip_opening_button").assertIsDisplayed()
+        composeRule.onNodeWithText("Пропустить опенинг →").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_skip_opening_button").requestFocus()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("player_skip_opening_button").assertIsFocused()
+        composeRule.onNodeWithTag("player_skip_opening_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, skipClickedCount)
+
+        // 4. Closing controls hides it again because the 7-second window already expired
+        showControlsState = false
+        composeRule.waitForIdle()
+        assertEquals(0, composeRule.onAllNodesWithTag("player_skip_opening_button").fetchSemanticsNodes().size)
     }
 
     @Test

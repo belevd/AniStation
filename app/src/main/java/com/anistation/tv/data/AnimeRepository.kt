@@ -1,6 +1,7 @@
 package com.anistation.tv.data
 
 import com.anistation.tv.data.local.AnimeDubbingPreferenceEntity
+import com.anistation.tv.data.local.AnimeOpeningSeenEntity
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.AppDatabase
 import com.anistation.tv.data.local.AppSettings
@@ -517,10 +518,81 @@ class AnimeRepository(
         db.watchHistoryDao().deleteWatchStatesForProfile(profileId)
         db.watchHistoryDao().deleteEpisodeProgressForProfile(profileId)
         db.watchHistoryDao().deleteDubbingPreferencesForProfile(profileId)
+        db.watchHistoryDao().deleteOpeningSeenForProfile(profileId)
         db.libraryDao().deleteLibraryForProfile(profileId)
         db.recommendationDao().deleteCacheForProfile(profileId)
         db.recommendationDao().deleteFeedbackForProfile(profileId)
         settingsStore.deleteProfile(profileId)
+    }
+
+    private suspend fun resolveOpeningCanonicalCandidates(anime: AnimeItem): Pair<String, List<String>> {
+        val canonicalId = runCatching { identityStore.registerItem(anime) }.getOrElse {
+            AnimeIdentityLogic.canonicalId(
+                providerId = anime.providerId,
+                animeId = anime.id,
+                shikimoriId = anime.shikimoriId,
+                anilibriaAlias = anime.anilibriaAlias,
+            )
+        }
+        val relatedRefs = runCatching {
+            identityStore.resolveRelatedProviderRefs(anime.providerId, anime.id)
+        }.getOrDefault(listOf(anime.providerId to anime.id))
+        val candidates = buildList {
+            add(canonicalId)
+            add(
+                AnimeIdentityLogic.canonicalId(
+                    providerId = anime.providerId,
+                    animeId = anime.id,
+                    shikimoriId = anime.shikimoriId,
+                    anilibriaAlias = anime.anilibriaAlias,
+                ),
+            )
+            relatedRefs.forEach { (p, id) -> add("raw:$p:$id") }
+        }.distinct()
+        return canonicalId to candidates
+    }
+
+    /**
+     * Returns the normalized episode key where this anime's opening was first shown for the active
+     * profile (across unified providers), or `null` if the opening has not been shown yet.
+     */
+    suspend fun getFirstSeenOpeningEpisodeKey(anime: AnimeItem): String? {
+        val profileId = settingsStore.current().activeProfileId
+        val (_, candidates) = resolveOpeningCanonicalCandidates(anime)
+        return db.watchHistoryDao()
+            .getOpeningSeenByCanonicalIds(profileId = profileId, canonicalIds = candidates)
+            .firstOrNull()
+            ?.firstEpisodeKey
+    }
+
+    /**
+     * Records the first episode where this anime's opening was shown for the active profile.
+     * No-op if a first-seen record already exists for this anime in the active profile.
+     */
+    suspend fun markOpeningSeenIfAbsent(anime: AnimeItem, episodeKey: String) {
+        val cleanKey = episodeKey.trim()
+        if (cleanKey.isEmpty()) return
+        val profileId = settingsStore.current().activeProfileId
+        val (canonicalId, candidates) = resolveOpeningCanonicalCandidates(anime)
+        val existing = db.watchHistoryDao()
+            .getOpeningSeenByCanonicalIds(profileId = profileId, canonicalIds = candidates)
+            .firstOrNull()
+        if (existing == null) {
+            db.watchHistoryDao().insertOpeningSeenIfAbsent(
+                AnimeOpeningSeenEntity(
+                    profileId = profileId,
+                    canonicalId = canonicalId,
+                    firstEpisodeKey = cleanKey,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    fun markOpeningSeenIfAbsentAsync(anime: AnimeItem, episodeKey: String) {
+        syncScope.launch {
+            runCatching { markOpeningSeenIfAbsent(anime, episodeKey) }
+        }
     }
 
     private fun registerCatalogItemsAsync(items: List<AnimeItem>) {

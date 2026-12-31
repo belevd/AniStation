@@ -963,7 +963,7 @@ fun AccountSettingsScreen(
                     item(key = "player_skip_opening") {
                         SettingsToggleRow(
                             title = "Автопропуск опенингов",
-                            subtitle = "Если отключено — в плеере появляется кнопка «Пропустить опенинг»",
+                            subtitle = "Первый показ опенинга не пропускается автоматически; кнопка видна первые 7 сек и в меню плеера",
                             icon = Icons.Rounded.FastForward,
                             enabled = settings.autoSkipOpening,
                             enabledLabel = "Авто",

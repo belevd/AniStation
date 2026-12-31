@@ -136,7 +136,7 @@ class AppDatabaseMigrationTest {
         openHelper.writableDatabase.close()
         openHelper.close()
 
-        // Open with Room v8 + explicit migrations ONLY (no destructive fallback!).
+        // Open with Room v9 + explicit migrations ONLY (no destructive fallback!).
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
             .addMigrations(
                 AppDatabase.MIGRATION_1_2,
@@ -146,6 +146,7 @@ class AppDatabaseMigrationTest {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
             )
             .allowMainThreadQueries()
             .build()
@@ -404,6 +405,7 @@ class AppDatabaseMigrationTest {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
             )
             .allowMainThreadQueries()
             .build()
@@ -735,6 +737,7 @@ class AppDatabaseMigrationTest {
                 AppDatabase.MIGRATION_5_6,
                 AppDatabase.MIGRATION_6_7,
                 AppDatabase.MIGRATION_7_8,
+                AppDatabase.MIGRATION_8_9,
             )
             .allowMainThreadQueries()
             .build()
@@ -886,6 +889,55 @@ class AppDatabaseMigrationTest {
 
             store.clearSearchHistory()
             assertTrue(store.current().searchHistory.isEmpty())
+        }
+    }
+
+    @Test
+    fun firstSeenOpeningPersistsAcrossUnifiedProvidersAndIsolatesProfiles() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        TestTvHarness(context).use { harness ->
+            val repo = harness.repository
+            val frierenYummy = AnimeItem(
+                providerId = "yummy",
+                id = "frieren-y",
+                title = "Фрирен",
+                shikimoriId = 52991,
+            )
+            val frierenLibria = AnimeItem(
+                providerId = "anilibria",
+                id = "frieren-l",
+                title = "Фрирен",
+                shikimoriId = 52991,
+            )
+
+            // Initially unseen
+            assertNull(repo.getFirstSeenOpeningEpisodeKey(frierenYummy))
+            assertNull(repo.getFirstSeenOpeningEpisodeKey(frierenLibria))
+
+            // Mark seen on episode 1 via Yummy -> visible from AniLibria too via canonical shiki:52991
+            repo.markOpeningSeenIfAbsent(frierenYummy, "1")
+            assertEquals("1", repo.getFirstSeenOpeningEpisodeKey(frierenYummy))
+            assertEquals("1", repo.getFirstSeenOpeningEpisodeKey(frierenLibria))
+
+            // Subsequent call on episode 2 must NOT overwrite firstEpisodeKey = "1"
+            repo.markOpeningSeenIfAbsent(frierenLibria, "2")
+            assertEquals("1", repo.getFirstSeenOpeningEpisodeKey(frierenYummy))
+
+            // Separate profile has its own first-time opening state
+            val guest = harness.settingsStore.addProfile("Гость OP")
+            assertNull(repo.getFirstSeenOpeningEpisodeKey(frierenYummy))
+            repo.markOpeningSeenIfAbsent(frierenYummy, "2")
+            assertEquals("2", repo.getFirstSeenOpeningEpisodeKey(frierenYummy))
+
+            // Deleting profile cleans up its opening-seen rows without affecting default profile
+            harness.settingsStore.setActiveProfileId(AppSettings.DEFAULT_PROFILE_ID)
+            repo.deleteLocalProfile(guest.id)
+            assertEquals("1", repo.getFirstSeenOpeningEpisodeKey(frierenYummy))
+            assertTrue(
+                harness.database.watchHistoryDao()
+                    .getOpeningSeenByCanonicalIds(guest.id, listOf("shiki:52991"))
+                    .isEmpty(),
+            )
         }
     }
 }
