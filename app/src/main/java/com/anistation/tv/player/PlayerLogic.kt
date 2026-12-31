@@ -26,6 +26,7 @@ data class PlayerDebugStats(
     val videoEnhanceText: String = "Выкл",
     val playerExtractorText: String = "—",
     val cdnDomainText: String = "—",
+    val skipTimingsText: String = "Нет",
 )
 
 /**

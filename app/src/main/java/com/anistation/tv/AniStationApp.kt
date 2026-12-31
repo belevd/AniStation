@@ -127,6 +127,7 @@ class AniStationApp : Application(), SingletonImageLoader.Factory, Configuration
             },
             cfModelStorageDir = java.io.File(applicationContext.filesDir, "recommendations"),
             homeCacheDir = java.io.File(applicationContext.cacheDir, "home_cache"),
+            aniboomExtractor = aniboomExtractor,
         )
         StartupPerformanceTracker.markAppCreateEnd()
 

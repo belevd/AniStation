@@ -1,5 +1,6 @@
 package com.anistation.tv.data.remote
 
+import com.anistation.tv.domain.model.AniboomSkipTimings
 import com.anistation.tv.domain.model.TimelinePreviewTiles
 import com.anistation.tv.domain.model.VideoStream
 import kotlinx.coroutines.Dispatchers
@@ -13,6 +14,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 
 data class AniboomExtractionResult(
@@ -33,11 +35,33 @@ data class AniboomExtractionResult(
  * inline `hls`/`dash` fallback), and extracts built-in opening/ending skip markers plus
  * WebVTT sprite-sheet timeline previews.
  */
-class AniboomStreamExtractor {
+class AniboomStreamExtractor(
+    private val fetchEmbedHtml: suspend (url: String) -> String? = { embedUrl ->
+        runCatching {
+            NetworkHelper.getText(
+                url = embedUrl,
+                headers = mapOf(
+                    "Referer" to ANIMEGO_REFERER,
+                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language" to "ru-RU,ru;q=0.9",
+                ),
+            )
+        }.getOrNull()
+    },
+) {
+
+    private data class CachedSkipEntry(
+        val timings: AniboomSkipTimings?,
+        val fetchedAtMs: Long,
+    )
+
+    private val skipTimingsCache = ConcurrentHashMap<String, CachedSkipEntry>()
 
     companion object {
         private const val ORIGIN = "https://aniboom.one"
         private const val ANIMEGO_REFERER = "https://animego.me/"
+        private const val SKIP_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
+        private const val MAX_SKIP_CACHE_ENTRIES = 250
 
         internal val PLAYBACK_HEADERS = mapOf(
             "Referer" to "$ORIGIN/",
@@ -71,26 +95,77 @@ class AniboomStreamExtractor {
     suspend fun extract(rawEmbedUrl: String): List<VideoStream> =
         extractWithMetadata(rawEmbedUrl).streams
 
+    /**
+     * Lightweight HTML-only fetch that extracts opening/ending `skipSegments` and `duration`
+     * from Aniboom's `data-parameters` without posting to `sourceEndpoint` or downloading VTT tiles.
+     * Used as a Russian-release fallback timing source when watching another player (e.g. SameBand/Kodik).
+     */
+    suspend fun extractSkipTimings(rawEmbedUrl: String): AniboomSkipTimings? = withContext(Dispatchers.IO) {
+        val embedUrl = NetworkHelper.normalizeUrl(rawEmbedUrl, defaultHost = ORIGIN)
+        if (embedUrl.isBlank()) return@withContext null
+
+        val now = System.currentTimeMillis()
+        skipTimingsCache[embedUrl]?.let { cached ->
+            if (now - cached.fetchedAtMs < SKIP_CACHE_TTL_MS) {
+                return@withContext cached.timings
+            }
+        }
+
+        val html = fetchEmbedHtml(embedUrl) ?: return@withContext null
+        val paramsObj = parseDataParameters(html) ?: return@withContext null
+        val skipTiming = parseSkipSegments(paramsObj["skipSegments"] as? JsonArray)
+        val durationSec = paramsObj["duration"]?.asIntOrNull()?.takeIf { it > 0 }
+        val result = if (skipTiming.openingStartSec != null || skipTiming.endingStartSec != null) {
+            AniboomSkipTimings(
+                openingStartSec = skipTiming.openingStartSec,
+                openingEndSec = skipTiming.openingEndSec,
+                endingStartSec = skipTiming.endingStartSec,
+                endingEndSec = skipTiming.endingEndSec,
+                durationSec = durationSec,
+            )
+        } else {
+            null
+        }
+        cacheSkipTimings(embedUrl, result)
+        result
+    }
+
+    private fun cacheSkipTimings(embedUrl: String, timings: AniboomSkipTimings?) {
+        if (skipTimingsCache.size >= MAX_SKIP_CACHE_ENTRIES) {
+            skipTimingsCache.clear()
+        }
+        skipTimingsCache[embedUrl] = CachedSkipEntry(
+            timings = timings,
+            fetchedAtMs = System.currentTimeMillis(),
+        )
+    }
+
     suspend fun extractWithMetadata(rawEmbedUrl: String): AniboomExtractionResult = withContext(Dispatchers.IO) {
         val embedUrl = NetworkHelper.normalizeUrl(rawEmbedUrl, defaultHost = ORIGIN)
         if (embedUrl.isBlank()) return@withContext AniboomExtractionResult(emptyList())
 
-        val html = runCatching {
-            NetworkHelper.getText(
-                url = embedUrl,
-                headers = mapOf(
-                    "Referer" to ANIMEGO_REFERER,
-                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Accept-Language" to "ru-RU,ru;q=0.9",
-                ),
-            )
-        }.getOrNull() ?: return@withContext AniboomExtractionResult(emptyList())
+        val html = fetchEmbedHtml(embedUrl)
+            ?: return@withContext AniboomExtractionResult(emptyList())
 
         val paramsObj = parseDataParameters(html)
             ?: return@withContext AniboomExtractionResult(emptyList())
 
         val skipTiming = parseSkipSegments(paramsObj["skipSegments"] as? JsonArray)
         val durationSec = paramsObj["duration"]?.asIntOrNull()?.takeIf { it > 0 }
+        cacheSkipTimings(
+            embedUrl = embedUrl,
+            timings = if (skipTiming.openingStartSec != null || skipTiming.endingStartSec != null) {
+                AniboomSkipTimings(
+                    openingStartSec = skipTiming.openingStartSec,
+                    openingEndSec = skipTiming.openingEndSec,
+                    endingStartSec = skipTiming.endingStartSec,
+                    endingEndSec = skipTiming.endingEndSec,
+                    durationSec = durationSec,
+                )
+            } else {
+                null
+            },
+        )
         val vttUrl = paramsObj["thumbnails"]?.asStringOrNull()
             ?.trim()
             ?.takeIf { it.isNotBlank() }

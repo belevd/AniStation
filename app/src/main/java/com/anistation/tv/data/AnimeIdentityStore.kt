@@ -202,6 +202,18 @@ class AnimeIdentityStore(
             ?.second
     }
 
+    suspend fun resolveShikimoriId(
+        providerId: String,
+        animeId: String,
+        hintShikimoriId: Int? = null,
+    ): Int? {
+        AnimeIdentityLogic.effectiveShikimoriId(providerId, animeId, hintShikimoriId)?.let { return it }
+        val selfLink = dao.getLink(providerId, animeId) ?: return null
+        selfLink.shikimoriId?.takeIf { it > 0 }?.let { return it }
+        return dao.getLinksByCanonicalId(selfLink.canonicalId)
+            .firstNotNullOfOrNull { it.shikimoriId?.takeIf { id -> id > 0 } }
+    }
+
     private suspend fun registerItemInTransaction(
         item: AnimeItem,
         nowMs: Long,
