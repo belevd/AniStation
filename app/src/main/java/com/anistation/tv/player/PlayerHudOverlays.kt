@@ -118,6 +118,33 @@ import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.theme.AniColors
 import kotlin.math.abs
 
+private val PauseOverlayScrimBrush = Brush.horizontalGradient(
+    colorStops = arrayOf(
+        0.0f to Color(0xD9090B12),
+        0.52f to Color(0x66090B12),
+        1.0f to Color(0x33090B12),
+    ),
+)
+
+private val EpisodeCarouselScrimBrush = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0.0f to Color.Transparent,
+        0.22f to Color(0xBF090B12),
+        1.0f to Color(0xF5090B12),
+    ),
+)
+
+private val ControlsOverlayScrimBrush = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0.0f to Color(0xD9090B12),
+        0.18f to Color(0x70090B12),
+        0.32f to Color.Transparent,
+        0.58f to Color.Transparent,
+        0.74f to Color(0x8C090B12),
+        1.0f to Color(0xF2090B12),
+    ),
+)
+
 @Composable
 internal fun PlayerBufferingOverlay(
     isResolving: Boolean,
@@ -387,15 +414,7 @@ internal fun PlayerCinematicPauseOverlay(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("player_cinematic_pause_overlay")
-                .background(
-                    Brush.horizontalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color(0xD9090B12),
-                            0.52f to Color(0x66090B12),
-                            1.0f to Color(0x33090B12),
-                        ),
-                    ),
-                )
+                .background(PauseOverlayScrimBrush)
                 .padding(horizontal = 56.dp, vertical = 44.dp),
         ) {
             Column(
@@ -539,15 +558,7 @@ internal fun PlayerBottomEpisodeCarousel(
         modifier = modifier
             .fillMaxWidth()
             .testTag("player_bottom_episode_carousel")
-            .background(
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.0f to Color.Transparent,
-                        0.22f to Color(0xBF090B12),
-                        1.0f to Color(0xF5090B12),
-                    ),
-                ),
-            )
+            .background(EpisodeCarouselScrimBrush)
             .padding(top = 18.dp, bottom = 14.dp),
     ) {
         Row(
@@ -866,18 +877,7 @@ internal fun PlayerOsdOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color(0xD9090B12),
-                            0.18f to Color(0x70090B12),
-                            0.32f to Color.Transparent,
-                            0.58f to Color.Transparent,
-                            0.74f to Color(0x8C090B12),
-                            1.0f to Color(0xF2090B12),
-                        ),
-                    ),
-                ),
+                .background(ControlsOverlayScrimBrush),
         ) {
             if (!useWebViewFallback) {
                 PlayerNativeTopBar(

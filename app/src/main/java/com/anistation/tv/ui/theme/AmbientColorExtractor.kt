@@ -36,14 +36,14 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private const val AMBIENT_SAMPLE_SIZE = 24
+private const val AMBIENT_SAMPLE_SIZE = 20
 private const val HUE_BUCKETS = 24
 private const val MIN_SATURATION = 0.28f
 private const val MAX_SATURATION = 0.62f
 private const val MIN_VALUE = 0.38f
 private const val MAX_VALUE = 0.62f
 
-private val ambientColorCache = LruCache<String, Int>(64)
+private val ambientColorCache = LruCache<String, Int>(128)
 
 /**
  * Pure JVM-safe dominant ambient color computation from raw ARGB pixels.
@@ -254,23 +254,66 @@ fun rememberAmbientColor(
     fallback: Color = AniColors.AccentCoral,
 ): State<Color> {
     val context = LocalContext.current
-    val colorState = remember { mutableStateOf(fallback) }
+    val initialColor = remember(imageUrl, fallback) {
+        val normalized = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val cached = normalized?.let { runCatching { ambientColorCache.get(it) }.getOrNull() }
+        if (cached != null) Color(cached) else fallback
+    }
+    val colorState = remember { mutableStateOf(initialColor) }
 
     LaunchedEffect(imageUrl, fallback) {
-        if (imageUrl.isNullOrBlank()) {
+        val normalized = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalized == null) {
             colorState.value = fallback
+            return@LaunchedEffect
+        }
+        val cached = runCatching { ambientColorCache.get(normalized) }.getOrNull()
+        if (cached != null) {
+            colorState.value = Color(cached)
             return@LaunchedEffect
         }
         if (debounceMs > 0L) {
             delay(debounceMs)
         }
         val extracted = runCatching {
-            extractAmbientColor(context = context, imageUrl = imageUrl, fallback = fallback)
+            extractAmbientColor(context = context, imageUrl = normalized, fallback = fallback)
         }.getOrDefault(fallback)
         colorState.value = extracted
     }
 
     return colorState
+}
+
+private class CachedRadialGlowBrush {
+    var lastArgb: Int = 0
+    var lastWidth: Float = -1f
+    var lastHeight: Float = -1f
+    var brush: Brush? = null
+}
+
+/**
+ * Self-contained ambient glow layer driven directly by an observable [imageUrlState].
+ * Isolates URL reads, async color extraction, and color animation into this leaf composable so
+ * changing focus on Home/Details NEVER recomposes the parent screen.
+ */
+@Composable
+fun AmbientBackdropGlowForUrl(
+    imageUrlState: State<String?>,
+    modifier: Modifier = Modifier,
+    alpha: Float = 0.22f,
+    debounceMs: Long = 280L,
+    fallback: Color = AniColors.AccentCoral,
+) {
+    val ambientColorState = rememberAmbientColor(
+        imageUrl = imageUrlState.value,
+        debounceMs = debounceMs,
+        fallback = fallback,
+    )
+    AmbientBackdropGlow(
+        ambientColor = ambientColorState.value,
+        modifier = modifier,
+        alpha = alpha,
+    )
 }
 
 @Composable
@@ -281,26 +324,47 @@ fun AmbientBackdropGlow(
 ) {
     val animatedColorState = animateColorAsState(
         targetValue = ambientColor,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = tween(durationMillis = 380),
         label = "ambientBackdropGlow",
     )
     val clampedAlpha = alpha.coerceIn(0f, 1f)
+    val brushCache = remember { CachedRadialGlowBrush() }
 
     Box(
         modifier = modifier.drawBehind {
+            // Restrict radial gradient overdraw to the top 72% where the cinema glow is actually
+            // perceptible, saving ~28% GPU fragment fill-rate on 1080p/4K TV surfaces.
+            val glowHeight = (size.height * 0.72f).coerceAtLeast(1f)
             val color = animatedColorState.value
-            val radius = max(size.width, size.height).coerceAtLeast(1f) * 0.85f
-            val center = Offset(size.width * 0.36f, size.height * 0.14f)
-            drawRect(
-                brush = Brush.radialGradient(
+            val argb = color.toArgb()
+            val brush = if (
+                brushCache.brush != null &&
+                brushCache.lastArgb == argb &&
+                brushCache.lastWidth == size.width &&
+                brushCache.lastHeight == glowHeight
+            ) {
+                brushCache.brush!!
+            } else {
+                val radius = max(size.width, glowHeight).coerceAtLeast(1f) * 0.78f
+                val center = Offset(size.width * 0.36f, size.height * 0.14f)
+                Brush.radialGradient(
                     colors = listOf(
                         color.copy(alpha = clampedAlpha),
-                        color.copy(alpha = clampedAlpha * 0.42f),
+                        color.copy(alpha = clampedAlpha * 0.40f),
                         Color.Transparent,
                     ),
                     center = center,
                     radius = radius,
-                ),
+                ).also {
+                    brushCache.lastArgb = argb
+                    brushCache.lastWidth = size.width
+                    brushCache.lastHeight = glowHeight
+                    brushCache.brush = it
+                }
+            }
+            drawRect(
+                brush = brush,
+                size = size.copy(height = glowHeight),
             )
         },
     )

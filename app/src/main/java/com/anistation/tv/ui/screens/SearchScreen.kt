@@ -141,6 +141,9 @@ internal enum class VoiceSearchBackend {
     UNAVAILABLE,
 }
 
+@Volatile
+private var cachedVoiceBackend: VoiceSearchBackend? = null
+
 internal fun detectVoiceSearchBackend(context: Context): VoiceSearchBackend {
     val intent = buildVoiceRecognitionIntent()
     val hasIntentActivity = runCatching {
@@ -213,7 +216,18 @@ fun SearchScreen(
     var quickActionAnime by remember { mutableStateOf<AnimeItem?>(null) }
     var quickActionTriggerKey by remember { mutableStateOf<String?>(null) }
 
-    val voiceBackend = remember(context) { detectVoiceSearchBackend(context) }
+    val voiceBackend by produceState(
+        initialValue = cachedVoiceBackend ?: VoiceSearchBackend.UNAVAILABLE,
+        key1 = context,
+    ) {
+        if (cachedVoiceBackend == null) {
+            val detected = withContext(Dispatchers.IO) { detectVoiceSearchBackend(context) }
+            cachedVoiceBackend = detected
+            value = detected
+        } else {
+            value = cachedVoiceBackend!!
+        }
+    }
     val isVoiceAvailable = voiceBackend != VoiceSearchBackend.UNAVAILABLE
 
     var isVoiceListening by remember { mutableStateOf(false) }

@@ -139,10 +139,9 @@ import com.anistation.tv.ui.components.providerBadgeColor
 import com.anistation.tv.ui.components.providerShortName
 import com.anistation.tv.ui.components.rememberTvEdgeBringIntoViewSpec
 import com.anistation.tv.ui.navigation.DetailsScreenState
-import com.anistation.tv.ui.theme.AmbientBackdropGlow
+import com.anistation.tv.ui.theme.AmbientBackdropGlowForUrl
 import com.anistation.tv.ui.theme.AniColors
 import com.anistation.tv.ui.theme.AniSpacing
-import com.anistation.tv.ui.theme.rememberAmbientColor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -150,6 +149,26 @@ import kotlin.math.abs
 
 private const val EPISODE_CHUNK_SIZE = 50
 private const val RANGE_GRID_COLUMNS = 4
+
+private val DetailsBackdropScrimBrush = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0.0f to Color(0xCC090B12),
+        0.45f to Color(0xE8090B12),
+        0.85f to Color(0xFF090B12),
+    ),
+)
+
+private val DetailsSectionDividerBrush = Brush.horizontalGradient(
+    colorStops = arrayOf(
+        0.0f to Color.White.copy(alpha = 0.14f),
+        0.55f to Color.White.copy(alpha = 0.06f),
+        1.0f to Color.Transparent,
+    ),
+)
+
+private val DetailsRelatedOverlayBrush = Brush.verticalGradient(
+    colors = listOf(Color.Transparent, Color(0xCC090B12)),
+)
 
 private enum class DetailsFocusTarget {
     PRIMARY_CTA,
@@ -710,7 +729,7 @@ fun DetailsScreen(
 
         // Background full-bleed artwork (downsampled to 720p to keep TV memory & decode fast)
         val backdropUrl = item.backdropUrl ?: item.posterUrl
-        val ambientColor by rememberAmbientColor(imageUrl = backdropUrl)
+        val backdropUrlState = rememberUpdatedState<String?>(backdropUrl)
         val backdropRequest = remember(context, backdropUrl) {
             if (backdropUrl.isBlank()) {
                 null
@@ -733,18 +752,10 @@ fun DetailsScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.0f to Color(0xCC090B12),
-                            0.45f to Color(0xE8090B12),
-                            0.85f to Color(0xFF090B12),
-                        ),
-                    ),
-                ),
+                .background(DetailsBackdropScrimBrush),
         )
-        AmbientBackdropGlow(
-            ambientColor = ambientColor,
+        AmbientBackdropGlowForUrl(
+            imageUrlState = backdropUrlState,
             alpha = 0.24f,
             modifier = Modifier.fillMaxSize(),
         )
@@ -1117,15 +1128,7 @@ fun DetailsScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(1.dp)
-                                    .background(
-                                        Brush.horizontalGradient(
-                                            colorStops = arrayOf(
-                                                0.0f to Color.White.copy(alpha = 0.14f),
-                                                0.55f to Color.White.copy(alpha = 0.06f),
-                                                1.0f to Color.Transparent,
-                                            ),
-                                        ),
-                                    ),
+                                    .background(DetailsSectionDividerBrush),
                             )
 
                             Spacer(Modifier.height(6.dp))
@@ -3418,11 +3421,7 @@ private fun RelatedAnimeCard(
                     .fillMaxWidth()
                     .height(64.dp)
                     .align(Alignment.BottomCenter)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color(0xCC090B12)),
-                        ),
-                    ),
+                    .background(DetailsRelatedOverlayBrush),
             )
 
             if (item.relationLabel.isNotBlank()) {

@@ -67,7 +67,8 @@ class YummyAnimeProvider(
         internal const val STATIC_HOST_URL = "https://static.yani.tv"
         private const val ENRICHMENT_TIMEOUT_MS = 3_500L
         private const val VIDEOS_CACHE_TTL_MS = 30L * 60L * 1000L
-        private val POSTER_SIZE_KEYS = listOf("fullsize", "big", "medium", "small", "huge")
+        private val POSTER_SIZE_KEYS = listOf("medium", "big", "fullsize", "small", "huge")
+        private val BACKDROP_POSTER_SIZE_KEYS = listOf("fullsize", "big", "medium", "small", "huge")
 
         internal fun mergeDirectCvhGroups(
             existingGroups: List<EpisodeGroup>,
@@ -155,10 +156,14 @@ class YummyAnimeProvider(
         private fun isAvifUrl(raw: String): Boolean =
             raw.substringBefore('?').substringBefore('#').lowercase().endsWith(".avif")
 
-        internal fun extractPosterUrl(posterElement: JsonElement?): String {
+        internal fun extractPosterUrl(
+            posterElement: JsonElement?,
+            preferHighRes: Boolean = false,
+        ): String {
+            val sizeKeys = if (preferHighRes) BACKDROP_POSTER_SIZE_KEYS else POSTER_SIZE_KEYS
             val chosen: String? = when (posterElement) {
                 is JsonObject -> {
-                    val candidates = POSTER_SIZE_KEYS.mapNotNull { key ->
+                    val candidates = sizeKeys.mapNotNull { key ->
                         posterElement[key]?.asStringOrNull()?.trim()?.takeIf {
                             it.isNotBlank() && !isPlaceholderPoster(it)
                         }
@@ -1002,7 +1007,8 @@ class YummyAnimeProvider(
 
         val status = (obj["anime_status"] as? JsonObject)?.get("title")?.asStringOrNull()
         val type = (obj["type"] as? JsonObject)?.get("name")?.asStringOrNull()
-        val posterUrl = extractPosterUrl(obj["poster"])
+        val posterUrl = extractPosterUrl(obj["poster"], preferHighRes = false)
+        val highResPosterUrl = extractPosterUrl(obj["poster"], preferHighRes = true)
         val backdrop = (obj["random_screenshots"] as? JsonArray)
             ?.firstOrNull()
             ?.let { elem ->
@@ -1024,7 +1030,7 @@ class YummyAnimeProvider(
             id = animeId,
             title = title,
             posterUrl = posterUrl,
-            backdropUrl = backdrop ?: posterUrl,
+            backdropUrl = backdrop ?: highResPosterUrl.ifBlank { posterUrl },
             year = obj["year"]?.asIntOrNull()?.takeIf { it > 1900 },
             rating = rating,
             episodesAired = aired,

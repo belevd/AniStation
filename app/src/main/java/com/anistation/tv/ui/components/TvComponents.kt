@@ -1,6 +1,6 @@
 package com.anistation.tv.ui.components
 
-import android.view.KeyEvent
+import android.view.KeyEvent as AndroidKeyEvent
 import android.view.ViewConfiguration
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -51,19 +51,23 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusEventModifierNode
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.KeyEvent as ComposeKeyEvent
 import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.KeyInputModifierNode
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.ui.platform.LocalContext
@@ -623,10 +627,12 @@ fun AnimePosterCard(
         ).joinToString(" • ")
     }
 
-    LaunchedEffect(focused) {
-        if (focused && latestOnFocused != null) {
-            delay(320)
-            latestOnFocused?.invoke()
+    if (onFocused != null) {
+        LaunchedEffect(focused) {
+            if (focused) {
+                delay(320)
+                latestOnFocused?.invoke()
+            }
         }
     }
 
@@ -803,179 +809,163 @@ fun AnimePosterCard(
     }
 }
 
+private val DefaultLongPressTimeoutMs: Long by lazy(LazyThreadSafetyMode.NONE) {
+    runCatching { ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(100L) }
+        .getOrDefault(400L)
+}
+
 internal fun isTvMenuKeyCode(keyCode: Int): Boolean =
-    keyCode == KeyEvent.KEYCODE_MENU ||
-        keyCode == KeyEvent.KEYCODE_TV_CONTENTS_MENU ||
-        keyCode == KeyEvent.KEYCODE_TV_MEDIA_CONTEXT_MENU
+    keyCode == AndroidKeyEvent.KEYCODE_MENU ||
+        keyCode == AndroidKeyEvent.KEYCODE_TV_CONTENTS_MENU ||
+        keyCode == AndroidKeyEvent.KEYCODE_TV_MEDIA_CONTEXT_MENU
 
 private fun isTvSelectKeyCode(keyCode: Int): Boolean =
-    keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
-        keyCode == KeyEvent.KEYCODE_ENTER ||
-        keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+    keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+        keyCode == AndroidKeyEvent.KEYCODE_ENTER ||
+        keyCode == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER
 
-/**
- * Reusable TV remote click + long-press modifier.
- *
- * Compose Foundation's [combinedClickable] only detects long-press for pointer/touch events and
- * ignores sustained holds of hardware D-pad `OK` / `Enter` keys (#50). This modifier handles both
- * hardware key hold (`isLongPress` / `repeatCount > 0` and [ViewConfiguration.getLongPressTimeout])
- * and standard touch/pointer long-press while suppressing the trailing `KeyUp` after long-press
- * so short [onClick] never fires alongside [onLongClick].
- */
-@OptIn(ExperimentalFoundationApi::class)
-fun Modifier.tvLongClickable(
-    interactionSource: MutableInteractionSource? = null,
-    onClick: () -> Unit,
-    onLongClick: (() -> Unit)? = null,
-): Modifier {
-    if (onLongClick == null && interactionSource != null) {
-        return this.clickable(
-            interactionSource = interactionSource,
-            indication = null,
-            onClick = onClick,
-        )
+private class TvLongPressKeyNode(
+    var onClick: () -> Unit,
+    var onLongClick: () -> Unit,
+) : Modifier.Node(), KeyInputModifierNode, FocusEventModifierNode {
+
+    private var longPressJob: Job? = null
+    private var activeSelectKeyCode: Int? = null
+    private var suppressNextKeyUpForKeyCode: Int? = null
+
+    private fun cancelPendingLongPress(clearSuppress: Boolean = false) {
+        longPressJob?.cancel()
+        longPressJob = null
+        activeSelectKeyCode = null
+        if (clearSuppress) {
+            suppressNextKeyUpForKeyCode = null
+        }
     }
-    return composed {
-        val resolvedInteractionSource = interactionSource ?: remember { MutableInteractionSource() }
-        if (onLongClick == null) {
-            return@composed Modifier.clickable(
-                interactionSource = resolvedInteractionSource,
-                indication = null,
-                onClick = onClick,
-            )
+
+    override fun onDetach() {
+        cancelPendingLongPress(clearSuppress = true)
+    }
+
+    override fun onFocusEvent(focusState: FocusState) {
+        if (!focusState.isFocused) {
+            cancelPendingLongPress(clearSuppress = true)
         }
+    }
 
-        val scope = rememberCoroutineScope()
-        val latestOnClick by rememberUpdatedState(onClick)
-        val latestOnLongClick by rememberUpdatedState(onLongClick)
-        val longPressTimeoutMs = remember { ViewConfiguration.getLongPressTimeout().toLong().coerceAtLeast(100L) }
+    override fun onKeyEvent(event: ComposeKeyEvent): Boolean = false
 
-        var longPressJob by remember { mutableStateOf<Job?>(null) }
-        var activeSelectKeyCode by remember { mutableStateOf<Int?>(null) }
-        var suppressNextKeyUpForKeyCode by remember { mutableStateOf<Int?>(null) }
+    override fun onPreKeyEvent(event: ComposeKeyEvent): Boolean {
+        val native = event.nativeKeyEvent
+        val code = native.keyCode
 
-        fun cancelPendingLongPress(clearSuppress: Boolean = false) {
-            longPressJob?.cancel()
-            longPressJob = null
-            activeSelectKeyCode = null
-            if (clearSuppress) {
-                suppressNextKeyUpForKeyCode = null
-            }
-        }
-
-        DisposableEffect(Unit) {
-            onDispose { cancelPendingLongPress(clearSuppress = true) }
-        }
-
-        Modifier
-            .onFocusChanged { focusState ->
-                if (!focusState.isFocused) {
-                    cancelPendingLongPress(clearSuppress = true)
-                }
-            }
-            .onPreviewKeyEvent { event ->
-                val native = event.nativeKeyEvent
-                val code = native.keyCode
-
-                if (isTvMenuKeyCode(code)) {
-                    return@onPreviewKeyEvent when (event.type) {
-                        KeyEventType.KeyDown -> {
-                            if (native.repeatCount == 0) {
-                                suppressNextKeyUpForKeyCode = code
-                                latestOnLongClick()
-                            }
-                            true
-                        }
-
-                        KeyEventType.KeyUp -> {
-                            if (suppressNextKeyUpForKeyCode == code) {
-                                suppressNextKeyUpForKeyCode = null
-                                true
-                            } else {
-                                false
-                            }
-                        }
-
-                        else -> false
+        if (isTvMenuKeyCode(code)) {
+            return when (event.type) {
+                KeyEventType.KeyDown -> {
+                    if (native.repeatCount == 0) {
+                        suppressNextKeyUpForKeyCode = code
+                        onLongClick()
                     }
+                    true
                 }
 
-                if (!isTvSelectKeyCode(code)) {
-                    return@onPreviewKeyEvent false
-                }
-
-                when (event.type) {
-                    KeyEventType.KeyDown -> {
-                        if (native.isLongPress || native.repeatCount > 0) {
-                            if (suppressNextKeyUpForKeyCode != code) {
-                                longPressJob?.cancel()
-                                longPressJob = null
-                                activeSelectKeyCode = null
-                                suppressNextKeyUpForKeyCode = code
-                                latestOnLongClick()
-                            }
-                            return@onPreviewKeyEvent true
-                        }
-
-                        cancelPendingLongPress(clearSuppress = true)
-                        activeSelectKeyCode = code
-                        longPressJob = scope.launch {
-                            delay(longPressTimeoutMs)
-                            if (activeSelectKeyCode == code && suppressNextKeyUpForKeyCode != code) {
-                                suppressNextKeyUpForKeyCode = code
-                                activeSelectKeyCode = null
-                                longPressJob = null
-                                latestOnLongClick()
-                            }
-                        }
+                KeyEventType.KeyUp -> {
+                    if (suppressNextKeyUpForKeyCode == code) {
+                        suppressNextKeyUpForKeyCode = null
                         true
+                    } else {
+                        false
                     }
+                }
 
-                    KeyEventType.KeyUp -> {
+                else -> false
+            }
+        }
+
+        if (!isTvSelectKeyCode(code)) {
+            return false
+        }
+
+        return when (event.type) {
+            KeyEventType.KeyDown -> {
+                if (native.isLongPress || native.repeatCount > 0) {
+                    if (suppressNextKeyUpForKeyCode != code) {
                         longPressJob?.cancel()
                         longPressJob = null
-                        when {
-                            suppressNextKeyUpForKeyCode == code -> {
-                                suppressNextKeyUpForKeyCode = null
-                                activeSelectKeyCode = null
-                                true
-                            }
-                            activeSelectKeyCode == code -> {
-                                activeSelectKeyCode = null
-                                latestOnClick()
-                                true
-                            }
-                            else -> false
-                        }
+                        activeSelectKeyCode = null
+                        suppressNextKeyUpForKeyCode = code
+                        onLongClick()
                     }
+                    return true
+                }
 
+                cancelPendingLongPress(clearSuppress = true)
+                activeSelectKeyCode = code
+                longPressJob = coroutineScope.launch {
+                    delay(DefaultLongPressTimeoutMs)
+                    if (activeSelectKeyCode == code && suppressNextKeyUpForKeyCode != code) {
+                        suppressNextKeyUpForKeyCode = code
+                        activeSelectKeyCode = null
+                        longPressJob = null
+                        onLongClick()
+                    }
+                }
+                true
+            }
+
+            KeyEventType.KeyUp -> {
+                longPressJob?.cancel()
+                longPressJob = null
+                when {
+                    suppressNextKeyUpForKeyCode == code -> {
+                        suppressNextKeyUpForKeyCode = null
+                        activeSelectKeyCode = null
+                        true
+                    }
+                    activeSelectKeyCode == code -> {
+                        activeSelectKeyCode = null
+                        onClick()
+                        true
+                    }
                     else -> false
                 }
             }
-            .combinedClickable(
-                interactionSource = resolvedInteractionSource,
-                indication = null,
-                onClick = onClick,
-                onLongClick = onLongClick,
-            )
+
+            else -> false
+        }
     }
 }
 
-/**
- * Guards a newly opened dialog/overlay (for example, opened via hardware D-pad long-press) against
- * stale `KeyDown (repeatCount > 0)` and orphan `KeyUp` events delivered when the user releases the
- * held select key (#51). Until a fresh `KeyDown (repeatCount == 0)` for `DPAD_CENTER` / `ENTER` /
- * `NUMPAD_ENTER` arrives inside this dialog, repeated `KeyDown` and orphan `KeyUp` events are consumed.
- */
-fun Modifier.consumeStaleSelectKeyEvents(): Modifier = composed {
-    var hasSeenFreshSelectDown by remember { mutableStateOf(false) }
+private data class TvLongPressKeyElement(
+    val onClick: () -> Unit,
+    val onLongClick: () -> Unit,
+) : ModifierNodeElement<TvLongPressKeyNode>() {
+    override fun create(): TvLongPressKeyNode = TvLongPressKeyNode(onClick, onLongClick)
 
-    onPreviewKeyEvent { event ->
+    override fun update(node: TvLongPressKeyNode) {
+        node.onClick = onClick
+        node.onLongClick = onLongClick
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "tvLongPressKey"
+    }
+}
+
+private class ConsumeStaleSelectKeyNode : Modifier.Node(), KeyInputModifierNode {
+    private var hasSeenFreshSelectDown = false
+
+    override fun onDetach() {
+        hasSeenFreshSelectDown = false
+    }
+
+    override fun onKeyEvent(event: ComposeKeyEvent): Boolean = false
+
+    override fun onPreKeyEvent(event: ComposeKeyEvent): Boolean {
         val native = event.nativeKeyEvent
         if (!isTvSelectKeyCode(native.keyCode)) {
-            return@onPreviewKeyEvent false
+            return false
         }
-        when (event.type) {
+        return when (event.type) {
             KeyEventType.KeyDown -> {
                 if (!native.isLongPress && native.repeatCount == 0) {
                     hasSeenFreshSelectDown = true
@@ -1000,6 +990,55 @@ fun Modifier.consumeStaleSelectKeyEvents(): Modifier = composed {
         }
     }
 }
+
+private data object ConsumeStaleSelectKeyElement : ModifierNodeElement<ConsumeStaleSelectKeyNode>() {
+    override fun create(): ConsumeStaleSelectKeyNode = ConsumeStaleSelectKeyNode()
+    override fun update(node: ConsumeStaleSelectKeyNode) = Unit
+    override fun InspectorInfo.inspectableProperties() {
+        name = "consumeStaleSelectKeyEvents"
+    }
+}
+
+/**
+ * Reusable TV remote click + long-press modifier backed by a zero-recomposition [Modifier.Node].
+ *
+ * Compose Foundation's [combinedClickable] only detects long-press for pointer/touch events and
+ * ignores sustained holds of hardware D-pad `OK` / `Enter` keys (#50). This modifier handles both
+ * hardware key hold (`isLongPress` / `repeatCount > 0` and [ViewConfiguration.getLongPressTimeout])
+ * and standard touch/pointer long-press while suppressing the trailing `KeyUp` after long-press
+ * so short [onClick] never fires alongside [onLongClick].
+ */
+@OptIn(ExperimentalFoundationApi::class)
+fun Modifier.tvLongClickable(
+    interactionSource: MutableInteractionSource? = null,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+): Modifier {
+    val resolvedInteractionSource = interactionSource ?: MutableInteractionSource()
+    if (onLongClick == null) {
+        return this.clickable(
+            interactionSource = resolvedInteractionSource,
+            indication = null,
+            onClick = onClick,
+        )
+    }
+    return this
+        .then(TvLongPressKeyElement(onClick = onClick, onLongClick = onLongClick))
+        .combinedClickable(
+            interactionSource = resolvedInteractionSource,
+            indication = null,
+            onClick = onClick,
+            onLongClick = onLongClick,
+        )
+}
+
+/**
+ * Guards a newly opened dialog/overlay (for example, opened via hardware D-pad long-press) against
+ * stale `KeyDown (repeatCount > 0)` and orphan `KeyUp` events delivered when the user releases the
+ * held select key (#51). Until a fresh `KeyDown (repeatCount == 0)` for `DPAD_CENTER` / `ENTER` /
+ * `NUMPAD_ENTER` arrives inside this dialog, repeated `KeyDown` and orphan `KeyUp` events are consumed.
+ */
+fun Modifier.consumeStaleSelectKeyEvents(): Modifier = this.then(ConsumeStaleSelectKeyElement)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
