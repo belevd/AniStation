@@ -71,7 +71,11 @@ import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.remote.JikanAnimeMetadata
 import com.anistation.tv.data.remote.NetworkHelper
 import com.anistation.tv.domain.model.EpisodeMetadataEnricher
+import com.anistation.tv.domain.model.EpisodeSkipTimingLogic
 import com.anistation.tv.domain.model.EpisodeSource
+import com.anistation.tv.domain.model.RemoteSkipTimingBundle
+import com.anistation.tv.domain.model.ResolvedSkipTimings
+import com.anistation.tv.domain.model.SkipTimingSource
 import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.TimelinePreviewTiles
 import com.anistation.tv.domain.model.VideoStream
@@ -201,6 +205,7 @@ private fun samplePlayerDebugStats(
     fallbackIframeUrl: String?,
     activePlayerName: String?,
     videoEnhanceConfig: VideoEnhanceConfig,
+    skipTimings: ResolvedSkipTimings = ResolvedSkipTimings.EMPTY,
 ): PlayerDebugStats {
     val vFmt = exoPlayer.videoFormat
     val aFmt = exoPlayer.audioFormat
@@ -259,6 +264,7 @@ private fun samplePlayerDebugStats(
         cdnDomainText = PlayerLogic.extractCdnDomain(
             if (useWebViewFallback) fallbackIframeUrl else selectedStream?.url ?: fallbackIframeUrl,
         ),
+        skipTimingsText = skipTimings.formatDebugSummary(),
     )
 }
 
@@ -381,10 +387,9 @@ fun AnimePlayerScreen(
     var availableStreams by remember { mutableStateOf<List<VideoStream>>(emptyList()) }
     var selectedStream by remember { mutableStateOf<VideoStream?>(null) }
     var previewTiles by remember { mutableStateOf<TimelinePreviewTiles?>(null) }
-    var resolvedOpeningStartSec by remember { mutableStateOf<Int?>(null) }
-    var resolvedOpeningEndSec by remember { mutableStateOf<Int?>(null) }
-    var resolvedEndingStartSec by remember { mutableStateOf<Int?>(null) }
-    var resolvedEndingEndSec by remember { mutableStateOf<Int?>(null) }
+    var streamDirectTimings by remember { mutableStateOf(ResolvedSkipTimings.EMPTY) }
+    var remoteSkipBundle by remember { mutableStateOf<RemoteSkipTimingBundle?>(null) }
+    var remoteSkipBundleKey by remember { mutableStateOf<String?>(null) }
     val previewLoader = remember(previewTiles) { previewTiles?.let { TimelinePreviewLoader(it) } }
     DisposableEffect(previewLoader) {
         onDispose { previewLoader?.clear() }
@@ -1086,10 +1091,9 @@ fun AnimePlayerScreen(
             availableStreams = emptyList()
             selectedStream = null
             previewTiles = null
-            resolvedOpeningStartSec = null
-            resolvedOpeningEndSec = null
-            resolvedEndingStartSec = null
-            resolvedEndingEndSec = null
+            streamDirectTimings = ResolvedSkipTimings.EMPTY
+            remoteSkipBundle = null
+            remoteSkipBundleKey = null
             scrubPositionMs = null
             isTimelineFocused = false
             loadedPreviewFrame = null
@@ -1147,10 +1151,31 @@ fun AnimePlayerScreen(
                 is StreamResolution.Direct -> {
                     availableStreams = resolution.streams
                     previewTiles = resolution.previewTiles
-                    resolvedOpeningStartSec = resolution.openingStartSec
-                    resolvedOpeningEndSec = resolution.openingEndSec
-                    resolvedEndingStartSec = resolution.endingStartSec
-                    resolvedEndingEndSec = resolution.endingEndSec
+                    streamDirectTimings = ResolvedSkipTimings(
+                        openingStartSec = resolution.openingStartSec,
+                        openingEndSec = resolution.openingEndSec,
+                        openingSource = if (
+                            resolution.openingStartSec != null &&
+                            resolution.openingEndSec != null &&
+                            resolution.openingStartSec >= 0 &&
+                            resolution.openingEndSec > resolution.openingStartSec
+                        ) {
+                            SkipTimingSource.NATIVE
+                        } else {
+                            null
+                        },
+                        endingStartSec = resolution.endingStartSec,
+                        endingEndSec = resolution.endingEndSec,
+                        endingSource = if (
+                            resolution.endingStartSec != null &&
+                            resolution.endingStartSec > 0 &&
+                            (resolution.endingEndSec == null || resolution.endingEndSec > resolution.endingStartSec)
+                        ) {
+                            SkipTimingSource.NATIVE
+                        } else {
+                            null
+                        },
+                    )
                     fallbackIframeUrl = resolution.fallbackIframeUrl ?: fallbackIframeUrl
                     val chosen = pickPreferredStream(resolution.streams, settings.preferredQuality)
                     selectedStream = chosen
@@ -1274,6 +1299,70 @@ fun AnimePlayerScreen(
         }
     }
 
+    // Effective OP/ED timings cascade (Native -> Sibling groups -> Aniboom HTML -> AniSkip v2).
+    // Uses derivedStateOf over non-2Hz state so it never recomposes on positionMs ticks.
+    val effectiveSkipTimings by remember(request) {
+        derivedStateOf {
+            val ep = currentEpisode
+            val activeGroup = effectiveEpisodeGroups.getOrNull(activeGroupIndex)
+            val bundleKey = if (ep != null) "$activeGroupIndex:${ep.id}" else null
+            val bundle = if (bundleKey != null && remoteSkipBundleKey == bundleKey) {
+                remoteSkipBundle
+            } else {
+                null
+            }
+            EpisodeSkipTimingLogic.resolveEffectiveTimings(
+                activeGroup = activeGroup,
+                currentEpisode = ep,
+                allGroups = effectiveEpisodeGroups,
+                streamDirect = streamDirectTimings,
+                remoteBundle = bundle,
+                actualDurationSec = (durationMs / 1000L).toInt(),
+            )
+        }
+    }
+
+    // Async multi-source fallback for missing OP/ED timings (cached extra groups -> Aniboom HTML -> AniSkip v2).
+    // Runs in parallel with stream loading for non-Aniboom sources; for Aniboom streams waits for stream resolve first.
+    // Re-checks once real durationMs is known in case a duration-mismatched sibling donor gets rejected.
+    val hasRealDuration by remember { derivedStateOf { durationMs > 0L } }
+    LaunchedEffect(activeGroupIndex, currentEpisode?.id, isResolving, hasRealDuration) {
+        val ep = currentEpisode ?: return@LaunchedEffect
+        val activeGroup = effectiveEpisodeGroups.getOrNull(activeGroupIndex)
+        val isAniboomCurrent = ep.iframeUrl?.let { repository.aniboomExtractor.canHandle(it) } == true
+        if (isAniboomCurrent && isResolving) return@LaunchedEffect
+
+        val bundleKey = "$activeGroupIndex:${ep.id}"
+        if (remoteSkipBundleKey == bundleKey) return@LaunchedEffect
+
+        val localResolved = EpisodeSkipTimingLogic.resolveEffectiveTimings(
+            activeGroup = activeGroup,
+            currentEpisode = ep,
+            allGroups = effectiveEpisodeGroups,
+            streamDirect = streamDirectTimings,
+            actualDurationSec = (durationMs / 1000L).toInt(),
+        )
+        if (localResolved.isComplete) {
+            return@LaunchedEffect
+        }
+
+        val fetched = runCatching {
+            repository.loadRemoteSkipTimings(
+                anime = request.anime,
+                currentEpisode = ep,
+                activeGroup = activeGroup,
+                allGroups = effectiveEpisodeGroups,
+                streamDirectTimings = streamDirectTimings,
+                actualDurationSec = (durationMs / 1000L).toInt(),
+            )
+        }.getOrNull()
+
+        if (currentEpisode?.id == ep.id) {
+            remoteSkipBundle = fetched
+            remoteSkipBundleKey = bundleKey
+        }
+    }
+
     // Poll position, prefetch next episode, sample debug HUD, auto-hide controls, periodic save, and auto-skip opening
     LaunchedEffect(useWebViewFallback, activeGroupIndex, currentIndex, settings.skipFillers, settings.debugHudEnabled, showDebugHud) {
         withContext(Dispatchers.Main.immediate) {
@@ -1288,7 +1377,7 @@ fun AnimePlayerScreen(
                     if (dur > 0L) durationMs = dur
 
                     val posSec = (positionMs / 1000L).toInt()
-                    val effEndingStart = ep.endingStartSec ?: resolvedEndingStartSec
+                    val effEndingStart = effectiveSkipTimings.endingStartSec
 
                     val nextEp = nextEpisodeIndex?.let { activeEpisodes.getOrNull(it) }
                     if (
@@ -1330,6 +1419,7 @@ fun AnimePlayerScreen(
                         fallbackIframeUrl = fallbackIframeUrl,
                         activePlayerName = activePlayerName,
                         videoEnhanceConfig = videoEnhanceConfigRef.get(),
+                        skipTimings = effectiveSkipTimings,
                     )
                 }
 
@@ -1362,12 +1452,13 @@ fun AnimePlayerScreen(
 
     // Derived states prevent 2Hz root recompositions on positionMs / durationMs ticks
     val hasDuration by remember { derivedStateOf { durationMs > 0L } }
+
     val inOpeningWindow by remember {
         derivedStateOf {
             val ep = currentEpisode
             val posSec = (positionMs / 1000L).toInt()
-            val opStart = ep?.openingStartSec ?: resolvedOpeningStartSec
-            val opEnd = ep?.openingEndSec ?: resolvedOpeningEndSec
+            val opStart = effectiveSkipTimings.openingStartSec
+            val opEnd = effectiveSkipTimings.openingEndSec
             !isResolving &&
                 loadedEpisodeId == ep?.id &&
                 errorMessage == null &&
@@ -1381,8 +1472,8 @@ fun AnimePlayerScreen(
             val ep = currentEpisode
             val posSec = (positionMs / 1000L).toInt()
             val durSec = (durationMs / 1000L).toInt()
-            val endStart = ep?.endingStartSec ?: resolvedEndingStartSec
-            val endEnd = ep?.endingEndSec ?: resolvedEndingEndSec
+            val endStart = effectiveSkipTimings.endingStartSec
+            val endEnd = effectiveSkipTimings.endingEndSec
             !isResolving &&
                 loadedEpisodeId == ep?.id &&
                 errorMessage == null &&
@@ -1537,7 +1628,7 @@ fun AnimePlayerScreen(
             repository.markOpeningSeenIfAbsentAsync(request.anime, epKey)
             return@LaunchedEffect
         }
-        val effOpeningEnd = ep.openingEndSec ?: resolvedOpeningEndSec ?: return@LaunchedEffect
+        val effOpeningEnd = effectiveSkipTimings.openingEndSec ?: return@LaunchedEffect
         if (
             PlayerLogic.shouldAutoSkipOpening(
                 autoSkipEnabled = settings.autoSkipOpening,
@@ -1985,7 +2076,7 @@ fun AnimePlayerScreen(
                             return@onPreviewKeyEvent true
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE -> {
-                            val effectiveOpeningEnd = activeEp?.openingEndSec ?: resolvedOpeningEndSec
+                            val effectiveOpeningEnd = effectiveSkipTimings.openingEndSec
                             if (skipOpeningUiState.okKeySkipsWhenControlsHidden && effectiveOpeningEnd != null) {
                                 val targetMs = effectiveOpeningEnd * 1000L
                                 exoPlayer.seekTo(targetMs)
@@ -2399,7 +2490,7 @@ fun AnimePlayerScreen(
                 }
             },
             onClick = {
-                (activeEp?.openingEndSec ?: resolvedOpeningEndSec)?.let { endSec ->
+                effectiveSkipTimings.openingEndSec?.let { endSec ->
                     val targetMs = endSec * 1000L
                     exoPlayer.seekTo(targetMs)
                     positionMs = targetMs

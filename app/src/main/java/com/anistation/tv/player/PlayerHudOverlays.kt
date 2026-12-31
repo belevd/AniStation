@@ -2042,6 +2042,7 @@ internal fun PlayerDebugHudOverlay(
         DebugHudRow("Улучшение", stats.videoEnhanceText)
         DebugHudRow("Плеер", stats.playerExtractorText)
         DebugHudRow("CDN", stats.cdnDomainText)
+        DebugHudRow("Тайминги", stats.skipTimingsText)
     }
 }
 

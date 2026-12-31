@@ -17,6 +17,8 @@ import com.anistation.tv.data.recommendation.CfModelStore
 import com.anistation.tv.data.recommendation.CfSyncResult
 import com.anistation.tv.data.recommendation.RecommendationEngine
 import com.anistation.tv.data.remote.AniLibriaProvider
+import com.anistation.tv.data.remote.AniSkipService
+import com.anistation.tv.data.remote.AniboomStreamExtractor
 import com.anistation.tv.data.remote.GitHubUpdateChecker
 import com.anistation.tv.data.remote.JikanAnimeMetadata
 import com.anistation.tv.data.remote.JikanMetadataService
@@ -31,9 +33,12 @@ import com.anistation.tv.domain.model.CatalogFilter
 import com.anistation.tv.domain.model.CatalogSection
 import com.anistation.tv.domain.model.EpisodeGroup
 import com.anistation.tv.domain.model.EpisodeMetadataEnricher
+import com.anistation.tv.domain.model.EpisodeSkipTimingLogic
 import com.anistation.tv.domain.model.EpisodeSource
 import com.anistation.tv.domain.model.GenreOption
 import com.anistation.tv.domain.model.RelatedAnimeItem
+import com.anistation.tv.domain.model.RemoteSkipTimingBundle
+import com.anistation.tv.domain.model.ResolvedSkipTimings
 import com.anistation.tv.domain.model.ScheduleEntry
 import com.anistation.tv.domain.model.StreamResolution
 import com.anistation.tv.domain.model.UnifiedCatalogLogic
@@ -116,6 +121,8 @@ class AnimeRepository(
     cfModelStorageDir: File? = null,
     val streamSourceRegistry: StreamSourceRegistry = StreamSourceRegistry(emptyList()),
     homeCacheDir: File? = null,
+    val aniSkipService: AniSkipService = AniSkipService(),
+    val aniboomExtractor: AniboomStreamExtractor = AniboomStreamExtractor(),
 ) {
     val backupManager: BackupManager = BackupManager(db = db, settingsStore = settingsStore)
     val identityStore: AnimeIdentityStore = AnimeIdentityStore(db = db)
@@ -1480,6 +1487,79 @@ class AnimeRepository(
         return provider.resolveStream(episode)
     }
 
+    /**
+     * Fetches remote fallback opening/ending timings asynchronously when the active episode and
+     * its currently loaded sibling groups don't already have complete OP + ED markers:
+     * 1. Checks any warm cached `aggregatedStreamsCache` extra groups for this title (0 network).
+     * 2. In parallel, queries a sibling Aniboom embed HTML (lightweight GET, no stream POST/VTT)
+     *    and AniSkip API v2 by MAL/Shikimori ID with short timeouts so playback is never delayed.
+     */
+    suspend fun loadRemoteSkipTimings(
+        anime: AnimeItem,
+        currentEpisode: EpisodeSource,
+        activeGroup: EpisodeGroup?,
+        allGroups: List<EpisodeGroup>,
+        streamDirectTimings: ResolvedSkipTimings = ResolvedSkipTimings.EMPTY,
+        actualDurationSec: Int = 0,
+    ): RemoteSkipTimingBundle = coroutineScope {
+        val enabled = settingsStore.current().enabledProviders
+        val cacheKey = "${enabled.sorted().joinToString(",")}|${anime.compositeKey}"
+        val cachedExtraGroups = aggregatedStreamsCache.getIfFresh(cacheKey)?.extraGroups.orEmpty()
+
+        val combinedGroups = if (cachedExtraGroups.isNotEmpty()) {
+            val existingIds = allGroups.mapTo(HashSet()) { it.id }
+            allGroups + cachedExtraGroups.filter { it.id !in existingIds }
+        } else {
+            allGroups
+        }
+
+        // If native + warm sibling groups already provide both opening and ending, avoid any network call.
+        val localResolved = EpisodeSkipTimingLogic.resolveEffectiveTimings(
+            activeGroup = activeGroup,
+            currentEpisode = currentEpisode,
+            allGroups = combinedGroups,
+            streamDirect = streamDirectTimings,
+            actualDurationSec = actualDurationSec,
+        )
+        if (localResolved.isComplete) {
+            return@coroutineScope RemoteSkipTimingBundle(extraGroups = cachedExtraGroups)
+        }
+
+        val aniboomCandidate = EpisodeSkipTimingLogic.findAniboomFallbackEpisode(
+            activeGroup = activeGroup,
+            currentEpisode = currentEpisode,
+            allGroups = combinedGroups,
+            isAniboomUrl = { aniboomExtractor.canHandle(it) },
+        )
+        val aniboomDeferred = async(Dispatchers.IO) {
+            val url = aniboomCandidate?.iframeUrl ?: return@async null
+            withTimeoutOrNull(SKIP_TIMING_FETCH_TIMEOUT_MS) {
+                runCatching { aniboomExtractor.extractSkipTimings(url) }.getOrNull()
+            }
+        }
+
+        val aniSkipDeferred = async(Dispatchers.IO) {
+            val epNum = EpisodeMetadataEnricher.integerEpisodeNumber(currentEpisode.numberSort)
+                ?: return@async emptyList()
+            val malId = runCatching {
+                identityStore.resolveShikimoriId(
+                    providerId = anime.providerId,
+                    animeId = anime.id,
+                    hintShikimoriId = anime.shikimoriId,
+                )
+            }.getOrNull() ?: return@async emptyList()
+            withTimeoutOrNull(SKIP_TIMING_FETCH_TIMEOUT_MS) {
+                runCatching { aniSkipService.getSkipSegments(malId, epNum) }.getOrDefault(emptyList())
+            }.orEmpty()
+        }
+
+        RemoteSkipTimingBundle(
+            extraGroups = cachedExtraGroups,
+            aniboom = aniboomDeferred.await(),
+            aniSkipSegments = aniSkipDeferred.await(),
+        )
+    }
+
     suspend fun saveWatchProgress(
         anime: AnimeItem,
         episode: EpisodeSource,
@@ -2785,5 +2865,6 @@ class AnimeRepository(
         private const val EPISODE_CHECK_COOLDOWN_MS = 15L * 60L * 1000L
         private const val EXTRA_SOURCE_TIMEOUT_MS = 5_000L
         private const val HOME_PROVIDER_TIMEOUT_MS = 8_000L
+        private const val SKIP_TIMING_FETCH_TIMEOUT_MS = 4_000L
     }
 }
