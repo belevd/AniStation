@@ -71,6 +71,7 @@ data class AppSettings(
     val yummyLastSyncSummary: String = "",
     val yummyLastSyncError: String = "",
     val yummySyncOwnerUserId: Long = 0L,
+    val yummyListSchemaVersion: Int = 0,
     val dubbingTypeFilter: String = DubbingType.ALL.storedKey,
     val dubbingQualityFilter: String = DubbingQualityFilter.ALL.storedKey,
     val dubbingPlayerFilter: String = DubbingPickerLogic.PLAYER_AUTO,
@@ -234,6 +235,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val YUMMY_LAST_SYNC_SUMMARY = stringPreferencesKey("yummy_last_sync_summary")
         val YUMMY_LAST_SYNC_ERROR = stringPreferencesKey("yummy_last_sync_error")
         val YUMMY_SYNC_OWNER_USER_ID = longPreferencesKey("yummy_sync_owner_user_id")
+        val YUMMY_LIST_SCHEMA_VERSION = intPreferencesKey("yummy_list_schema_version")
         val DUBBING_TYPE_FILTER = stringPreferencesKey("dubbing_type_filter")
         val DUBBING_QUALITY_FILTER = stringPreferencesKey("dubbing_quality_filter")
         val DUBBING_PLAYER_FILTER = stringPreferencesKey("dubbing_player_filter")
@@ -288,6 +290,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             yummyLastSyncSummary = prefs[Keys.YUMMY_LAST_SYNC_SUMMARY].orEmpty(),
             yummyLastSyncError = prefs[Keys.YUMMY_LAST_SYNC_ERROR].orEmpty(),
             yummySyncOwnerUserId = prefs[Keys.YUMMY_SYNC_OWNER_USER_ID] ?: 0L,
+            yummyListSchemaVersion = prefs[Keys.YUMMY_LIST_SCHEMA_VERSION] ?: 0,
             dubbingTypeFilter = prefs[Keys.DUBBING_TYPE_FILTER]?.takeIf { it.isNotBlank() }
                 ?: DubbingType.ALL.storedKey,
             dubbingQualityFilter = prefs[Keys.DUBBING_QUALITY_FILTER]?.takeIf { it.isNotBlank() }
@@ -512,6 +515,12 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
     suspend fun saveYummySyncError(error: String) {
         dataStore.edit { prefs ->
             prefs[Keys.YUMMY_LAST_SYNC_ERROR] = error.trim()
+        }
+    }
+
+    suspend fun setYummyListSchemaVersion(version: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.YUMMY_LIST_SCHEMA_VERSION] = version
         }
     }
 

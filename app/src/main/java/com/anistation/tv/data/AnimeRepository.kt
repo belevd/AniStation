@@ -2191,7 +2191,10 @@ class AnimeRepository(
             }
 
             if (pushResult.isSuccess) {
-                db.yummySyncDao().deletePendingByKey(op.operationKey)
+                val latestInDb = db.yummySyncDao().getPendingByKey(op.operationKey)
+                if (latestInDb == null || latestInDb.updatedAtMs <= op.updatedAtMs) {
+                    db.yummySyncDao().deletePendingByKey(op.operationKey)
+                }
                 pushedCount++
             } else {
                 val err = pushResult.exceptionOrNull()
@@ -2204,24 +2207,29 @@ class AnimeRepository(
                         authExpiredError = msg,
                     )
                 }
-                val isUnresolved = err is IllegalStateException
-                val nextAttempts = op.attemptCount + 1
-                val maxAttempts = if (isUnresolved) {
-                    YummySyncLogic.MAX_UNRESOLVED_ATTEMPTS
-                } else {
-                    YummySyncLogic.MAX_TRANSIENT_ATTEMPTS
-                }
-                if (nextAttempts >= maxAttempts) {
-                    db.yummySyncDao().deletePendingByKey(op.operationKey)
-                } else {
-                    db.yummySyncDao().upsertPending(
-                        op.copy(
-                            yummyAnimeId = resolvedYummyId ?: op.yummyAnimeId,
-                            attemptCount = nextAttempts,
-                            lastError = err?.message,
-                        ),
-                    )
+                val latestInDb = db.yummySyncDao().getPendingByKey(op.operationKey)
+                if (latestInDb != null && latestInDb.updatedAtMs > op.updatedAtMs) {
                     remainingCount++
+                } else {
+                    val isUnresolved = err is IllegalStateException
+                    val nextAttempts = op.attemptCount + 1
+                    val maxAttempts = if (isUnresolved) {
+                        YummySyncLogic.MAX_UNRESOLVED_ATTEMPTS
+                    } else {
+                        YummySyncLogic.MAX_TRANSIENT_ATTEMPTS
+                    }
+                    if (nextAttempts >= maxAttempts) {
+                        db.yummySyncDao().deletePendingByKey(op.operationKey)
+                    } else {
+                        db.yummySyncDao().upsertPending(
+                            op.copy(
+                                yummyAnimeId = resolvedYummyId ?: op.yummyAnimeId,
+                                attemptCount = nextAttempts,
+                                lastError = err?.message,
+                            ),
+                        )
+                        remainingCount++
+                    }
                 }
             }
         }
@@ -2301,6 +2309,37 @@ class AnimeRepository(
         return syncYummyCloudData(nowMs = nowMs)
     }
 
+    /**
+     * Automatically repairs any watch states regressed to episode 1 / 0:00 by the pre-v1.16.1
+     * YummyAnime `fetchWatchHistory` fallback bug, restoring exact episode/position/completion
+     * from the intact `episode_progress` table. Safe & idempotent.
+     */
+    suspend fun repairRegressedWatchStates(): Int {
+        val allStates = db.watchHistoryDao().getAllWatchStates()
+        if (allStates.isEmpty()) return 0
+        var repairedCount = 0
+        for (ws in allStates) {
+            if (ws.lastEpisodeSort > 1.0 || ws.positionMs > 0L || ws.isCompleted || ws.isSeriesCompleted) {
+                continue
+            }
+            val relatedKeys = resolveRelatedScopedKeys(ws.profileId, ws.providerId, ws.animeId)
+            val episodes = db.watchHistoryDao().getEpisodeProgressListByKeys(relatedKeys)
+            val libEntry = AnimeIdentityLogic.mergeLibraryEntriesForTitle(
+                db.libraryDao().getEntriesByKeys(relatedKeys),
+            )
+            val repaired = YummySyncLogic.repairWatchStateFromEpisodes(
+                state = ws,
+                episodes = episodes,
+                libraryEntry = libEntry,
+            )
+            if (repaired != null) {
+                db.watchHistoryDao().upsertAnimeWatchState(repaired)
+                repairedCount++
+            }
+        }
+        return repairedCount
+    }
+
     suspend fun syncYummyCloudData(nowMs: Long = System.currentTimeMillis()): Result<String> {
         if (!yummySyncMutex.tryLock()) {
             return Result.success("Синхронизация уже выполняется")
@@ -2308,6 +2347,9 @@ class AnimeRepository(
         _isYummySyncingFlow.value = true
         return try {
             val result = runCatching {
+                // Heal any pre-v1.16.1 regressed watch states before reconciling with cloud
+                runCatching { repairRegressedWatchStates() }
+
                 val provider = registry.getAccountSyncProvider(YummyAnimeProvider.ID)
                     ?: error("YummyAnime provider unavailable")
                 val account = provider.fetchProfile().getOrThrow()
@@ -2323,6 +2365,11 @@ class AnimeRepository(
                 if (settings.yummySyncOwnerUserId > 0L && settings.yummySyncOwnerUserId != account.userId) {
                     db.yummySyncDao().deleteAllSnapshots()
                     db.yummySyncDao().deleteAllPending()
+                }
+                if (settings.yummyListSchemaVersion < YummySyncLogic.CURRENT_LIST_SCHEMA_VERSION) {
+                    // Reset old snapshots created before the v1.16.1 YummyAnime list_id fix (1=PLANNED, 2=COMPLETED, 4=FAVORITE, 5=ON_HOLD)
+                    db.yummySyncDao().deleteAllSnapshots()
+                    settingsStore.setYummyListSchemaVersion(YummySyncLogic.CURRENT_LIST_SCHEMA_VERSION)
                 }
 
                 // Phase 1: Flush pending local mutations (list edits, favorites, episode progress) first
@@ -2386,14 +2433,21 @@ class AnimeRepository(
                             it.episodeNumber.trim().equals(entry.episodeNumber.trim(), ignoreCase = true) ||
                                 (entry.episodeSort > 0.0 && it.episodeSort == entry.episodeSort)
                         }
-                        if (existingEp == null || entry.updatedAtMs >= existingEp.updatedAtMs) {
+                        if (
+                            YummySyncLogic.shouldApplyRemoteEpisodeProgress(
+                                existingEp = existingEp,
+                                remotePositionMs = posMs,
+                                remoteCompleted = completed,
+                                remoteUpdatedAtMs = entry.updatedAtMs,
+                            )
+                        ) {
                             db.watchHistoryDao().upsertEpisodeProgress(
                                 EpisodeProgressEntity(
                                     compositeKey = key,
                                     episodeNumber = entry.episodeNumber,
                                     episodeSort = entry.episodeSort,
                                     positionMs = posMs,
-                                    durationMs = durMs,
+                                    durationMs = durMs.takeIf { it > 0L } ?: (existingEp?.durationMs ?: 0L),
                                     isWatched = completed || (existingEp?.isWatched == true),
                                     updatedAtMs = entry.updatedAtMs,
                                     profileId = profileId,
@@ -2401,7 +2455,16 @@ class AnimeRepository(
                             )
                         }
 
-                        if (existing == null || entry.updatedAtMs >= existing.updatedAtMs) {
+                        if (
+                            YummySyncLogic.shouldApplyRemoteWatchToState(
+                                existing = existing,
+                                remoteEpisodeSort = entry.episodeSort,
+                                remotePositionMs = posMs,
+                                remoteCompleted = completed,
+                                remoteUpdatedAtMs = entry.updatedAtMs,
+                            )
+                        ) {
+                            val updatedKnown = maxOf(existing?.knownEpisodesCount ?: 0, entry.episodeSort.toInt())
                             db.watchHistoryDao().upsertAnimeWatchState(
                                 AnimeWatchStateEntity(
                                     compositeKey = key,
@@ -2412,24 +2475,22 @@ class AnimeRepository(
                                     lastEpisodeId = entry.remoteVideoId?.toString() ?: entry.episodeNumber,
                                     lastEpisodeNumber = entry.episodeNumber,
                                     lastEpisodeSort = entry.episodeSort,
-                                    lastTranslationName = entry.translationName,
-                                    lastPlayerName = entry.playerName,
-                                    lastRemoteVideoId = entry.remoteVideoId,
+                                    lastTranslationName = entry.translationName.ifBlank { existing?.lastTranslationName.orEmpty() },
+                                    lastPlayerName = entry.playerName.ifBlank { existing?.lastPlayerName.orEmpty() },
+                                    lastRemoteVideoId = entry.remoteVideoId ?: existing?.lastRemoteVideoId,
                                     positionMs = posMs,
-                                    durationMs = durMs,
+                                    durationMs = durMs.takeIf { it > 0L } ?: (existing?.durationMs ?: 0L),
                                     isCompleted = completed,
                                     updatedAtMs = entry.updatedAtMs,
-                                    knownEpisodesCount = maxOf(existing?.knownEpisodesCount ?: 0, entry.episodeSort.toInt()),
+                                    knownEpisodesCount = updatedKnown,
                                     newEpisodesCount = if (entry.episodeSort.toInt() > (existing?.knownEpisodesCount ?: 0)) {
                                         0
                                     } else {
                                         existing?.newEpisodesCount ?: 0
                                     },
                                     profileId = profileId,
-                                    isSeriesCompleted = completed &&
-                                        (existing?.knownEpisodesCount ?: 0) > 0 &&
-                                        entry.episodeSort >= (existing?.knownEpisodesCount ?: 0) &&
-                                        (existing?.isSeriesCompleted == true),
+                                    isSeriesCompleted = (existing?.isSeriesCompleted == true) ||
+                                        (completed && (existing?.knownEpisodesCount ?: 0) > 0 && entry.episodeSort >= (existing?.knownEpisodesCount ?: 0)),
                                     isDismissedFromContinueWatching = existing?.isDismissedFromContinueWatching ?: false,
                                 ),
                             )

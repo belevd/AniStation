@@ -187,11 +187,11 @@ enum class CatalogStatus(val labelRu: String) {
 
 enum class WatchListType(val labelRu: String, val yummyListId: Int) {
     WATCHING("Смотрю", 0),
-    COMPLETED("Просмотрено", 1),
-    PLANNED("В планах", 2),
+    PLANNED("В планах", 1),
+    COMPLETED("Просмотрено", 2),
     DROPPED("Брошено", 3),
-    ON_HOLD("Отложено", 4),
-    FAVORITE("Избранное", 5),
+    FAVORITE("Избранное", 4),
+    ON_HOLD("Отложено", 5),
     ;
 
     companion object {

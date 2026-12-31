@@ -511,4 +511,169 @@ class YummyBidirectionalSyncTest {
             assertNull(repo.syncYummyIfDue(nowMs = t0 + 2L * 3600L * 1000L))
         }
     }
+
+    @Test
+    fun parseWatchHistoryReadsYummyEpTitleEndTimeAndNeverFabricatesEpisodeOne() = runBlocking {
+        withSyncEnv(loggedIn = false) { _, _, settingsStore, _ ->
+            val provider = YummyAnimeProvider(settingsStore = settingsStore)
+            val rawJson = """
+                [
+                  {
+                    "anime_id": 555,
+                    "title": "Ван-Пис",
+                    "video_id": 999164,
+                    "ep_title": "164 серия",
+                    "end_time": 1120,
+                    "duration": 1440,
+                    "date": 1735640000
+                  },
+                  {
+                    "anime_id": 777,
+                    "title": "Тайтл со скриншотом",
+                    "video_id": 777012,
+                    "end_time": 1400,
+                    "duration": 1440,
+                    "date": 1735640100,
+                    "screenshot": { "episode": "12" }
+                  },
+                  {
+                    "anime_id": 888,
+                    "title": "Битая запись без серии",
+                    "video_id": 888001,
+                    "duration": 1440
+                  }
+                ]
+            """.trimIndent()
+            val parsed = provider.parseWatchHistoryArray(
+                com.anistation.tv.data.remote.NetworkHelper.json.parseToJsonElement(rawJson),
+            )
+            assertEquals(2, parsed.size)
+            assertEquals("555", parsed[0].animeId)
+            assertEquals("164", parsed[0].episodeNumber)
+            assertEquals(164.0, parsed[0].episodeSort, 0.001)
+            assertEquals(1120, parsed[0].positionSec)
+            assertEquals(1_735_640_000_000L, parsed[0].updatedAtMs)
+
+            assertEquals("777", parsed[1].animeId)
+            assertEquals("12", parsed[1].episodeNumber)
+            assertEquals(1400, parsed[1].positionSec)
+        }
+    }
+
+    @Test
+    fun cloudPullNeverRegressesHigherEpisodeOrCompletedSeriesAndRepairRestoresCorruptedStates() = runBlocking {
+        withSyncEnv { repo, db, _, fakeYummy ->
+            // 1. User has One Piece on ep 164 (in progress) and Kaiju No. 8 completed (12/12)
+            val onePiece = AnimeItem(providerId = "yummy", id = "op1", title = "Ван-Пис", episodesAired = 1100)
+            val kaiju = AnimeItem(providerId = "yummy", id = "kaiju8", title = "Кайдзю №8", episodesAired = 12)
+            repo.saveWatchProgress(
+                anime = onePiece,
+                episode = EpisodeSource(id = "op164", numberSort = 164.0, numberLabel = "164", durationSec = 1440),
+                positionMs = 700_000L,
+                durationMs = 1_440_000L,
+                pushCloud = false,
+                totalEpisodesHint = 1100,
+                hasNextEpisodeHint = true,
+            )
+            repo.saveWatchProgress(
+                anime = kaiju,
+                episode = EpisodeSource(id = "k12", numberSort = 12.0, numberLabel = "12", durationSec = 1440),
+                positionMs = 1_400_000L,
+                durationMs = 1_440_000L,
+                pushCloud = false,
+                totalEpisodesHint = 12,
+                hasNextEpisodeHint = false,
+            )
+
+            // 2. Cloud returns a stale/lower episode 1 with a newer timestamp -> MUST NOT regress either title!
+            val futureTs = System.currentTimeMillis() + 60_000L
+            fakeYummy.cloudWatchHistory.add(
+                RemoteWatchEntry(
+                    providerId = "yummy",
+                    animeId = "op1",
+                    animeTitle = "Ван-Пис",
+                    posterUrl = "",
+                    episodeNumber = "1",
+                    episodeSort = 1.0,
+                    remoteVideoId = 1L,
+                    translationName = "",
+                    playerName = "",
+                    positionSec = 0,
+                    durationSec = 1440,
+                    updatedAtMs = futureTs,
+                ),
+            )
+            fakeYummy.cloudWatchHistory.add(
+                RemoteWatchEntry(
+                    providerId = "yummy",
+                    animeId = "kaiju8",
+                    animeTitle = "Кайдзю №8",
+                    posterUrl = "",
+                    episodeNumber = "1",
+                    episodeSort = 1.0,
+                    remoteVideoId = 2L,
+                    translationName = "",
+                    playerName = "",
+                    positionSec = 0,
+                    durationSec = 1440,
+                    updatedAtMs = futureTs,
+                ),
+            )
+            assertTrue(repo.syncYummyCloudData().isSuccess)
+
+            val opAfterPull = db.watchHistoryDao().getAnimeWatchState("yummy:op1")!!
+            assertEquals("164", opAfterPull.lastEpisodeNumber)
+            assertEquals(700_000L, opAfterPull.positionMs)
+
+            val kaijuAfterPull = db.watchHistoryDao().getAnimeWatchState("yummy:kaiju8")!!
+            assertEquals("12", kaijuAfterPull.lastEpisodeNumber)
+            assertTrue(kaijuAfterPull.isSeriesCompleted)
+
+            // 3. Simulate DB already corrupted by v1.15.0 (anime_watch_state overwritten to ep 1 / 0:00, episode_progress intact)
+            db.watchHistoryDao().upsertAnimeWatchState(
+                opAfterPull.copy(
+                    lastEpisodeId = "1",
+                    lastEpisodeNumber = "1",
+                    lastEpisodeSort = 1.0,
+                    positionMs = 0L,
+                    isCompleted = false,
+                    isSeriesCompleted = false,
+                ),
+            )
+            db.watchHistoryDao().upsertAnimeWatchState(
+                kaijuAfterPull.copy(
+                    lastEpisodeId = "1",
+                    lastEpisodeNumber = "1",
+                    lastEpisodeSort = 1.0,
+                    positionMs = 0L,
+                    isCompleted = false,
+                    isSeriesCompleted = false,
+                ),
+            )
+
+            // Self-healing repair must restore BOTH One Piece (ep 164 @ 700s) and Kaiju No. 8 (completed ep 12)!
+            val repaired = repo.repairRegressedWatchStates()
+            assertEquals(2, repaired)
+
+            val opRestored = db.watchHistoryDao().getAnimeWatchState("yummy:op1")!!
+            assertEquals("164", opRestored.lastEpisodeNumber)
+            assertEquals(700_000L, opRestored.positionMs)
+            assertFalse(opRestored.isSeriesCompleted)
+
+            val kaijuRestored = db.watchHistoryDao().getAnimeWatchState("yummy:kaiju8")!!
+            assertEquals("12", kaijuRestored.lastEpisodeNumber)
+            assertTrue(kaijuRestored.isCompleted)
+            assertTrue(kaijuRestored.isSeriesCompleted)
+        }
+    }
+
+    @Test
+    fun watchListTypeYummyIdsMatchLiveApiMapping() {
+        assertEquals(0, WatchListType.WATCHING.yummyListId)
+        assertEquals(1, WatchListType.PLANNED.yummyListId)
+        assertEquals(2, WatchListType.COMPLETED.yummyListId)
+        assertEquals(3, WatchListType.DROPPED.yummyListId)
+        assertEquals(4, WatchListType.FAVORITE.yummyListId)
+        assertEquals(5, WatchListType.ON_HOLD.yummyListId)
+    }
 }
