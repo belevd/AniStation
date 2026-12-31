@@ -59,6 +59,117 @@ object PlayerLogic {
     const val PAUSE_SCREEN_IDLE_MS = 6_000L
 
     /**
+     * Duration (in milliseconds) the floating Skip Opening button remains visible on screen
+     * before auto-hiding with a progress-bar fill animation.
+     */
+    const val SKIP_OPENING_VISIBLE_MS = 7_000L
+
+    /**
+     * Normalized episode key used to identify the first episode where an anime's opening was shown,
+     * stable across dubbings/providers (e.g. `"01"` and `"1"` both normalize to `"1"`).
+     */
+    fun normalizeOpeningEpisodeKey(episode: EpisodeSource): String {
+        if (episode.numberSort > 0.0) {
+            val asLong = episode.numberSort.toLong()
+            return if (episode.numberSort == asLong.toDouble()) {
+                asLong.toString()
+            } else {
+                episode.numberSort.toString()
+            }
+        }
+        return episode.numberLabel.trim().lowercase(Locale.ROOT).ifEmpty { episode.id }
+    }
+
+    /**
+     * Returns `true` when the active opening should be skipped automatically.
+     *
+     * Never auto-skips on the first time an opening is shown for a given anime/profile:
+     * requires [openingSeenLoaded] and a previously recorded [firstSeenOpeningEpisodeKey]
+     * from a different episode than [currentEpisodeKey].
+     */
+    fun shouldAutoSkipOpening(
+        autoSkipEnabled: Boolean,
+        alreadySkippedInEpisode: Boolean,
+        inOpeningWindow: Boolean,
+        openingSeenLoaded: Boolean,
+        firstSeenOpeningEpisodeKey: String?,
+        currentEpisodeKey: String,
+    ): Boolean {
+        if (!autoSkipEnabled || alreadySkippedInEpisode || !inOpeningWindow || !openingSeenLoaded) {
+            return false
+        }
+        val seenKey = firstSeenOpeningEpisodeKey?.trim().orEmpty()
+        val curKey = currentEpisodeKey.trim()
+        return seenKey.isNotEmpty() && curKey.isNotEmpty() && seenKey != curKey
+    }
+
+    data class SkipOpeningUiState(
+        val visible: Boolean,
+        val showAutoHideProgress: Boolean,
+        val shouldTickAutoHide: Boolean,
+        val okKeySkipsWhenControlsHidden: Boolean,
+    )
+
+    /**
+     * Computes visibility, auto-hide progress animation, timer ticking, and hidden-mode OK shortcut
+     * behavior for the Skip Opening floating button.
+     */
+    fun resolveSkipOpeningUiState(
+        inOpeningWindow: Boolean,
+        openingSeenLoaded: Boolean,
+        willAutoSkip: Boolean,
+        useWebViewFallback: Boolean,
+        isAnyOverlayOpen: Boolean,
+        hasError: Boolean,
+        showControls: Boolean,
+        showCinematicPauseScreen: Boolean,
+        isTimelineFocused: Boolean,
+        isTimelineScrubNearRightEdge: Boolean,
+        autoHidden: Boolean,
+        isPlaying: Boolean,
+        isBuffering: Boolean,
+    ): SkipOpeningUiState {
+        val eligible = inOpeningWindow &&
+            openingSeenLoaded &&
+            !willAutoSkip &&
+            !useWebViewFallback &&
+            !isAnyOverlayOpen &&
+            !hasError &&
+            !showCinematicPauseScreen
+        if (!eligible) {
+            return SkipOpeningUiState(
+                visible = false,
+                showAutoHideProgress = false,
+                shouldTickAutoHide = false,
+                okKeySkipsWhenControlsHidden = false,
+            )
+        }
+        if (showControls) {
+            val blockedByPreviewCard = isTimelineFocused && isTimelineScrubNearRightEdge
+            return SkipOpeningUiState(
+                visible = !blockedByPreviewCard,
+                showAutoHideProgress = false,
+                shouldTickAutoHide = false,
+                okKeySkipsWhenControlsHidden = false,
+            )
+        }
+        if (autoHidden) {
+            return SkipOpeningUiState(
+                visible = false,
+                showAutoHideProgress = false,
+                shouldTickAutoHide = false,
+                okKeySkipsWhenControlsHidden = false,
+            )
+        }
+        return SkipOpeningUiState(
+            visible = true,
+            showAutoHideProgress = true,
+            shouldTickAutoHide = isPlaying && !isBuffering,
+            okKeySkipsWhenControlsHidden = true,
+        )
+    }
+
+    /**
      * Returns `true` when the player has been paused and idle long enough with no active overlay,
      * error, or timeline scrub to transition into the clean cinematic pause screen.
      */

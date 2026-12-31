@@ -1077,5 +1077,246 @@ class PlayerLogicTest {
         )
     }
 
+    // region opening skip rework
+
+    @Test
+    fun normalizeOpeningEpisodeKey_unifiesPaddedLabelsAndHandlesSpecials() {
+        assertEquals("1", PlayerLogic.normalizeOpeningEpisodeKey(episode(1.0, "1")))
+        assertEquals("1", PlayerLogic.normalizeOpeningEpisodeKey(episode(1.0, "01")))
+        assertEquals("12.5", PlayerLogic.normalizeOpeningEpisodeKey(episode(12.5, "12.5 Спешл")))
+        assertEquals("ova", PlayerLogic.normalizeOpeningEpisodeKey(episode(0.0, "  OVA ")))
+    }
+
+    @Test
+    fun shouldAutoSkipOpening_neverSkipsFirstTimeOrSameEpisode_skipsSubsequentEpisodes() {
+        // First time opening is shown (no persisted record yet) -> must NOT auto-skip even when enabled
+        assertFalse(
+            PlayerLogic.shouldAutoSkipOpening(
+                autoSkipEnabled = true,
+                alreadySkippedInEpisode = false,
+                inOpeningWindow = true,
+                openingSeenLoaded = true,
+                firstSeenOpeningEpisodeKey = null,
+                currentEpisodeKey = "1",
+            ),
+        )
+        // Same episode where opening was first shown (e.g. resumed mid-opening or switched dub) -> still NO auto-skip
+        assertFalse(
+            PlayerLogic.shouldAutoSkipOpening(
+                autoSkipEnabled = true,
+                alreadySkippedInEpisode = false,
+                inOpeningWindow = true,
+                openingSeenLoaded = true,
+                firstSeenOpeningEpisodeKey = "1",
+                currentEpisodeKey = "1",
+            ),
+        )
+        // DB state not loaded yet -> wait, do NOT auto-skip prematurely
+        assertFalse(
+            PlayerLogic.shouldAutoSkipOpening(
+                autoSkipEnabled = true,
+                alreadySkippedInEpisode = false,
+                inOpeningWindow = true,
+                openingSeenLoaded = false,
+                firstSeenOpeningEpisodeKey = "1",
+                currentEpisodeKey = "2",
+            ),
+        )
+        // Next episode (opening was already shown in ep 1) -> AUTO-SKIP!
+        assertTrue(
+            PlayerLogic.shouldAutoSkipOpening(
+                autoSkipEnabled = true,
+                alreadySkippedInEpisode = false,
+                inOpeningWindow = true,
+                openingSeenLoaded = true,
+                firstSeenOpeningEpisodeKey = "1",
+                currentEpisodeKey = "2",
+            ),
+        )
+        // Feature disabled -> never auto-skip
+        assertFalse(
+            PlayerLogic.shouldAutoSkipOpening(
+                autoSkipEnabled = false,
+                alreadySkippedInEpisode = false,
+                inOpeningWindow = true,
+                openingSeenLoaded = true,
+                firstSeenOpeningEpisodeKey = "1",
+                currentEpisodeKey = "2",
+            ),
+        )
+        // Already skipped once in this episode (user manually rewound back into opening) -> do not auto-skip again
+        assertFalse(
+            PlayerLogic.shouldAutoSkipOpening(
+                autoSkipEnabled = true,
+                alreadySkippedInEpisode = true,
+                inOpeningWindow = true,
+                openingSeenLoaded = true,
+                firstSeenOpeningEpisodeKey = "1",
+                currentEpisodeKey = "2",
+            ),
+        )
+    }
+
+    @Test
+    fun resolveSkipOpeningUiState_floatingSevenSecondsThenHiddenUntilControlsOpened() {
+        assertEquals(7_000L, PlayerLogic.SKIP_OPENING_VISIBLE_MS)
+
+        // 1. Controls hidden, within first 7s while playing -> visible with progress fill + ticking + OK skips
+        val floatingActive = PlayerLogic.resolveSkipOpeningUiState(
+            inOpeningWindow = true,
+            openingSeenLoaded = true,
+            willAutoSkip = false,
+            useWebViewFallback = false,
+            isAnyOverlayOpen = false,
+            hasError = false,
+            showControls = false,
+            showCinematicPauseScreen = false,
+            isTimelineFocused = false,
+            isTimelineScrubNearRightEdge = false,
+            autoHidden = false,
+            isPlaying = true,
+            isBuffering = false,
+        )
+        assertTrue(floatingActive.visible)
+        assertTrue(floatingActive.showAutoHideProgress)
+        assertTrue(floatingActive.shouldTickAutoHide)
+        assertTrue(floatingActive.okKeySkipsWhenControlsHidden)
+
+        // 2. Controls hidden, buffering or paused -> stays visible with progress bar paused
+        val floatingPaused = PlayerLogic.resolveSkipOpeningUiState(
+            inOpeningWindow = true,
+            openingSeenLoaded = true,
+            willAutoSkip = false,
+            useWebViewFallback = false,
+            isAnyOverlayOpen = false,
+            hasError = false,
+            showControls = false,
+            showCinematicPauseScreen = false,
+            isTimelineFocused = false,
+            isTimelineScrubNearRightEdge = false,
+            autoHidden = false,
+            isPlaying = false,
+            isBuffering = false,
+        )
+        assertTrue(floatingPaused.visible)
+        assertTrue(floatingPaused.showAutoHideProgress)
+        assertFalse(floatingPaused.shouldTickAutoHide)
+        assertTrue(floatingPaused.okKeySkipsWhenControlsHidden)
+
+        // 3. After 7s elapsed (autoHidden = true) with controls hidden -> hidden and OK opens controls instead of skipping
+        val floatingExpired = PlayerLogic.resolveSkipOpeningUiState(
+            inOpeningWindow = true,
+            openingSeenLoaded = true,
+            willAutoSkip = false,
+            useWebViewFallback = false,
+            isAnyOverlayOpen = false,
+            hasError = false,
+            showControls = false,
+            showCinematicPauseScreen = false,
+            isTimelineFocused = false,
+            isTimelineScrubNearRightEdge = false,
+            autoHidden = true,
+            isPlaying = true,
+            isBuffering = false,
+        )
+        assertFalse(floatingExpired.visible)
+        assertFalse(floatingExpired.showAutoHideProgress)
+        assertFalse(floatingExpired.shouldTickAutoHide)
+        assertFalse(floatingExpired.okKeySkipsWhenControlsHidden)
+
+        // 4. User opens player controls menu AFTER 7s elapsed -> button reappears cleanly without auto-hide fill
+        val controlsReopened = PlayerLogic.resolveSkipOpeningUiState(
+            inOpeningWindow = true,
+            openingSeenLoaded = true,
+            willAutoSkip = false,
+            useWebViewFallback = false,
+            isAnyOverlayOpen = false,
+            hasError = false,
+            showControls = true,
+            showCinematicPauseScreen = false,
+            isTimelineFocused = false,
+            isTimelineScrubNearRightEdge = false,
+            autoHidden = true,
+            isPlaying = true,
+            isBuffering = false,
+        )
+        assertTrue(controlsReopened.visible)
+        assertFalse(controlsReopened.showAutoHideProgress)
+        assertFalse(controlsReopened.shouldTickAutoHide)
+        assertFalse(controlsReopened.okKeySkipsWhenControlsHidden)
+
+        // 5. Navigating UP onto timeline near start of episode keeps button visible; scrubbing near right edge hides it
+        val timelineLeft = PlayerLogic.resolveSkipOpeningUiState(
+            inOpeningWindow = true,
+            openingSeenLoaded = true,
+            willAutoSkip = false,
+            useWebViewFallback = false,
+            isAnyOverlayOpen = false,
+            hasError = false,
+            showControls = true,
+            showCinematicPauseScreen = false,
+            isTimelineFocused = true,
+            isTimelineScrubNearRightEdge = false,
+            autoHidden = true,
+            isPlaying = true,
+            isBuffering = false,
+        )
+        assertTrue(timelineLeft.visible)
+
+        val timelineRight = PlayerLogic.resolveSkipOpeningUiState(
+            inOpeningWindow = true,
+            openingSeenLoaded = true,
+            willAutoSkip = false,
+            useWebViewFallback = false,
+            isAnyOverlayOpen = false,
+            hasError = false,
+            showControls = true,
+            showCinematicPauseScreen = false,
+            isTimelineFocused = true,
+            isTimelineScrubNearRightEdge = true,
+            autoHidden = true,
+            isPlaying = true,
+            isBuffering = false,
+        )
+        assertFalse(timelineRight.visible)
+
+        // 6. Auto-skip active or cinematic pause screen active -> button stays hidden (no flash)
+        val autoSkipping = PlayerLogic.resolveSkipOpeningUiState(
+            inOpeningWindow = true,
+            openingSeenLoaded = true,
+            willAutoSkip = true,
+            useWebViewFallback = false,
+            isAnyOverlayOpen = false,
+            hasError = false,
+            showControls = false,
+            showCinematicPauseScreen = false,
+            isTimelineFocused = false,
+            isTimelineScrubNearRightEdge = false,
+            autoHidden = false,
+            isPlaying = true,
+            isBuffering = false,
+        )
+        assertFalse(autoSkipping.visible)
+
+        val cinematicPause = PlayerLogic.resolveSkipOpeningUiState(
+            inOpeningWindow = true,
+            openingSeenLoaded = true,
+            willAutoSkip = false,
+            useWebViewFallback = false,
+            isAnyOverlayOpen = false,
+            hasError = false,
+            showControls = true,
+            showCinematicPauseScreen = true,
+            isTimelineFocused = false,
+            isTimelineScrubNearRightEdge = false,
+            autoHidden = false,
+            isPlaying = false,
+            isBuffering = false,
+        )
+        assertFalse(cinematicPause.visible)
+    }
+
+    // endregion
+
     // endregion
 }

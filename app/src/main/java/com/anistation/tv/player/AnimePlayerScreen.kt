@@ -7,6 +7,9 @@ import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -509,8 +512,22 @@ fun AnimePlayerScreen(
     var resumeToastSeq by remember { mutableIntStateOf(0) }
     var nextEpisodeCountdown by remember { mutableIntStateOf(-1) }
     var openingSkippedForEpisode by remember { mutableStateOf(false) }
+    var openingSeenLoaded by remember(request.anime.compositeKey, settings.activeProfileId) {
+        mutableStateOf(false)
+    }
+    var firstSeenOpeningEpisodeKey by remember(request.anime.compositeKey, settings.activeProfileId) {
+        mutableStateOf<String?>(null)
+    }
+    var skipOpeningAutoHidden by remember(request) { mutableStateOf(false) }
+    val skipOpeningAutoHideProgress = remember(request) { Animatable(0f) }
     var endingDismissedForEpisode by remember { mutableStateOf(false) }
     var endingAutoCountdownStarted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(request.anime.compositeKey, settings.activeProfileId) {
+        openingSeenLoaded = false
+        firstSeenOpeningEpisodeKey = repository.getFirstSeenOpeningEpisodeKey(request.anime)
+        openingSeenLoaded = true
+    }
 
     val focus = remember { PlayerFocusHandles() }
 
@@ -1084,6 +1101,8 @@ fun AnimePlayerScreen(
             fallbackIframeUrl = ep.iframeUrl?.let { NetworkHelper.normalizeUrl(it) }
             nextEpisodeCountdown = -1
             openingSkippedForEpisode = false
+            skipOpeningAutoHidden = false
+            skipOpeningAutoHideProgress.snapTo(0f)
             endingDismissedForEpisode = false
             endingAutoCountdownStarted = false
             sleepEpisodeCountedForEpisode = false
@@ -1269,20 +1288,7 @@ fun AnimePlayerScreen(
                     if (dur > 0L) durationMs = dur
 
                     val posSec = (positionMs / 1000L).toInt()
-                    val effOpeningStart = ep.openingStartSec ?: resolvedOpeningStartSec
-                    val effOpeningEnd = ep.openingEndSec ?: resolvedOpeningEndSec
                     val effEndingStart = ep.endingStartSec ?: resolvedEndingStartSec
-                    if (
-                        settings.autoSkipOpening &&
-                        !openingSkippedForEpisode &&
-                        effOpeningStart != null &&
-                        effOpeningEnd != null &&
-                        posSec in effOpeningStart until effOpeningEnd
-                    ) {
-                        openingSkippedForEpisode = true
-                        exoPlayer.seekTo(effOpeningEnd * 1000L)
-                        showToast("Опенинг пропущен")
-                    }
 
                     val nextEp = nextEpisodeIndex?.let { activeEpisodes.getOrNull(it) }
                     if (
@@ -1500,7 +1506,113 @@ fun AnimePlayerScreen(
         }
     }
 
-    val isSkipOpeningEligible = inOpeningWindow && !useWebViewFallback && !isAnyOverlayOpen && errorMessage == null
+    val currentOpeningEpisodeKey = currentEpisode?.let(PlayerLogic::normalizeOpeningEpisodeKey).orEmpty()
+    val willAutoSkipOpening = PlayerLogic.shouldAutoSkipOpening(
+        autoSkipEnabled = settings.autoSkipOpening,
+        alreadySkippedInEpisode = openingSkippedForEpisode,
+        inOpeningWindow = inOpeningWindow,
+        openingSeenLoaded = openingSeenLoaded,
+        firstSeenOpeningEpisodeKey = firstSeenOpeningEpisodeKey,
+        currentEpisodeKey = currentOpeningEpisodeKey,
+    )
+
+    // First-time opening tracking & smart auto-skip: never auto-skip the very first opening shown
+    // for an anime in the active profile; auto-skip only on subsequent episodes.
+    LaunchedEffect(
+        inOpeningWindow,
+        openingSeenLoaded,
+        settings.autoSkipOpening,
+        openingSkippedForEpisode,
+        currentEpisode?.id,
+        useWebViewFallback,
+        errorMessage,
+    ) {
+        if (!inOpeningWindow || !openingSeenLoaded || useWebViewFallback || errorMessage != null) {
+            return@LaunchedEffect
+        }
+        val ep = currentEpisode ?: return@LaunchedEffect
+        val epKey = PlayerLogic.normalizeOpeningEpisodeKey(ep)
+        if (firstSeenOpeningEpisodeKey == null) {
+            firstSeenOpeningEpisodeKey = epKey
+            repository.markOpeningSeenIfAbsentAsync(request.anime, epKey)
+            return@LaunchedEffect
+        }
+        val effOpeningEnd = ep.openingEndSec ?: resolvedOpeningEndSec ?: return@LaunchedEffect
+        if (
+            PlayerLogic.shouldAutoSkipOpening(
+                autoSkipEnabled = settings.autoSkipOpening,
+                alreadySkippedInEpisode = openingSkippedForEpisode,
+                inOpeningWindow = true,
+                openingSeenLoaded = true,
+                firstSeenOpeningEpisodeKey = firstSeenOpeningEpisodeKey,
+                currentEpisodeKey = epKey,
+            )
+        ) {
+            openingSkippedForEpisode = true
+            val targetMs = effOpeningEnd * 1000L
+            exoPlayer.seekTo(targetMs)
+            positionMs = targetMs
+            showToast("Опенинг пропущен")
+        }
+    }
+
+    LaunchedEffect(inOpeningWindow) {
+        if (!inOpeningWindow) {
+            skipOpeningAutoHidden = false
+            skipOpeningAutoHideProgress.snapTo(0f)
+        }
+    }
+
+    val isTimelineScrubNearRightEdge by remember {
+        derivedStateOf {
+            if (!isTimelineFocused || durationMs <= 0L) {
+                false
+            } else {
+                val activeMs = (scrubPositionMs ?: positionMs).coerceIn(0L, durationMs)
+                (activeMs.toFloat() / durationMs.toFloat()) > 0.55f
+            }
+        }
+    }
+
+    val skipOpeningUiState = PlayerLogic.resolveSkipOpeningUiState(
+        inOpeningWindow = inOpeningWindow,
+        openingSeenLoaded = openingSeenLoaded,
+        willAutoSkip = willAutoSkipOpening,
+        useWebViewFallback = useWebViewFallback,
+        isAnyOverlayOpen = isAnyOverlayOpen,
+        hasError = errorMessage != null,
+        showControls = showControls,
+        showCinematicPauseScreen = showCinematicPauseScreen,
+        isTimelineFocused = isTimelineFocused,
+        isTimelineScrubNearRightEdge = isTimelineScrubNearRightEdge,
+        autoHidden = skipOpeningAutoHidden,
+        isPlaying = isPlaying,
+        isBuffering = isBuffering,
+    )
+
+    // Smooth 7-second progress-bar countdown before auto-hiding the floating Skip Opening button
+    LaunchedEffect(skipOpeningUiState.shouldTickAutoHide, activeGroupIndex, currentIndex) {
+        if (!skipOpeningUiState.shouldTickAutoHide) return@LaunchedEffect
+        val remainingFraction = (1f - skipOpeningAutoHideProgress.value).coerceIn(0f, 1f)
+        val remainingMs = (remainingFraction * PlayerLogic.SKIP_OPENING_VISIBLE_MS).toInt()
+        if (remainingMs <= 0) {
+            skipOpeningAutoHidden = true
+            return@LaunchedEffect
+        }
+        skipOpeningAutoHideProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = remainingMs, easing = LinearEasing),
+        )
+        skipOpeningAutoHidden = true
+    }
+
+    val isSkipOpeningEligible = inOpeningWindow &&
+        openingSeenLoaded &&
+        !willAutoSkipOpening &&
+        !useWebViewFallback &&
+        !isAnyOverlayOpen &&
+        errorMessage == null &&
+        !showCinematicPauseScreen
     val isManualNextEligible = inEndingWindow &&
         !endingDismissedForEpisode &&
         !useWebViewFallback &&
@@ -1514,8 +1626,8 @@ fun AnimePlayerScreen(
         !useWebViewFallback &&
         errorMessage == null
 
-    // Hide floating CTAs while scrubbing on timeline so the preview card never overlaps them
-    val showSkipOpening = isSkipOpeningEligible && !isTimelineFocused
+    // Skip Opening button stays visible for first 7s (with progress fill) and reappears whenever player controls are open.
+    val showSkipOpening = skipOpeningUiState.visible
     val showManualNext = isManualNextEligible && !isTimelineFocused
     val isCountdownVisible = isCountdownEligible && !isTimelineFocused
 
@@ -1874,11 +1986,16 @@ fun AnimePlayerScreen(
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_SPACE -> {
                             val effectiveOpeningEnd = activeEp?.openingEndSec ?: resolvedOpeningEndSec
-                            if (inOpeningWindow && effectiveOpeningEnd != null) {
+                            if (skipOpeningUiState.okKeySkipsWhenControlsHidden && effectiveOpeningEnd != null) {
                                 val targetMs = effectiveOpeningEnd * 1000L
                                 exoPlayer.seekTo(targetMs)
                                 positionMs = targetMs
                                 openingSkippedForEpisode = true
+                                if (activeEp != null && firstSeenOpeningEpisodeKey == null) {
+                                    val epKey = PlayerLogic.normalizeOpeningEpisodeKey(activeEp)
+                                    firstSeenOpeningEpisodeKey = epKey
+                                    repository.markOpeningSeenIfAbsentAsync(request.anime, epKey)
+                                }
                                 showToast("Опенинг пропущен")
                                 focusRestoreSeq += 1
                             } else if ((nextEpisodeCountdown >= 0 || (inEndingWindow && !endingDismissedForEpisode)) && hasNextEpisode) {
@@ -2234,6 +2351,7 @@ fun AnimePlayerScreen(
                 showCinematicPauseScreen = false
                 showBottomEpisodeCarousel = true
             },
+            upFallbackFocus = if (showSkipOpening) focus.skipOpening else null,
         )
 
         // 4b. YouTube TV-style Bottom Up-Next Episode Carousel (▼ from transport bar, ADR-0013)
@@ -2259,12 +2377,19 @@ fun AnimePlayerScreen(
             )
         }
 
-        // 5. Netflix-style Skip Opening Floating Button
+        // 5. Skip Opening Floating Button (7s progress-bar auto-hide; reappears when controls menu is open)
         PlayerFloatingSkipOpeningPill(
             visible = showSkipOpening,
-            showControls = showControls,
+            showControls = showControls && !showCinematicPauseScreen,
+            autoHideProgressProvider = { skipOpeningAutoHideProgress.value },
+            showAutoHideProgress = skipOpeningUiState.showAutoHideProgress,
             focusRequester = focus.skipOpening,
-            onFocusChanged = { skipOpeningButtonFocused = it },
+            onFocusChanged = { focused ->
+                skipOpeningButtonFocused = focused
+                if (focused) {
+                    lastInteractionTs = System.currentTimeMillis()
+                }
+            },
             onMoveDown = {
                 skipOpeningButtonFocused = false
                 if (showControls) {
@@ -2279,6 +2404,11 @@ fun AnimePlayerScreen(
                     exoPlayer.seekTo(targetMs)
                     positionMs = targetMs
                     openingSkippedForEpisode = true
+                    if (activeEp != null && firstSeenOpeningEpisodeKey == null) {
+                        val epKey = PlayerLogic.normalizeOpeningEpisodeKey(activeEp)
+                        firstSeenOpeningEpisodeKey = epKey
+                        repository.markOpeningSeenIfAbsentAsync(request.anime, epKey)
+                    }
                     skipOpeningButtonFocused = false
                     showToast("Опенинг пропущен")
                     if (showControls) {

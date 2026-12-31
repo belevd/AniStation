@@ -181,3 +181,19 @@ data class RecommendationCacheEntity(
     val computedAtMs: Long = 0L,
     val modelVersion: String = "live",
 )
+
+/**
+ * Remembers the first episode where an opening was shown for a canonical anime per local profile,
+ * so auto-skip never skips an anime's opening on its very first viewing.
+ */
+@Entity(
+    tableName = "anime_opening_seen",
+    primaryKeys = ["profileId", "canonicalId"],
+    indices = [Index(value = ["profileId"])],
+)
+data class AnimeOpeningSeenEntity(
+    val profileId: String = "default",
+    val canonicalId: String,
+    val firstEpisodeKey: String,
+    val updatedAtMs: Long = 0L,
+)
