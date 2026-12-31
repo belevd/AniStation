@@ -129,6 +129,23 @@ class TvNavigationAndScreensTest {
         harness.close()
     }
 
+    /**
+     * Yields briefly on unsatisfied polls so background `Dispatchers.IO` work (DataStore / Room)
+     * is never starved by tight Robolectric semantics polling on 2-vCPU CI runners.
+     */
+    private fun waitUntilYielding(
+        timeoutMillis: Long = 15_000L,
+        condition: () -> Boolean,
+    ) {
+        composeRule.waitUntil(timeoutMillis = timeoutMillis) {
+            val met = condition()
+            if (!met) {
+                Thread.sleep(25)
+            }
+            met
+        }
+    }
+
     @Test
     fun appShellRendersHomeAndSwitchesAllLeftRailTabsWithoutCrash() {
         val deepLinkFlow = MutableStateFlow<AnimeRoute?>(null)
@@ -144,7 +161,7 @@ class TvNavigationAndScreensTest {
         }
 
         // Wait for Home sections to load from fake provider
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        waitUntilYielding(timeoutMillis = 15_000) {
             composeRule.onAllNodesWithText("Популярное сейчас").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithText("Популярное сейчас").assertIsDisplayed()
@@ -941,10 +958,12 @@ class TvNavigationAndScreensTest {
         }
 
         // #38: Home loads without modal dialogs, while silent startup check shows badge on Settings rail item
-        composeRule.waitUntil(timeoutMillis = 5_000) {
-            composeRule.onAllNodesWithText("Популярное сейчас").fetchSemanticsNodes().isNotEmpty() &&
-                composeRule.onAllNodesWithTag("nav_settings_update_badge", useUnmergedTree = true)
-                    .fetchSemanticsNodes().isNotEmpty()
+        waitUntilYielding(timeoutMillis = 15_000) {
+            composeRule.onAllNodesWithText("Популярное сейчас").fetchSemanticsNodes().isNotEmpty()
+        }
+        waitUntilYielding(timeoutMillis = 15_000) {
+            composeRule.onAllNodesWithTag("nav_settings_update_badge", useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.onNodeWithTag("nav_settings_update_badge", useUnmergedTree = true).assertIsDisplayed()
 
@@ -960,10 +979,10 @@ class TvNavigationAndScreensTest {
         composeRule.onNodeWithText("Настройки").performKeyPress(
             KeyEvent(AndroidKeyEvent(AndroidKeyEvent.ACTION_UP, AndroidKeyEvent.KEYCODE_DPAD_CENTER)),
         )
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        waitUntilYielding(timeoutMillis = 10_000) {
             composeRule.onAllNodesWithTag("updates_download_install_button").fetchSemanticsNodes().isNotEmpty()
         }
-        composeRule.waitUntil(timeoutMillis = 3_000) {
+        waitUntilYielding(timeoutMillis = 10_000) {
             runCatching {
                 composeRule.onNodeWithTag("updates_download_install_button").assertIsFocused()
                 true
@@ -978,7 +997,7 @@ class TvNavigationAndScreensTest {
             .and(SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey))
         composeRule.onNode(verticalList).performScrollToKey("updates_auto_check")
         composeRule.onNodeWithTag("settings_auto_check_updates_toggle").performClick()
-        composeRule.waitUntil(timeoutMillis = 3_000) {
+        waitUntilYielding(timeoutMillis = 10_000) {
             runBlocking { !harness.settingsStore.current().autoCheckUpdates }
         }
     }
@@ -998,7 +1017,7 @@ class TvNavigationAndScreensTest {
             }
         }
 
-        composeRule.waitUntil(timeoutMillis = 5_000) {
+        waitUntilYielding(timeoutMillis = 15_000) {
             composeRule.onAllNodesWithText("Популярное сейчас").fetchSemanticsNodes().isNotEmpty()
         }
         composeRule.waitForIdle()
