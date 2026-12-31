@@ -23,6 +23,8 @@ import com.anistation.tv.player.SubtitleBgPreset
 import com.anistation.tv.player.SubtitleSizePreset
 import com.anistation.tv.player.VideoEnhanceMaxSource
 import com.anistation.tv.player.VideoEnhanceMode
+import com.anistation.tv.ui.screens.ScreensaverLogic
+import com.anistation.tv.ui.screens.ScreensaverSourceMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -69,6 +71,7 @@ data class AppSettings(
     val yummyLastSyncSummary: String = "",
     val yummyLastSyncError: String = "",
     val yummySyncOwnerUserId: Long = 0L,
+    val yummyListSchemaVersion: Int = 0,
     val dubbingTypeFilter: String = DubbingType.ALL.storedKey,
     val dubbingQualityFilter: String = DubbingQualityFilter.ALL.storedKey,
     val dubbingPlayerFilter: String = DubbingPickerLogic.PLAYER_AUTO,
@@ -76,6 +79,9 @@ data class AppSettings(
     val searchHistoryJson: String = "",
     val ongoingTrackerEnabled: Boolean = true,
     val ongoingTrackerIntervalHours: Int = DEFAULT_ONGOING_TRACKER_INTERVAL_HOURS,
+    val screensaverTimeoutMinutes: Int = ScreensaverLogic.DEFAULT_TIMEOUT_MINUTES,
+    val screensaverSourceMode: String = ScreensaverSourceMode.MIX.storedKey,
+    val screensaverShowClock: Boolean = true,
 ) {
     val searchHistory: List<String>
         get() = parseSearchHistory(searchHistoryJson)
@@ -229,6 +235,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val YUMMY_LAST_SYNC_SUMMARY = stringPreferencesKey("yummy_last_sync_summary")
         val YUMMY_LAST_SYNC_ERROR = stringPreferencesKey("yummy_last_sync_error")
         val YUMMY_SYNC_OWNER_USER_ID = longPreferencesKey("yummy_sync_owner_user_id")
+        val YUMMY_LIST_SCHEMA_VERSION = intPreferencesKey("yummy_list_schema_version")
         val DUBBING_TYPE_FILTER = stringPreferencesKey("dubbing_type_filter")
         val DUBBING_QUALITY_FILTER = stringPreferencesKey("dubbing_quality_filter")
         val DUBBING_PLAYER_FILTER = stringPreferencesKey("dubbing_player_filter")
@@ -236,6 +243,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
         val ONGOING_TRACKER_ENABLED = booleanPreferencesKey("ongoing_tracker_enabled")
         val ONGOING_TRACKER_INTERVAL_HOURS = intPreferencesKey("ongoing_tracker_interval_hours")
+        val SCREENSAVER_TIMEOUT_MINUTES = intPreferencesKey("screensaver_timeout_minutes")
+        val SCREENSAVER_SOURCE_MODE = stringPreferencesKey("screensaver_source_mode")
+        val SCREENSAVER_SHOW_CLOCK = booleanPreferencesKey("screensaver_show_clock")
     }
 
     val settingsFlow: Flow<AppSettings> = dataStore.data.map { prefs ->
@@ -280,6 +290,7 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             yummyLastSyncSummary = prefs[Keys.YUMMY_LAST_SYNC_SUMMARY].orEmpty(),
             yummyLastSyncError = prefs[Keys.YUMMY_LAST_SYNC_ERROR].orEmpty(),
             yummySyncOwnerUserId = prefs[Keys.YUMMY_SYNC_OWNER_USER_ID] ?: 0L,
+            yummyListSchemaVersion = prefs[Keys.YUMMY_LIST_SCHEMA_VERSION] ?: 0,
             dubbingTypeFilter = prefs[Keys.DUBBING_TYPE_FILTER]?.takeIf { it.isNotBlank() }
                 ?: DubbingType.ALL.storedKey,
             dubbingQualityFilter = prefs[Keys.DUBBING_QUALITY_FILTER]?.takeIf { it.isNotBlank() }
@@ -292,6 +303,13 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             ongoingTrackerIntervalHours = AppSettings.sanitizeOngoingTrackerIntervalHours(
                 prefs[Keys.ONGOING_TRACKER_INTERVAL_HOURS] ?: AppSettings.DEFAULT_ONGOING_TRACKER_INTERVAL_HOURS,
             ),
+            screensaverTimeoutMinutes = ScreensaverLogic.sanitizeTimeoutMinutes(
+                prefs[Keys.SCREENSAVER_TIMEOUT_MINUTES] ?: ScreensaverLogic.DEFAULT_TIMEOUT_MINUTES,
+            ),
+            screensaverSourceMode = ScreensaverSourceMode.fromStored(
+                prefs[Keys.SCREENSAVER_SOURCE_MODE],
+            ).storedKey,
+            screensaverShowClock = prefs[Keys.SCREENSAVER_SHOW_CLOCK] ?: true,
         )
     }
 
@@ -500,6 +518,12 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         }
     }
 
+    suspend fun setYummyListSchemaVersion(version: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.YUMMY_LIST_SCHEMA_VERSION] = version
+        }
+    }
+
     suspend fun setDubbingTypeFilter(type: DubbingType) {
         dataStore.edit { it[Keys.DUBBING_TYPE_FILTER] = type.storedKey }
     }
@@ -570,6 +594,19 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         dataStore.edit { it[Keys.ONGOING_TRACKER_INTERVAL_HOURS] = sanitized }
     }
 
+    suspend fun setScreensaverTimeoutMinutes(minutes: Int) {
+        val sanitized = ScreensaverLogic.sanitizeTimeoutMinutes(minutes)
+        dataStore.edit { it[Keys.SCREENSAVER_TIMEOUT_MINUTES] = sanitized }
+    }
+
+    suspend fun setScreensaverSourceMode(mode: ScreensaverSourceMode) {
+        dataStore.edit { it[Keys.SCREENSAVER_SOURCE_MODE] = mode.storedKey }
+    }
+
+    suspend fun setScreensaverShowClock(show: Boolean) {
+        dataStore.edit { it[Keys.SCREENSAVER_SHOW_CLOCK] = show }
+    }
+
     /**
      * Atomically restores profiles and settings from a backup without touching secret YummyAnime session tokens.
      */
@@ -593,6 +630,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         autoCheckUpdates: Boolean?,
         ongoingTrackerEnabled: Boolean?,
         ongoingTrackerIntervalHours: Int?,
+        screensaverTimeoutMinutes: Int? = null,
+        screensaverSourceMode: String? = null,
+        screensaverShowClock: Boolean? = null,
         dohProviderId: String?,
         dubbingTypeFilter: String?,
         dubbingQualityFilter: String?,
@@ -651,6 +691,17 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
                 if (ongoingTrackerIntervalHours != null) {
                     prefs[Keys.ONGOING_TRACKER_INTERVAL_HOURS] =
                         AppSettings.sanitizeOngoingTrackerIntervalHours(ongoingTrackerIntervalHours)
+                }
+                if (screensaverTimeoutMinutes != null) {
+                    prefs[Keys.SCREENSAVER_TIMEOUT_MINUTES] =
+                        ScreensaverLogic.sanitizeTimeoutMinutes(screensaverTimeoutMinutes)
+                }
+                if (screensaverSourceMode != null) {
+                    prefs[Keys.SCREENSAVER_SOURCE_MODE] =
+                        ScreensaverSourceMode.fromStored(screensaverSourceMode).storedKey
+                }
+                if (screensaverShowClock != null) {
+                    prefs[Keys.SCREENSAVER_SHOW_CLOCK] = screensaverShowClock
                 }
                 if (dohProviderId != null) {
                     prefs[Keys.DOH_PROVIDER_ID] = dohProviderId.trim().ifEmpty { "off" }

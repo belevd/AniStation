@@ -360,6 +360,54 @@ class ShikimoriProvider(
         }
     }
 
+    /**
+     * Batch-fetches original 16:9 anime screenshots for up to 30 Shikimori IDs in a single
+     * GraphQL request for the Ambient Screensaver, falling back gracefully on network errors.
+     */
+    suspend fun fetchScreenshotsBatchGraphQl(ids: List<Int>): Map<Int, List<String>> {
+        val cleanIds = ids.filter { it > 0 }.distinct().take(30)
+        if (cleanIds.isEmpty()) return emptyMap()
+
+        val idCsv = cleanIds.joinToString(",")
+        val query = """
+            query {
+              animes(ids: "$idCsv", limit: ${cleanIds.size}) {
+                id
+                screenshots { originalUrl }
+              }
+            }
+        """.trimIndent()
+
+        val payload = buildJsonObject { put("query", query) }.toString()
+        val (code, elem) = try {
+            executeRequest(PRIMARY_HOST, "/graphql", method = "POST", jsonBody = payload)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            executeRequest(FALLBACK_HOST, "/graphql", method = "POST", jsonBody = payload)
+        }
+        if (code !in 200..299 || elem == null) return emptyMap()
+
+        val dataObj = (elem as? JsonObject)?.get("data") as? JsonObject ?: return emptyMap()
+        val arr = dataObj["animes"] as? JsonArray ?: return emptyMap()
+        val result = linkedMapOf<Int, List<String>>()
+        for (entry in arr) {
+            val obj = entry as? JsonObject ?: continue
+            val shikiId = obj["id"]?.asIntOrNull()?.takeIf { it > 0 } ?: continue
+            val shots = (obj["screenshots"] as? JsonArray)?.mapNotNull { s ->
+                val rawUrl = (s as? JsonObject)?.get("originalUrl")?.asStringOrNull()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                NetworkHelper.normalizeUrl(rawUrl, activeHost)
+            }.orEmpty().distinct()
+            if (shots.isNotEmpty()) {
+                result[shikiId] = shots
+            }
+        }
+        return result
+    }
+
     override suspend fun getLatestEpisodeCount(animeId: String): Int? {
         val obj = getJson("/animes/$animeId").jsonObject
         val aired = obj["episodes_aired"]?.asIntOrNull()?.takeIf { it > 0 }

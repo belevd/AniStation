@@ -1,5 +1,7 @@
 package com.anistation.tv.data
 
+import com.anistation.tv.data.local.AnimeWatchStateEntity
+import com.anistation.tv.data.local.EpisodeProgressEntity
 import com.anistation.tv.data.local.LibraryAnimeEntity
 import com.anistation.tv.data.local.YummySyncSnapshotEntity
 import com.anistation.tv.data.remote.YummyAnimeProvider
@@ -23,6 +25,103 @@ object YummySyncLogic {
     const val MAX_TRANSIENT_ATTEMPTS = 12
     const val INITIAL_HISTORY_BACKFILL_LIMIT = 20
     const val MAX_BULK_EPISODE_PUSH = 30
+    const val CURRENT_LIST_SCHEMA_VERSION = 2
+
+    /**
+     * Guards cloud watch-history pulls from EVER regressing a user's watch progress backward
+     * (e.g., overwriting episode 164 with episode 1, wiping a non-zero resume position with 0:00,
+     * or un-completing an already completed series).
+     */
+    fun shouldApplyRemoteWatchToState(
+        existing: AnimeWatchStateEntity?,
+        remoteEpisodeSort: Double,
+        remotePositionMs: Long,
+        remoteCompleted: Boolean,
+        remoteUpdatedAtMs: Long,
+    ): Boolean {
+        if (remoteEpisodeSort <= 0.0 || remoteEpisodeSort >= 90_000.0) return false
+        if (existing == null) return true
+        if (remoteUpdatedAtMs <= 0L) return false
+        if (existing.isSeriesCompleted && remoteEpisodeSort < existing.lastEpisodeSort) return false
+        if (remoteEpisodeSort < existing.lastEpisodeSort) return false
+        if (remoteEpisodeSort > existing.lastEpisodeSort) {
+            return remoteUpdatedAtMs >= existing.updatedAtMs || remotePositionMs > 0L || remoteCompleted
+        }
+        // Same episode: never wipe a watched episode or non-zero resume position with 0:00
+        if (existing.isCompleted && !remoteCompleted) return false
+        if (remotePositionMs <= 0L && existing.positionMs > 0L) return false
+        return remoteUpdatedAtMs > existing.updatedAtMs ||
+            (remoteUpdatedAtMs == existing.updatedAtMs && remotePositionMs > existing.positionMs)
+    }
+
+    /**
+     * Guards per-episode progress updates during cloud pull so a 0:00 remote entry never wipes
+     * a real local resume position or watched flag.
+     */
+    fun shouldApplyRemoteEpisodeProgress(
+        existingEp: EpisodeProgressEntity?,
+        remotePositionMs: Long,
+        remoteCompleted: Boolean,
+        remoteUpdatedAtMs: Long,
+    ): Boolean {
+        if (existingEp == null) return true
+        if (remoteUpdatedAtMs <= 0L) return false
+        if (existingEp.isWatched && !remoteCompleted && remotePositionMs <= 0L) return false
+        if (remotePositionMs <= 0L && existingEp.positionMs > 0L) return false
+        return remoteUpdatedAtMs >= existingEp.updatedAtMs
+    }
+
+    /**
+     * Self-healing detector for watch states regressed to episode 1 / 0:00 by the pre-v1.16.1
+     * `fetchWatchHistory` fallback bug, restoring from the intact `episode_progress` table.
+     */
+    fun repairWatchStateFromEpisodes(
+        state: AnimeWatchStateEntity,
+        episodes: List<EpisodeProgressEntity>,
+        libraryEntry: LibraryAnimeEntity?,
+    ): AnimeWatchStateEntity? {
+        val validEpisodes = episodes.filter { it.episodeSort > 0.0 && it.episodeSort < 90_000.0 }
+        if (validEpisodes.isEmpty()) return null
+
+        val bestEp = validEpisodes.maxWithOrNull(
+            compareBy<EpisodeProgressEntity> { it.episodeSort }
+                .thenBy { if (it.isWatched) 1 else 0 }
+                .thenBy { it.positionMs }
+                .thenBy { it.updatedAtMs },
+        ) ?: return null
+
+        val looksCorruptedToEp1 = state.lastEpisodeSort <= 1.0 &&
+            state.positionMs == 0L &&
+            !state.isCompleted &&
+            !state.isSeriesCompleted
+
+        val regressedHigherEpisode = looksCorruptedToEp1 && bestEp.episodeSort > state.lastEpisodeSort
+        val regressedSameEpisode = looksCorruptedToEp1 &&
+            bestEp.episodeSort == state.lastEpisodeSort &&
+            (bestEp.isWatched || bestEp.positionMs > 0L)
+
+        if (!regressedHigherEpisode && !regressedSameEpisode) return null
+
+        val epInt = bestEp.episodeSort.toInt().coerceAtLeast(1)
+        val updatedKnown = maxOf(state.knownEpisodesCount, epInt)
+        val isMarkedCompletedInLibrary = libraryEntry?.listType == WatchListType.COMPLETED.name
+        val restoredSeriesCompleted = bestEp.isWatched && (
+            isMarkedCompletedInLibrary ||
+                (state.knownEpisodesCount > 0 && bestEp.episodeSort >= state.knownEpisodesCount)
+            )
+
+        return state.copy(
+            lastEpisodeId = bestEp.episodeNumber,
+            lastEpisodeNumber = bestEp.episodeNumber,
+            lastEpisodeSort = bestEp.episodeSort,
+            positionMs = bestEp.positionMs,
+            durationMs = bestEp.durationMs.takeIf { it > 0L } ?: state.durationMs,
+            isCompleted = bestEp.isWatched,
+            updatedAtMs = maxOf(state.updatedAtMs, bestEp.updatedAtMs),
+            knownEpisodesCount = updatedKnown,
+            isSeriesCompleted = restoredSeriesCompleted,
+        )
+    }
 
     val MAIN_LIST_TYPES: List<WatchListType> = listOf(
         WatchListType.WATCHING,

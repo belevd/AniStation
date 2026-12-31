@@ -129,6 +129,11 @@ class AniStationApp : Application(), SingletonImageLoader.Factory, Configuration
             homeCacheDir = java.io.File(applicationContext.cacheDir, "home_cache"),
         )
         StartupPerformanceTracker.markAppCreateEnd()
+
+        appScope.launch {
+            delay(3_000L)
+            runCatching { repository.repairRegressedWatchStates() }
+        }
     }
 
     /**

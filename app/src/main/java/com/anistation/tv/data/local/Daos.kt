@@ -333,6 +333,9 @@ interface YummySyncDao {
     @Query("SELECT * FROM pending_yummy_sync WHERE profileId = :profileId ORDER BY updatedAtMs ASC")
     suspend fun getPendingForProfile(profileId: String = "default"): List<PendingYummySyncEntity>
 
+    @Query("SELECT * FROM pending_yummy_sync WHERE operationKey = :operationKey LIMIT 1")
+    suspend fun getPendingByKey(operationKey: String): PendingYummySyncEntity?
+
     @Query("SELECT COUNT(*) FROM pending_yummy_sync WHERE profileId = :profileId")
     fun observePendingCountForProfile(profileId: String = "default"): Flow<Int>
 
