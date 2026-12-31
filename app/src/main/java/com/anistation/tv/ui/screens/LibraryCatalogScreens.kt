@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.anistation.tv.data.AnimeRepository
+import com.anistation.tv.data.YummySyncLogic
 import com.anistation.tv.data.local.AnimeWatchStateEntity
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.domain.model.AnimeIdentityLogic
@@ -130,9 +131,12 @@ fun LibraryScreen(
     val allWatchStates = allWatchStatesEmitted ?: if (profileMismatch) emptyList() else state.cachedWatchStates
     val allLibrary = allLibraryEmitted ?: if (profileMismatch) emptyList() else state.cachedLibrary
 
+    val isRepoSyncing by repository.isYummySyncingFlow.collectAsState()
+    val pendingYummySyncCount by repository.pendingYummySyncCountFlow.collectAsState(initial = 0)
     var syncStatus by remember { mutableStateOf<String?>(null) }
     var syncIsError by remember { mutableStateOf(false) }
     var isSyncing by remember { mutableStateOf(false) }
+    val effectiveSyncing = isSyncing || isRepoSyncing
     var historyActionEntry by remember { mutableStateOf<AnimeWatchStateEntity?>(null) }
     var quickActionTarget by remember { mutableStateOf<Pair<AnimeItem, String>?>(null) }
     var pendingFocusKeyAfterDialog by remember { mutableStateOf<String?>(null) }
@@ -253,18 +257,33 @@ fun LibraryScreen(
                     ),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                val effectiveSubtitle = syncStatus ?: if (settings.yummyAccount.isLoggedIn) {
+                    when {
+                        effectiveSyncing -> "Синхронизация с YummyAnime..."
+                        settings.yummyLastSyncError.isNotBlank() -> "Ошибка YummyAnime: ${settings.yummyLastSyncError}"
+                        pendingYummySyncCount > 0 -> "В очереди на отправку в YummyAnime: $pendingYummySyncCount"
+                        settings.yummyLastSyncAtMs > 0L ->
+                            "YummyAnime: ${YummySyncLogic.formatRelativeSyncTime(settings.yummyLastSyncAtMs)}"
+                        else -> null
+                    }
+                } else {
+                    null
+                }
+                val effectiveSubtitleError = syncIsError ||
+                    (syncStatus == null && settings.yummyAccount.isLoggedIn && settings.yummyLastSyncError.isNotBlank())
+
                 TvScreenHeader(
                     title = "Моя библиотека",
-                    subtitle = syncStatus,
-                    subtitleColor = if (syncIsError) AniColors.AccentCoral else AniColors.AccentEmerald,
+                    subtitle = effectiveSubtitle,
+                    subtitleColor = if (effectiveSubtitleError) AniColors.AccentCoral else AniColors.AccentEmerald,
                     trailing = if (settings.yummyAccount.isLoggedIn) {
                         {
                             TvActionButton(
-                                text = if (isSyncing) "Синхронизация..." else "Синхронизировать YummyAnime",
+                                text = if (effectiveSyncing) "Синхронизация..." else "Синхронизировать YummyAnime",
                                 icon = Icons.Rounded.Sync,
                                 primary = true,
                                 onClick = {
-                                    if (!isSyncing) {
+                                    if (!effectiveSyncing) {
                                         scope.launch {
                                             isSyncing = true
                                             repository.syncYummyCloudData().fold(

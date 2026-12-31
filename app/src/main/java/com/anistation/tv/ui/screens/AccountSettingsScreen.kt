@@ -127,6 +127,7 @@ import com.anistation.tv.auth.CompanionAuthServer
 import com.anistation.tv.background.OngoingEpisodeTrackerScheduler
 import com.anistation.tv.data.AnimeRepository
 import com.anistation.tv.data.BackupImportMode
+import com.anistation.tv.data.YummySyncLogic
 import com.anistation.tv.data.local.AppSettings
 import com.anistation.tv.data.local.LocalProfile
 import com.anistation.tv.data.recommendation.CfLocalMeta
@@ -219,6 +220,8 @@ fun AccountSettingsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings by repository.settingsFlow.collectAsState(initial = AppSettings())
+    val isYummySyncing by repository.isYummySyncingFlow.collectAsState()
+    val pendingYummySyncCount by repository.pendingYummySyncCountFlow.collectAsState(initial = 0)
     val account = settings.yummyAccount
     val activeProfile = settings.activeProfile
 
@@ -750,8 +753,19 @@ fun AccountSettingsScreen(
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
+                                    val syncLine = buildString {
+                                        append("ID: ${account.userId} • ")
+                                        if (isSyncBusy || isYummySyncing) {
+                                            append("Синхронизация...")
+                                        } else {
+                                            append("Синхр.: ${YummySyncLogic.formatRelativeSyncTime(settings.yummyLastSyncAtMs)}")
+                                        }
+                                        if (pendingYummySyncCount > 0) {
+                                            append(" • В очереди: $pendingYummySyncCount")
+                                        }
+                                    }
                                     Text(
-                                        text = "ID: ${account.userId} • Облачная синхронизация серий и списков активна",
+                                        text = syncLine,
                                         style = MaterialTheme.typography.bodyMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -760,16 +774,37 @@ fun AccountSettingsScreen(
                             }
                         }
 
+                        item(key = "yummy_auto_sync_row") {
+                            SettingsToggleRow(
+                                title = "Автосинхронизация с YummyAnime",
+                                subtitle = "Двусторонний обмен списками, избранным и историей при запуске и возврате в приложение",
+                                icon = Icons.Rounded.Sync,
+                                enabled = settings.yummyAutoSyncEnabled,
+                                onToggle = {
+                                    val nextEnabled = !settings.yummyAutoSyncEnabled
+                                    scope.launch {
+                                        repository.settingsStore.setYummyAutoSyncEnabled(nextEnabled)
+                                        if (nextEnabled) {
+                                            repository.syncYummyIfDue(force = true)
+                                        }
+                                    }
+                                },
+                            )
+                        }
+
                         item(key = "yummy_sync_row") {
+                            val syncInProgress = isSyncBusy || isYummySyncing
                             SettingsActionRow(
                                 title = "Синхронизировать с облаком",
-                                subtitle = "Загрузить актуальные списки и прогресс серий из YummyAnime",
+                                subtitle = settings.yummyLastSyncSummary.ifBlank {
+                                    "Двусторонний обмен списками, избранным и прогрессом серий с YummyAnime"
+                                },
                                 icon = Icons.Rounded.Sync,
-                                valueText = if (isSyncBusy) "Синхронизация..." else "Обновить",
+                                valueText = if (syncInProgress) "Синхронизация..." else "Обновить",
                                 valueAccent = true,
                                 modifier = Modifier.focusRequester(rowRequester("yummy_sync_row")),
                                 onClick = {
-                                    if (!isSyncBusy) {
+                                    if (!syncInProgress) {
                                         scope.launch {
                                             isSyncBusy = true
                                             authError = null
@@ -836,7 +871,8 @@ fun AccountSettingsScreen(
                             SettingsFeedbackBanner(text = status, color = AniColors.AccentEmerald)
                         }
                     }
-                    authError?.let { err ->
+                    val effectiveAuthError = authError ?: settings.yummyLastSyncError.takeIf { account.isLoggedIn && it.isNotBlank() }
+                    effectiveAuthError?.let { err ->
                         item(key = "auth_error") {
                             SettingsFeedbackBanner(text = err, color = AniColors.AccentCoral)
                         }

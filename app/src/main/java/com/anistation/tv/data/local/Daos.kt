@@ -327,3 +327,51 @@ interface RecommendationDao {
     @Query("DELETE FROM recommendation_feedback")
     suspend fun deleteAllFeedback()
 }
+
+@Dao
+interface YummySyncDao {
+    @Query("SELECT * FROM pending_yummy_sync WHERE profileId = :profileId ORDER BY updatedAtMs ASC")
+    suspend fun getPendingForProfile(profileId: String = "default"): List<PendingYummySyncEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_yummy_sync WHERE profileId = :profileId")
+    fun observePendingCountForProfile(profileId: String = "default"): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM pending_yummy_sync WHERE profileId = :profileId")
+    suspend fun getPendingCountForProfile(profileId: String = "default"): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPending(entity: PendingYummySyncEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPendingAll(entities: List<PendingYummySyncEntity>)
+
+    @Query("DELETE FROM pending_yummy_sync WHERE operationKey = :operationKey")
+    suspend fun deletePendingByKey(operationKey: String)
+
+    @Query("DELETE FROM pending_yummy_sync WHERE profileId = :profileId")
+    suspend fun deletePendingForProfile(profileId: String)
+
+    @Query("DELETE FROM pending_yummy_sync")
+    suspend fun deleteAllPending()
+
+    @Query("SELECT * FROM yummy_sync_snapshot WHERE profileId = :profileId")
+    suspend fun getSnapshotsForProfile(profileId: String = "default"): List<YummySyncSnapshotEntity>
+
+    @Query("SELECT * FROM yummy_sync_snapshot WHERE profileId = :profileId AND yummyAnimeId = :yummyAnimeId LIMIT 1")
+    suspend fun getSnapshot(profileId: String, yummyAnimeId: String): YummySyncSnapshotEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSnapshot(entity: YummySyncSnapshotEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSnapshots(entities: List<YummySyncSnapshotEntity>)
+
+    @Query("DELETE FROM yummy_sync_snapshot WHERE profileId = :profileId AND yummyAnimeId = :yummyAnimeId")
+    suspend fun deleteSnapshot(profileId: String, yummyAnimeId: String)
+
+    @Query("DELETE FROM yummy_sync_snapshot WHERE profileId = :profileId")
+    suspend fun deleteSnapshotsForProfile(profileId: String)
+
+    @Query("DELETE FROM yummy_sync_snapshot")
+    suspend fun deleteAllSnapshots()
+}

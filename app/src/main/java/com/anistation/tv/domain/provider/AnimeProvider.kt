@@ -52,12 +52,18 @@ interface AccountSyncProvider : AnimeProvider {
     suspend fun loginWithBearerToken(bearerToken: String, appToken: String?): Result<YummyAccount>
     suspend fun fetchProfile(): Result<YummyAccount>
     suspend fun refreshSessionToken(): Result<String>
-    suspend fun fetchWatchHistory(limit: Int = 40): Result<List<RemoteWatchEntry>>
+    suspend fun fetchWatchHistory(limit: Int = 60): Result<List<RemoteWatchEntry>>
     suspend fun pushEpisodeProgress(
         remoteVideoId: Long,
         positionSec: Int,
         durationSec: Int,
     ): Result<Unit>
+    suspend fun resolveRemoteVideoId(
+        animeId: String,
+        episodeNumber: String,
+        translationName: String? = null,
+        playerName: String? = null,
+    ): Long? = null
     suspend fun fetchUserList(userId: Long, listType: WatchListType): Result<List<AnimeItem>>
     suspend fun setAnimeListStatus(animeId: String, listType: WatchListType?): Result<Unit>
     suspend fun setFavorite(animeId: String, favorite: Boolean): Result<Unit>
