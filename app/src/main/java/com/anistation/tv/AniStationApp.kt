@@ -111,6 +111,10 @@ class AniStationApp : Application(), SingletonImageLoader.Factory {
             },
             cfModelStorageDir = java.io.File(applicationContext.filesDir, "recommendations"),
         )
+
+        appScope.launch {
+            runCatching { repository.repairRegressedWatchStates() }
+        }
     }
 
     /**

@@ -444,7 +444,10 @@ class YummyAnimeProvider(
 
         val userObj = detailObj["user"] as? JsonObject
         val listObj = userObj?.get("list") as? JsonObject
-        val listStatus = WatchListType.fromYummyId(listObj?.get("list_id")?.asIntOrNull())
+        val nestedListObj = listObj?.get("list") as? JsonObject
+        val rawListId = nestedListObj?.get("id")?.asIntOrNull()
+            ?: listObj?.get("list_id")?.asIntOrNull()
+        val listStatus = WatchListType.fromYummyId(rawListId)?.takeIf { it != WatchListType.FAVORITE }
         val isFav = listObj?.get("is_fav")?.asBooleanOrNull() ?: false
 
         var videosArray = detailObj["videos"] as? JsonArray
@@ -802,13 +805,20 @@ class YummyAnimeProvider(
     }
 
     override suspend fun fetchWatchHistory(limit: Int): Result<List<RemoteWatchEntry>> = runCatching {
-        val elem = runCatching {
+        val historyElem = runCatching {
             getResponseElement("/video/watch-history?limit=$limit")
-        }.getOrElse {
-            getResponseElement("/video/last-watches")
+        }.getOrNull()
+        val historyEntries = historyElem?.let { parseWatchHistoryArray(it) }.orEmpty()
+        if (historyEntries.isNotEmpty()) {
+            return@runCatching historyEntries
         }
-        val array = elem as? JsonArray ?: return@runCatching emptyList()
-        array.mapNotNull { entry ->
+        val lastWatchesElem = getResponseElement("/video/last-watches")
+        parseWatchHistoryArray(lastWatchesElem)
+    }
+
+    internal fun parseWatchHistoryArray(elem: JsonElement): List<RemoteWatchEntry> {
+        val array = elem as? JsonArray ?: return emptyList()
+        return array.mapNotNull { entry ->
             val obj = entry as? JsonObject ?: return@mapNotNull null
             val animeObj = (obj["anime"] as? JsonObject) ?: obj
             val animeId = animeObj["anime_id"]?.asLongOrNull()?.toString()
@@ -818,16 +828,34 @@ class YummyAnimeProvider(
             val poster = extractPosterUrl(animeObj["poster"])
             val videoObj = obj["video"] as? JsonObject
             val dataObj = videoObj?.get("data") as? JsonObject
-            val number = videoObj?.get("number")?.asStringOrNull()
+            val screenshotObj = obj["screenshot"] as? JsonObject
+
+            // YummyAnime /video/last-watches uses `ep_title` & `screenshot.episode`,
+            // while nested video payloads may use `video.number` / `number`.
+            // NEVER fabricate episode "1" when episode number is absent — skip unparseable entries!
+            val rawEpisode = videoObj?.get("number")?.asStringOrNull()
                 ?: obj["number"]?.asStringOrNull()
-                ?: "1"
+                ?: obj["ep_title"]?.asStringOrNull()
+                ?: screenshotObj?.get("episode")?.asStringOrNull()
+            val number = extractEpisodeNumberLabel(rawEpisode) ?: return@mapNotNull null
+            val episodeSort = parseEpisodeSort(number)
+            if (episodeSort <= 0.0 || episodeSort >= 90_000.0) return@mapNotNull null
+
             val remoteVideoId = videoObj?.get("video_id")?.asLongOrNull()
                 ?: obj["video_id"]?.asLongOrNull()
-            val posSec = obj["time"]?.asIntOrNull() ?: 0
-            val durSec = obj["duration"]?.asIntOrNull()
-                ?: videoObj?.get("duration")?.asIntOrNull()
-                ?: 1440
-            val dateSec = obj["date"]?.asLongOrNull() ?: (System.currentTimeMillis() / 1000L)
+            val posSec = (obj["end_time"]?.asIntOrNull() ?: obj["time"]?.asIntOrNull() ?: 0)
+                .coerceAtLeast(0)
+            val durSec = (obj["duration"]?.asIntOrNull() ?: videoObj?.get("duration")?.asIntOrNull() ?: 0)
+                .coerceAtLeast(0)
+            // NEVER fabricate System.currentTimeMillis() when date is missing — 0L prevents clobbering newer local progress.
+            val rawDateSec = obj["date"]?.asLongOrNull()
+                ?: obj["created_at"]?.asLongOrNull()
+                ?: 0L
+            val updatedAtMs = when {
+                rawDateSec <= 0L -> 0L
+                rawDateSec > 10_000_000_000L -> rawDateSec
+                else -> rawDateSec * 1000L
+            }
 
             RemoteWatchEntry(
                 providerId = ID,
@@ -835,15 +863,21 @@ class YummyAnimeProvider(
                 animeTitle = title,
                 posterUrl = poster,
                 episodeNumber = number,
-                episodeSort = parseEpisodeSort(number),
+                episodeSort = episodeSort,
                 remoteVideoId = remoteVideoId,
                 translationName = dataObj?.get("dubbing")?.asStringOrNull().orEmpty(),
                 playerName = cleanPlayerName(dataObj?.get("player")?.asStringOrNull().orEmpty()),
                 positionSec = posSec,
                 durationSec = durSec,
-                updatedAtMs = if (dateSec > 10_000_000_000L) dateSec else dateSec * 1000L,
+                updatedAtMs = updatedAtMs,
             )
         }
+    }
+
+    private fun extractEpisodeNumberLabel(raw: String?): String? {
+        val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val match = Regex("""\d+(?:[.,]\d+)?""").find(cleaned) ?: return null
+        return match.value.replace(',', '.')
     }
 
     override suspend fun pushEpisodeProgress(
